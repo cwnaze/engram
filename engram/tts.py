@@ -1,0 +1,114 @@
+"""Narration audio. Providers, best first:
+
+- elevenlabs  paid, best voices; needs ELEVENLABS_API_KEY
+- kokoro      free and open source (Apache-2.0), runs locally; `uv sync --extra kokoro` + scripts/get-kokoro.sh
+- say         free, built into macOS, no setup
+- browser     free, the browser's own speechSynthesis; handled entirely in the frontend
+
+Audio is cached by a hash of (provider, voice, text), so each sentence is synthesized once.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import platform
+import shutil
+import subprocess
+import threading
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from .config import settings
+
+CACHE = settings.data / "audio"
+_kokoro = None
+_kokoro_lock = threading.Lock()
+
+
+class TTSError(RuntimeError):
+    pass
+
+
+def _kokoro_files() -> tuple[Path, Path]:
+    return settings.kokoro_dir / "kokoro-v1.0.onnx", settings.kokoro_dir / "voices-v1.0.bin"
+
+
+def available() -> list[str]:
+    out = []
+    if settings.elevenlabs_key:
+        out.append("elevenlabs")
+    model, voices = _kokoro_files()
+    if model.exists() and voices.exists():
+        try:
+            import kokoro_onnx  # noqa: F401
+
+            out.append("kokoro")
+        except ImportError:
+            pass
+    if platform.system() == "Darwin" and shutil.which("say"):
+        out.append("say")
+    out.append("browser")
+    return out
+
+
+def default_provider() -> str:
+    avail = available()
+    return settings.tts if settings.tts in avail else avail[0]
+
+
+def synthesize(text: str, provider: str) -> Path:
+    if provider not in available() or provider == "browser":
+        raise TTSError(f"TTS provider '{provider}' isn't available")
+    voice = {"elevenlabs": settings.elevenlabs_voice, "kokoro": settings.kokoro_voice, "say": settings.say_voice}[provider]
+    ext = {"elevenlabs": "mp3", "kokoro": "wav", "say": "m4a"}[provider]
+    key = hashlib.sha256(json.dumps([provider, voice, text]).encode()).hexdigest()[:32]
+    CACHE.mkdir(parents=True, exist_ok=True)
+    out = CACHE / f"{key}.{ext}"
+    if out.exists() and out.stat().st_size > 0:
+        return out
+    tmp = out.with_suffix(f".tmp.{ext}")
+    {"elevenlabs": _elevenlabs, "kokoro": _kokoro_tts, "say": _say}[provider](text, voice, tmp)
+    tmp.replace(out)
+    return out
+
+
+def _elevenlabs(text: str, voice: str, out: Path) -> None:
+    req = urllib.request.Request(
+        f"https://api.elevenlabs.io/v1/text-to-speech/{voice}?output_format=mp3_44100_128",
+        data=json.dumps({"text": text, "model_id": settings.elevenlabs_model}).encode(),
+        headers={"xi-api-key": settings.elevenlabs_key, "Content-Type": "application/json", "Accept": "audio/mpeg"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            out.write_bytes(resp.read())
+    except urllib.error.HTTPError as e:
+        raise TTSError(f"ElevenLabs error {e.code}: {e.read()[:300].decode(errors='replace')}") from e
+    except urllib.error.URLError as e:
+        raise TTSError(f"Could not reach ElevenLabs: {e.reason}") from e
+
+
+def _kokoro_tts(text: str, voice: str, out: Path) -> None:
+    global _kokoro
+    import soundfile as sf
+    from kokoro_onnx import Kokoro
+
+    with _kokoro_lock:
+        if _kokoro is None:
+            model, voices = _kokoro_files()
+            _kokoro = Kokoro(str(model), str(voices))
+        samples, rate = _kokoro.create(text, voice=voice, speed=1.0, lang="en-us")
+    sf.write(str(out), samples, rate, format="WAV")
+
+
+def _say(text: str, voice: str, out: Path) -> None:
+    # `say` writes AIFF; afconvert (also built in) turns it into AAC, which every browser plays.
+    aiff = out.with_suffix(".aiff")
+    try:
+        subprocess.run(["say", "-v", voice, "-o", str(aiff), text], check=True, capture_output=True, timeout=120)
+        subprocess.run(["afconvert", "-f", "m4af", "-d", "aac", str(aiff), str(out)], check=True, capture_output=True, timeout=120)
+    except subprocess.CalledProcessError as e:
+        raise TTSError(f"macOS say failed: {e.stderr.decode(errors='replace')[:300]}") from e
+    finally:
+        aiff.unlink(missing_ok=True)

@@ -1,0 +1,150 @@
+"""The lesson format. One lesson = three phases: visualize, guided, practice.
+
+Visuals are kept loose (a `kind` plus fields) on purpose: the renderer ignores what it doesn't
+know, so a slightly-off field from the model degrades one animation instead of failing the lesson.
+"""
+
+from __future__ import annotations
+
+from typing import Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field
+
+VisualKind = Literal["title", "text", "list", "equation", "code", "array", "tree", "graph", "compare", "callout"]
+
+
+class Visual(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    kind: VisualKind
+    # A visual with the same ref as one already on stage updates it in place (nodes move,
+    # cells change, highlights shift) instead of adding a new element. This is how
+    # algorithms get animated step by step.
+    ref: Optional[str] = None
+
+
+class Beat(BaseModel):
+    narration: str
+    visual: Optional[Visual] = None
+    clear: bool = False
+
+
+class Scene(BaseModel):
+    heading: str
+    beats: list[Beat] = Field(min_length=1)
+
+
+class GuidedStep(BaseModel):
+    instruction: str  # what the guide says before the learner acts
+    question: str
+    answer_type: Literal["mcq", "numeric", "short"]
+    choices: list[str] = []
+    answer: str
+    hints: list[str] = []
+    explanation: str
+    visual: Optional[Visual] = None
+
+
+class GuidedExercise(BaseModel):
+    title: str
+    setup: str  # the problem statement, read aloud
+    visual: Optional[Visual] = None
+    steps: list[GuidedStep] = Field(min_length=1)
+
+
+class Card(BaseModel):
+    id: str = ""
+    type: Literal["mcq", "numeric", "short"]
+    prompt: str
+    choices: list[str] = []
+    answer: str
+    explanation: str = ""
+
+
+class Lesson(BaseModel):
+    id: str = ""
+    title: str
+    summary: str
+    source_note: str = ""
+    source_section: str = ""
+    visualize: list[Scene] = Field(min_length=1)
+    guided: list[GuidedExercise] = Field(min_length=1)
+    practice: list[Card] = Field(min_length=1)
+
+
+# ---------------------------------------------------------------- study plans
+
+PhaseKind = Literal["learn", "reps", "exam", "debrief"]
+
+
+class PlanLesson(BaseModel):
+    key: str = ""  # stable id inside the plan, e.g. "l3"
+    note: str
+    section: str = ""
+    focus: str = ""
+    lesson_id: str = ""
+    status: Literal["pending", "generating", "ready", "error"] = "pending"
+    error: str = ""
+
+
+class Session(BaseModel):
+    id: str = ""
+    phase: PhaseKind
+    title: str
+    start: Optional[str] = None  # ISO local time; the calendar event wins when one is linked
+    minutes: int = 60
+    lessons: list[str] = []  # PlanLesson keys covered (learn) or drilled (reps)
+    exam_id: str = ""
+    calendar_uid: str = ""
+
+
+class ExamInfo(BaseModel):
+    title: str
+    date: Optional[str] = None
+    format: str = ""
+    materials: str = ""
+
+
+class Plan(BaseModel):
+    id: str = ""
+    title: str
+    course: str = ""
+    kind: Literal["exam", "topic"] = "exam"
+    exam: Optional[ExamInfo] = None
+    # Conventions, traps, and calibration notes passed into every lesson this plan generates.
+    context: str = ""
+    lessons: list[PlanLesson] = []
+    sessions: list[Session] = []
+    created: str = ""
+
+
+# ---------------------------------------------------------------- practice exams
+
+
+class ExamQuestion(BaseModel):
+    id: str = ""
+    type: Literal["mcq", "select", "numeric", "short", "long"]
+    prompt: str
+    choices: list[str] = []
+    # mcq/numeric/short/long: one string. select: every correct choice.
+    answer: str | list[str]
+    points: float = 1
+    rubric: str = ""  # how partial credit is earned (short/long, and anything over 2 points)
+    explanation: str = ""
+    topic: str = ""
+    lesson: str = ""  # PlanLesson key to redo if missed
+
+
+class ExamSection(BaseModel):
+    title: str
+    questions: list[ExamQuestion] = Field(min_length=1)
+
+
+class Exam(BaseModel):
+    id: str = ""
+    title: str
+    course: str = ""
+    minutes: int = 60
+    instructions: str = ""
+    materials: str = ""
+    plan_id: str = ""
+    sections: list[ExamSection] = Field(min_length=1)

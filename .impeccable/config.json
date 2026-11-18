@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "web/app.css"
+        ],
+        "createdAt": "2026-11-18T17:46:40.406Z",
+        "reason": "Claude: L215 is the editor-style active-line marker inside animated code blocks (.v-code .ln.hl), not a card accent border"
+      }
+    ]
+  }
+}

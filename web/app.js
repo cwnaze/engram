@@ -1,0 +1,939 @@
+import { Stage } from "./stage.js";
+import { Narrator } from "./narrator.js";
+import { api, waitJob, h, toast, checkLocal, shuffle, rich } from "./util.js";
+
+const narrator = new Narrator();
+const main = document.getElementById("main");
+const state = { status: null, tree: [], lessons: [], plans: [], filter: "", open: new Set(JSON.parse(safeGet("open") || "[]")) };
+let cleanup = () => {};
+
+function safeGet(k) { try { return localStorage.getItem(`engram.${k}`); } catch { return null; } }
+function safeSet(k, v) { try { localStorage.setItem(`engram.${k}`, v); } catch {} }
+
+const PHASES = [
+  { key: "visualize", n: 1, label: "See it", blurb: "Narrated motion graphics" },
+  { key: "guided", n: 2, label: "Do it with me", blurb: "Step-by-step with a coach" },
+  { key: "practice", n: 3, label: "On your own", blurb: "Spaced retrieval practice" },
+];
+
+// ---------------------------------------------------------------- boot + sidebar
+
+async function boot() {
+  state.status = await api("/api/status");
+  narrator.provider = safeGet("voice") && state.status.tts.includes(safeGet("voice")) ? safeGet("voice") : state.status.tts_default;
+  narrator.rate = Number(safeGet("rate")) || 1;
+  renderStatus();
+  await Promise.all([loadTree(), loadLessons(), loadPlans()]);
+  document.getElementById("search").addEventListener("input", (e) => { state.filter = e.target.value.toLowerCase(); renderTree(); });
+  document.addEventListener("voicechange", renderStatus);
+  window.addEventListener("hashchange", route);
+  route();
+}
+
+async function loadTree() {
+  try { state.tree = await api("/api/vault/tree"); }
+  catch (e) { state.tree = []; document.getElementById("tree").replaceChildren(h("p", { class: "muted small" }, e.message)); return; }
+  renderTree();
+}
+
+async function loadLessons() {
+  state.lessons = await api("/api/lessons");
+  renderLessonList();
+}
+
+function renderStatus() {
+  const s = state.status;
+  const el = document.getElementById("status");
+  const select = h("select", { id: "voice", "aria-label": "Narration voice", onchange: (e) => { narrator.provider = e.target.value; safeSet("voice", e.target.value); } },
+    s.tts.map((p) => h("option", { value: p, selected: p === narrator.provider }, VOICE_NAMES[p] || p)));
+  el.replaceChildren(
+    h("div", { class: "status-row" }, h("span", { class: `dot ${s.vault_ok ? "ok" : "bad"}` }), h("span", { class: "truncate", title: s.vault }, s.vault_ok ? s.vault_name : "Vault not found")),
+    s.secretary?.connected ? h("div", { class: "status-row" }, h("span", { class: "dot ok" }), h("span", {}, "Secretary calendar")) : null,
+    h("div", { class: "status-row" }, h("span", { class: `dot ${s.llm !== "none" ? "ok" : "bad"}` }), h("span", {}, s.llm === "api" ? `Claude API · ${s.model}` : s.llm === "cli" ? "Claude Code (subscription)" : "No Claude backend")),
+    h("label", { class: "status-row voice" }, h("span", {}, "Voice"), select),
+  );
+}
+
+const VOICE_NAMES = { elevenlabs: "ElevenLabs", kokoro: "Kokoro (free, local)", say: "macOS voice (free)", browser: "Browser voice (free)" };
+
+function renderTree() {
+  const el = document.getElementById("tree");
+  const f = state.filter;
+  const groups = state.tree.map((g) => {
+    const notes = g.notes.filter((n) => !f || n.name.toLowerCase().includes(f) || g.label.toLowerCase().includes(f));
+    if (f && !notes.length) return null;
+    const isOpen = f || state.open.has(g.key);
+    return h("div", { class: `group${isOpen ? " open" : ""}` },
+      h("button", { class: "group-head", "aria-expanded": String(!!isOpen), onclick: () => {
+        state.open.has(g.key) ? state.open.delete(g.key) : state.open.add(g.key);
+        safeSet("open", JSON.stringify([...state.open])); renderTree();
+      } }, h("span", { class: "chev" }, "›"), h("span", { class: "truncate" }, g.label), h("span", { class: "count" }, notes.length)),
+      isOpen ? h("ul", {}, [
+        g.hub ? h("li", {}, noteLink(g.hub, "hub")) : null,
+        ...notes.map((n) => h("li", {}, noteLink(n.name, n.type))),
+      ]) : null);
+  });
+  el.replaceChildren(...groups.filter(Boolean));
+}
+
+function noteLink(name, type) {
+  const active = decodeURIComponent(location.hash) === `#/note/${name}`;
+  return h("a", { href: `#/note/${encodeURIComponent(name)}`, class: `note-link t-${type}${active ? " active" : ""}`, title: name }, name);
+}
+
+function renderLessonList() {
+  const el = document.getElementById("lesson-list");
+  const due = state.lessons.reduce((a, l) => a + (l.srs?.due || 0), 0);
+  document.getElementById("review-count").textContent = due ? String(due) : "";
+  if (!state.lessons.length) { el.replaceChildren(h("p", { class: "muted small pad" }, "Pick a note to make your first lesson.")); return; }
+  el.replaceChildren(...state.lessons.map((l) =>
+    h("a", { class: "lesson-link", href: `#/lesson/${l.id}` },
+      h("span", { class: "truncate" }, l.title),
+      h("span", { class: "pips", "aria-label": `${l.done.length} of 3 phases done` }, PHASES.map((p) => h("i", { class: l.done.includes(p.key) ? "on" : "" }))),
+    )));
+}
+
+// ---------------------------------------------------------------- routing
+
+function route() {
+  cleanup(); cleanup = () => {};
+  narrator.stop();
+  const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
+  document.querySelectorAll(".note-link").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === location.hash));
+  if (parts[0] === "note" && parts[1]) return viewNote(parts.slice(1).join("/"));
+  if (parts[0] === "lesson" && parts[1]) return viewLesson(parts[1], parts[2] || "visualize");
+  if (parts[0] === "review") return viewReview();
+  if (parts[0] === "plan" && parts[1]) return viewPlan(parts[1]);
+  if (parts[0] === "session" && parts[1] && parts[2]) return viewSession(parts[1], parts[2]);
+  if (parts[0] === "exam" && parts[1]) return viewExam(parts[1], parts[2]);
+  return viewHome();
+}
+
+function setMain(...kids) { main.replaceChildren(...kids); main.scrollTop = 0; }
+
+// ---------------------------------------------------------------- home
+
+function viewHome() {
+  const due = state.lessons.reduce((a, l) => a + (l.srs?.due || 0), 0);
+  setMain(h("section", { class: "home" },
+    h("h1", { class: "display" }, "Learn it so it ", h("em", {}, "sticks"), "."),
+    h("p", { class: "lede" }, "Choose any note from your vault. Engram turns it into a short lesson in three phases."),
+    h("ol", { class: "phase-cards" }, PHASES.map((p) => h("li", { class: `phase-card p${p.n}` },
+      h("span", { class: "phase-n" }, p.n), h("strong", {}, p.label), h("span", {}, p.blurb)))),
+    todayPanel(),
+    due ? h("a", { class: "btn primary", href: "#/review" }, `Review ${due} due card${due === 1 ? "" : "s"}`) : null,
+    state.lessons.length ? h("div", { class: "lesson-grid" }, h("h2", {}, "Your lessons"), state.lessons.map(lessonCard)) : null,
+  ));
+}
+
+function lessonCard(l) {
+  return h("a", { class: "lesson-card", href: `#/lesson/${l.id}` },
+    h("strong", {}, l.title), h("span", { class: "muted" }, l.summary),
+    h("span", { class: "card-foot" },
+      h("span", { class: "pips" }, PHASES.map((p) => h("i", { class: l.done.includes(p.key) ? "on" : "" }))),
+      l.srs?.due ? h("span", { class: "badge" }, `${l.srs.due} due`) : null,
+      l.source_note ? h("span", { class: "muted small truncate" }, l.source_note) : null));
+}
+
+// ---------------------------------------------------------------- note → lesson
+
+async function viewNote(name) {
+  setMain(h("div", { class: "loading" }, "Opening note…"));
+  let note;
+  try { note = await api(`/api/vault/note?name=${encodeURIComponent(name)}`); }
+  catch (e) { return setMain(h("p", { class: "error" }, e.message)); }
+
+  let section = "";
+  const existing = state.lessons.filter((l) => l.source_note === name);
+  const focus = h("input", { type: "text", placeholder: "Optional: anything to focus on, e.g. \"sift-up with duplicates\"", class: "input" });
+  const sectionList = h("div", { class: "sections", role: "radiogroup", "aria-label": "What to learn" },
+    sectionOption("", "The whole note", "Claude picks the core idea", true),
+    note.sections.map((s) => sectionOption(s.title, s.title, `${s.lines} lines`, false, s.level)));
+  function sectionOption(value, title, sub, checked, level = 2) {
+    return h("label", { class: `section-opt lvl${level}` },
+      h("input", { type: "radio", name: "section", value, checked, onchange: () => { section = value; } }),
+      h("span", {}, title), h("span", { class: "muted small" }, sub));
+  }
+
+  const go = h("button", { class: "btn primary", onclick: async () => {
+    go.disabled = true;
+    const progress = h("div", { class: "gen-progress" },
+      h("div", { class: "orbit", "aria-hidden": "true" }, h("i"), h("i"), h("i")),
+      h("strong", {}, "Writing your lesson…"),
+      h("span", { class: "muted elapsed" }, "Claude is turning the note into scenes, guided problems, and practice cards. This usually takes 1–3 minutes."));
+    panel.replaceChildren(progress);
+    try {
+      const { job } = await api("/api/lessons", { method: "POST", body: { note: name, section, focus: focus.value } });
+      const res = await waitJob(job, (t) => { progress.querySelector(".elapsed").textContent = `${t}s elapsed. Claude is writing scenes, guided problems, and practice cards.`; });
+      await loadLessons();
+      location.hash = `#/lesson/${res.id}`;
+    } catch (e) {
+      panel.replaceChildren(h("p", { class: "error" }, e.message), h("button", { class: "btn", onclick: () => viewNote(name) }, "Try again"));
+    }
+  } }, "Make lesson");
+
+  const panel = h("div", { class: "panel" },
+    h("h3", {}, "What should this lesson cover?"), sectionList, focus, h("div", { class: "row" }, go));
+
+  const meta = note.meta || {};
+  setMain(h("section", { class: "note-view" },
+    h("div", { class: "eyebrow" }, [meta.course, meta.certification, meta.module, meta.type].filter(Boolean).join(" · ").toUpperCase()),
+    h("h1", { class: "display sm" }, note.name),
+    h("div", { class: "row gap" },
+      h("a", { class: "btn ghost", href: note.obsidian_url }, "Open in Obsidian"),
+      existing.length ? h("span", { class: "muted small" }, `${existing.length} lesson${existing.length > 1 ? "s" : ""} already made from this note`) : null),
+    existing.length ? h("div", { class: "lesson-grid compact" }, existing.map(lessonCard)) : null,
+    panel));
+}
+
+// ---------------------------------------------------------------- lesson shell
+
+async function viewLesson(id, phase) {
+  let lesson;
+  try { lesson = await api(`/api/lessons/${id}`); }
+  catch (e) { return setMain(h("p", { class: "error" }, e.message)); }
+  const meta = state.lessons.find((l) => l.id === id) || { done: [] };
+
+  const tabs = h("nav", { class: "phase-tabs", "aria-label": "Lesson phases" }, PHASES.map((p) =>
+    h("a", { href: `#/lesson/${id}/${p.key}`, class: `phase-tab${p.key === phase ? " active" : ""}${meta.done.includes(p.key) ? " done" : ""}`, "aria-current": p.key === phase ? "step" : null },
+      h("span", { class: "phase-n" }, meta.done.includes(p.key) ? "✓" : p.n), h("span", {}, p.label))));
+
+  const del = h("button", { class: "btn ghost small", onclick: async () => {
+    if (!confirm(`Delete "${lesson.title}" and its review cards?`)) return;
+    await api(`/api/lessons/${id}`, { method: "DELETE" });
+    await loadLessons();
+    location.hash = "#/";
+  } }, "Delete");
+
+  const body = h("div", { class: "phase-body" });
+  setMain(h("section", { class: "lesson" },
+    h("header", { class: "lesson-head" },
+      h("div", {},
+        h("div", { class: "eyebrow" }, lesson.source_note ? h("a", { href: `#/note/${encodeURIComponent(lesson.source_note)}` }, lesson.source_note + (lesson.source_section ? ` › ${lesson.source_section}` : "")) : "Lesson"),
+        h("h1", { class: "display sm" }, lesson.title),
+        h("p", { class: "muted" }, lesson.summary)),
+      del),
+    tabs, body));
+
+  const next = (p) => () => markDone(id, phase).then(() => { location.hash = `#/lesson/${id}/${p}`; });
+  if (phase === "guided") cleanup = runGuided(lesson, body, next("practice"));
+  else if (phase === "practice") cleanup = runPractice(body, { lesson });
+  else cleanup = runVisualize(lesson, body, next("guided"));
+}
+
+async function markDone(id, phase) {
+  await api(`/api/lessons/${id}/progress`, { method: "POST", body: { phase } }).catch(() => {});
+  await loadLessons();
+}
+
+// ---------------------------------------------------------------- phase 1: visualize
+
+function runVisualize(lesson, root, onFinish) {
+  const beats = [];
+  lesson.visualize.forEach((scene, si) => scene.beats.forEach((b, bi) => beats.push({ ...b, si, bi, heading: scene.heading })));
+  let idx = 0, playing = false, started = false, finished = false;
+  let shownIdx = -1, speaking = false, resumeAt = 0;
+
+  const stageEl = h("div", { class: "stage", "aria-live": "off" });
+  const stage = new Stage(stageEl);
+  const caption = h("p", { class: "caption", "aria-live": "polite" });
+  const playBtn = h("button", { class: "ctl play", "aria-label": "Play", onclick: () => toggle() }, "▶");
+  const prevBtn = h("button", { class: "ctl", "aria-label": "Previous", onclick: () => jump(idx - 1) }, "⏮");
+  const nextBtn = h("button", { class: "ctl", "aria-label": "Next", onclick: () => jump(idx + 1) }, "⏭");
+  const rate = h("select", { class: "rate", "aria-label": "Speed", onchange: (e) => { narrator.rate = Number(e.target.value); safeSet("rate", e.target.value); } },
+    [0.8, 1, 1.15, 1.3, 1.5].map((r) => h("option", { value: r, selected: r === narrator.rate }, `${r}×`)));
+  const mute = h("button", { class: "ctl small", "aria-pressed": String(narrator.muted), onclick: () => { narrator.muted = !narrator.muted; mute.setAttribute("aria-pressed", String(narrator.muted)); mute.textContent = narrator.muted ? "Captions only" : "Voice on"; } }, narrator.muted ? "Captions only" : "Voice on");
+  const scrub = h("div", { class: "scrub" }, lesson.visualize.map((sc, si) => {
+    const count = sc.beats.length;
+    return h("button", { class: "scrub-seg", style: `flex:${count}`, title: sc.heading, "aria-label": `Scene ${si + 1}: ${sc.heading}`, onclick: () => jump(beats.findIndex((b) => b.si === si)) }, h("i"));
+  }));
+  const overlay = h("button", { class: "stage-start", onclick: () => toggle() },
+    h("span", { class: "big-play" }, "▶"), h("span", {}, "Start the lesson"), h("span", { class: "muted small" }, `${lesson.visualize.length} scenes · ${VOICE_NAMES[narrator.provider] || narrator.provider}`));
+  const finish = h("div", { class: "stage-finish", hidden: true },
+    h("strong", {}, "You've seen it. Now do it."),
+    h("button", { class: "btn primary", onclick: onFinish }, "Continue to guided practice →"),
+    h("button", { class: "btn ghost", onclick: () => { finish.hidden = true; jump(0); play(); } }, "Watch again"));
+  stageEl.append(overlay, finish);
+
+  root.replaceChildren(h("div", { class: "player" }, stageEl, caption,
+    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, rate, mute)));
+
+  function paintScrub() {
+    const cur = beats[idx];
+    [...scrub.children].forEach((seg, si) => {
+      const sb = lesson.visualize[si].beats.length;
+      const pct = !cur ? 0 : si < cur.si ? 100 : si > cur.si ? 0 : ((cur.bi + 1) / sb) * 100;
+      seg.firstChild.style.width = `${pct}%`;
+      seg.classList.toggle("current", cur && si === cur.si);
+    });
+  }
+
+  // Rebuild the stage as it would look just before beat i, without animation.
+  function rebuild(i) {
+    const b = beats[i];
+    stage.reset(b.heading);
+    for (let k = beats.findIndex((x) => x.si === b.si); k < i; k++) {
+      if (beats[k].clear) stage.clear();
+      stage.show(beats[k].visual, { instant: true });
+    }
+  }
+
+  function showCaption(text, upto) {
+    if (caption.dataset.text !== text) {
+      caption.dataset.text = text;
+      caption.replaceChildren(...text.split(/\s+/).filter(Boolean).flatMap((w) => [h("span", {}, w), " "]));
+    }
+    [...caption.querySelectorAll("span")].forEach((s, i) => s.classList.toggle("said", i <= upto));
+  }
+
+  async function playFrom(i) {
+    if (i >= beats.length) return end();
+    idx = i;
+    const b = beats[i];
+    const prev = beats[i - 1];
+    if (shownIdx !== i) {
+      if (!prev || prev.si !== b.si) stage.reset(b.heading);
+      else if (b.clear) stage.clear();
+      stage.show(b.visual);
+      shownIdx = i;
+    }
+    paintScrub();
+    narrator.prefetch(beats.slice(i + 1, i + 3).map((x) => x.narration));
+    resumeAt = i;
+    speaking = true;
+    const spoken = narrator.speak(b.narration, (w) => showCaption(b.narration, w));
+    const token = narrator.token;
+    await spoken;
+    if (narrator.token !== token) return;
+    speaking = false;
+    resumeAt = i + 1;
+    if (!playing) return;
+    await new Promise((r) => setTimeout(r, beats[i + 1]?.si !== b.si ? 900 : 350));
+    if (playing && narrator.token === token) playFrom(i + 1);
+  }
+
+  function play() {
+    overlay.hidden = true;
+    finish.hidden = true;
+    if (!started) { started = true; narrator.prefetch(beats.slice(0, 3).map((b) => b.narration)); }
+    playing = true;
+    playBtn.textContent = "❚❚"; playBtn.setAttribute("aria-label", "Pause");
+    if (speaking && narrator.paused) narrator.resume();
+    else playFrom(resumeAt);
+  }
+  function pause() {
+    playing = false;
+    playBtn.textContent = "▶"; playBtn.setAttribute("aria-label", "Play");
+    narrator.pause();
+  }
+  function toggle() { playing ? pause() : (finished ? (finished = false, jump(0), play()) : play()); }
+  function jump(i) {
+    i = Math.max(0, Math.min(beats.length - 1, i));
+    narrator.stop();
+    overlay.hidden = true;
+    finish.hidden = true;
+    finished = false;
+    rebuild(i);
+    if (beats[i].clear) stage.clear();
+    stage.show(beats[i].visual, { instant: true });
+    idx = shownIdx = resumeAt = i;
+    speaking = false;
+    paintScrub();
+    showCaption(beats[i].narration, -1);
+    if (playing) playFrom(i);
+  }
+  function end() {
+    playing = false; finished = true;
+    playBtn.textContent = "↺"; playBtn.setAttribute("aria-label", "Replay");
+    finish.hidden = false;
+    markDone(lesson.id, "visualize");
+  }
+
+  const onKey = (e) => {
+    if (e.target.closest("input, textarea, select")) return;
+    if (e.code === "Space") { e.preventDefault(); toggle(); }
+    else if (e.key === "ArrowRight") jump(idx + 1);
+    else if (e.key === "ArrowLeft") jump(idx - 1);
+  };
+  document.addEventListener("keydown", onKey);
+  rebuild(0);
+  paintScrub();
+  return () => { playing = false; narrator.stop(); document.removeEventListener("keydown", onKey); };
+}
+
+// ---------------------------------------------------------------- phase 2: guided
+
+function runGuided(lesson, root, onFinish) {
+  let ex = 0, alive = true;
+  const voiceOn = () => !narrator.muted;
+
+  function renderExercise() {
+    const exercise = lesson.guided[ex];
+    let step = 0;
+    const stageEl = h("div", { class: "stage small" });
+    const stage = new Stage(stageEl);
+    stage.reset(exercise.title);
+    if (exercise.visual) stage.show(exercise.visual);
+    else stage.show({ kind: "text", text: exercise.title });
+
+    const log = h("ol", { class: "step-log" });
+    const work = h("div", { class: "step-work" });
+    const exTabs = h("div", { class: "ex-tabs" }, lesson.guided.map((g, i) =>
+      h("button", { class: `chip${i === ex ? " active" : ""}`, onclick: () => { ex = i; narrator.stop(); renderExercise(); } }, `${i + 1}. ${g.title}`)));
+
+    root.replaceChildren(h("div", { class: "guided" },
+      h("div", { class: "guided-left" }, exTabs,
+        h("div", { class: "setup" }, h("div", { class: "eyebrow" }, "Problem"), rich(exercise.setup), speakBtn(exercise.setup)),
+        log, work),
+      h("div", { class: "guided-right" }, stageEl, h("p", { class: "muted small center" }, "The picture updates as you complete each step."))));
+    if (voiceOn()) narrator.speak(exercise.setup);
+    renderStep();
+
+    function renderStep() {
+      if (!alive) return;
+      if (step >= exercise.steps.length) return exerciseDone();
+      const s = exercise.steps[step];
+      let hintsShown = 0, misses = 0;
+      const hintBox = h("div", { class: "hints" });
+      const feedback = h("div", { class: "feedback", "aria-live": "polite" });
+      const hintBtn = h("button", { class: "btn ghost small", onclick: () => {
+        if (hintsShown >= s.hints.length) return;
+        hintBox.append(h("div", { class: "hint" }, h("span", { class: "hint-n" }, `Hint ${hintsShown + 1}`), rich(s.hints[hintsShown])));
+        hintsShown++;
+        if (hintsShown >= s.hints.length) hintBtn.disabled = true;
+      } }, "Hint");
+      if (!s.hints.length) hintBtn.disabled = true;
+
+      const input = answerInput(s, (val) => submit(val));
+      const showMe = h("button", { class: "btn ghost small", hidden: true, onclick: () => resolveStep(false) }, "Show me");
+
+      work.replaceChildren(h("div", { class: "step-card in" },
+        h("div", { class: "eyebrow" }, `Step ${step + 1} of ${exercise.steps.length}`),
+        h("p", { class: "instruction" }, rich(s.instruction), speakBtn(s.instruction)),
+        h("p", { class: "question" }, rich(s.question)),
+        input.el, h("div", { class: "row gap" }, input.submit, hintBtn, showMe), hintBox, feedback));
+      input.focus();
+      if (voiceOn() && step > 0) narrator.speak(s.instruction);
+
+      async function submit(val) {
+        if (!String(val).trim()) return;
+        const verdict = await judge(s, val, feedback);
+        if (verdict === null) return;
+        if (verdict) return resolveStep(true);
+        misses++;
+        feedback.replaceChildren(h("div", { class: "fb bad" }, h("strong", {}, "Not quite. "), verdict === false ? (hintsShown < s.hints.length ? "Try a hint, then go again." : "Check the hints and try once more.") : ""));
+        if (misses >= 2) showMe.hidden = false;
+        input.shake();
+      }
+
+      function resolveStep(correct) {
+        input.lock();
+        feedback.replaceChildren(h("div", { class: `fb ${correct ? "good" : "shown"}` },
+          h("strong", {}, correct ? "Yes. " : `Answer: ${s.answer}. `), rich(s.explanation)));
+        if (s.visual) stage.show(s.visual);
+        if (voiceOn()) narrator.speak(stripMd(s.explanation));
+        log.append(h("li", { class: correct ? "ok" : "shown" }, h("span", {}, rich(s.question)), h("strong", {}, s.answer)));
+        const nextBtn = h("button", { class: "btn primary", onclick: () => { step++; narrator.stop(); renderStep(); } }, step + 1 < exercise.steps.length ? "Next step →" : "Finish problem →");
+        feedback.append(h("div", { class: "row" }, nextBtn));
+        nextBtn.focus();
+      }
+    }
+
+    function exerciseDone() {
+      const last = ex === lesson.guided.length - 1;
+      work.replaceChildren(h("div", { class: "step-card done in" },
+        h("strong", {}, `Problem ${ex + 1} solved.`),
+        h("p", { class: "muted" }, last ? "You've worked every guided problem. Time to try it with no help." : "Next one is a little harder."),
+        h("button", { class: "btn primary", onclick: () => { if (last) onFinish(); else { ex++; renderExercise(); } } }, last ? "Continue to practice on your own →" : "Next problem →")));
+    }
+  }
+
+  renderExercise();
+  return () => { alive = false; narrator.stop(); };
+}
+
+function stripMd(t) { return String(t).replace(/\*\*|`|\$/g, ""); }
+
+function speakBtn(text) {
+  return h("button", { class: "speak", "aria-label": "Read aloud", title: "Read aloud", onclick: (e) => { e.stopPropagation(); narrator.speak(stripMd(text)); } }, "🔊");
+}
+
+// Builds the right input for mcq / numeric / short and exposes submit/lock/shake/focus.
+function answerInput(item, onSubmit) {
+  const type = item.answer_type || item.type;
+  let el, getVal, focusEl;
+  if (type === "mcq" && item.choices?.length) {
+    const choices = item._shuffled || (item._shuffled = shuffle(item.choices));
+    el = h("div", { class: "choices", role: "group" }, choices.map((c, i) =>
+      h("button", { class: "choice", "data-value": c, onclick: (e) => { if (el.classList.contains("locked")) return; el.querySelectorAll(".choice").forEach((b) => b.classList.remove("picked")); e.currentTarget.classList.add("picked"); onSubmit(c); } },
+        h("span", { class: "key" }, String.fromCharCode(65 + i)), rich(c))));
+    getVal = () => el.querySelector(".picked")?.dataset.value ?? "";
+    focusEl = el.querySelector("button");
+  } else {
+    const input = type === "short"
+      ? h("textarea", { class: "input", rows: 3, placeholder: "Answer in your own words…" })
+      : h("input", { class: "input", type: "text", inputmode: type === "numeric" ? "decimal" : "text", placeholder: type === "numeric" ? "Your answer" : "Your answer" });
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && (type !== "short" || e.metaKey || e.ctrlKey)) { e.preventDefault(); onSubmit(input.value); } });
+    el = input; getVal = () => input.value; focusEl = input;
+  }
+  const submit = type === "mcq" && item.choices?.length ? null : h("button", { class: "btn primary", onclick: () => onSubmit(getVal()) }, "Check");
+  return {
+    el, submit,
+    focus: () => setTimeout(() => focusEl?.focus({ preventScroll: true }), 50),
+    lock: () => { el.classList.add("locked"); if (el.tagName !== "DIV") el.disabled = true; if (submit) submit.disabled = true;
+      if (el.classList.contains("choices")) el.querySelectorAll(".choice").forEach((b) => { if (checkLocal({ answer: item.answer }, b.dataset.value)) b.classList.add("correct"); }); },
+    shake: () => { el.classList.remove("shake"); void el.offsetWidth; el.classList.add("shake"); },
+  };
+}
+
+// true / false for a verdict; null when the learner must self-grade (shown inline).
+async function judge(item, val, feedbackEl) {
+  const type = item.answer_type || item.type;
+  if (type !== "short") return checkLocal(item, val);
+  feedbackEl.replaceChildren(h("div", { class: "fb pending" }, "Checking your answer…"));
+  try {
+    const r = await api("/api/grade", { method: "POST", body: { question: item.question || item.prompt, expected: item.answer, answer: val } });
+    feedbackEl.replaceChildren(h("div", { class: `fb ${r.correct ? "good" : "bad"}` }, r.feedback));
+    return r.correct;
+  } catch {
+    return new Promise((resolve) => {
+      feedbackEl.replaceChildren(h("div", { class: "fb shown" },
+        h("div", {}, h("strong", {}, "Compare with: "), rich(item.answer)),
+        h("div", { class: "row gap" },
+          h("button", { class: "btn small", onclick: () => resolve(true) }, "I had it"),
+          h("button", { class: "btn ghost small", onclick: () => resolve(false) }, "I missed it"))));
+    });
+  }
+}
+
+// ---------------------------------------------------------------- phase 3: practice + review
+
+function runPractice(root, { lesson = null, cards = null, title = "", onDone = null } = {}) {
+  let alive = true;
+  let queue, results = { right: 0, wrong: 0 };
+
+  async function start() {
+    if (cards) queue = shuffle(cards);
+    else {
+      const due = await api(`/api/review?lesson=${encodeURIComponent(lesson.id)}`);
+      const dueIds = new Set(due.map((c) => c.id));
+      // In a lesson, practice everything that's due; if nothing is due, run the full deck anyway.
+      queue = shuffle(due.length ? lesson.practice.filter((c) => dueIds.has(c.id)) : lesson.practice);
+    }
+    results = { right: 0, wrong: 0 };
+    next();
+  }
+
+  function next() {
+    if (!alive) return;
+    if (!queue.length) return summary();
+    const card = queue.shift();
+    const feedback = h("div", { class: "feedback", "aria-live": "polite" });
+    const rate = h("div", { class: "rate-row", hidden: true });
+    const input = answerInput(card, submit);
+    const remaining = queue.length;
+
+    root.replaceChildren(h("div", { class: "practice" },
+      h("div", { class: "practice-top" }, h("span", { class: "eyebrow" }, title || "On your own: no hints"), h("span", { class: "muted small" }, `${remaining} left after this`)),
+      h("div", { class: "card-q in" },
+        h("p", { class: "question big" }, rich(card.prompt)),
+        input.el, input.submit ? h("div", { class: "row" }, input.submit) : null,
+        feedback, rate)));
+    input.focus();
+
+    async function submit(val) {
+      if (!String(val).trim() || !rate.hidden) return;
+      const correct = await judge(card, val, feedback);
+      if (correct === null) return;
+      input.lock();
+      results[correct ? "right" : "wrong"]++;
+      feedback.append(h("div", { class: `fb ${correct ? "good" : "bad"}` },
+        h("strong", {}, correct ? "Correct. " : `Answer: ${card.answer}. `), rich(card.explanation || "")));
+      rate.hidden = false;
+      const buttons = [
+        ["again", "Again", "<10m"], ["hard", "Hard", ""], ["good", "Good", ""], ["easy", "Easy", ""],
+      ].map(([g, label, sub]) => h("button", { class: `rate-btn r-${g}`, onclick: () => grade(g) }, h("strong", {}, label), sub ? h("span", {}, sub) : null));
+      rate.replaceChildren(h("span", { class: "muted small" }, "How did that feel?"), ...buttons);
+      (correct ? buttons[2] : buttons[0]).focus();
+      rate.onkeydown = (e) => { const i = "1234".indexOf(e.key); if (i >= 0) grade(["again", "hard", "good", "easy"][i]); };
+    }
+
+    async function grade(g) {
+      rate.onkeydown = null;
+      try { await api(`/api/review/${encodeURIComponent(card.id)}`, { method: "POST", body: { grade: g } }); }
+      catch (e) { toast(e.message); }
+      if (g === "again") queue.push(card);
+      next();
+    }
+  }
+
+  function summary() {
+    const total = results.right + results.wrong;
+    const more = lesson ? h("button", { class: "btn", onclick: async () => {
+      more.disabled = true; more.textContent = "Writing fresh questions…";
+      try {
+        const { job } = await api(`/api/lessons/${lesson.id}/more-practice`, { method: "POST" });
+        const r = await waitJob(job);
+        toast(`Added ${r.added} new cards.`);
+        lesson = await api(`/api/lessons/${lesson.id}`);
+        start();
+      } catch (e) { toast(e.message); more.disabled = false; more.textContent = "Generate fresh questions"; }
+    } }, "Generate fresh questions") : null;
+    if (lesson) markDone(lesson.id, "practice");
+    root.replaceChildren(h("div", { class: "practice-done in" },
+      h("div", { class: "score" }, h("strong", {}, total ? `${Math.round((results.right / total) * 100)}%` : "—"), h("span", { class: "muted" }, `${results.right} of ${total} right on first try`)),
+      h("p", {}, "Cards come back on a spaced schedule: the ones you missed return soon, the easy ones in days or weeks."),
+      h("div", { class: "row gap" },
+        onDone ? h("button", { class: "btn primary", onclick: onDone }, "Mark session done") : null,
+        h("button", { class: onDone ? "btn" : "btn primary", onclick: start }, "Practice again"), more,
+        h("a", { class: "btn ghost", href: "#/review" }, "All due reviews"))));
+    loadLessons();
+  }
+
+  start();
+  return () => { alive = false; narrator.stop(); };
+}
+
+async function viewReview() {
+  const due = await api("/api/review");
+  const body = h("div", { class: "phase-body" });
+  setMain(h("section", { class: "lesson" },
+    h("header", { class: "lesson-head" }, h("div", {}, h("div", { class: "eyebrow" }, "Spaced review"), h("h1", { class: "display sm" }, "Due today"),
+      h("p", { class: "muted" }, due.length ? `${due.length} card${due.length > 1 ? "s" : ""} from all your lessons, mixed together.` : "Nothing due. Come back later, or practice a lesson."))),
+    body));
+  if (due.length) cleanup = runPractice(body, { cards: due, title: "Mixed review" });
+}
+
+// ---------------------------------------------------------------- study plans
+
+const PHASE_INFO = {
+  learn: { label: "Learn", blurb: "Watch the lessons, then work the guided problems." },
+  reps: { label: "Reps", blurb: "Spaced retrieval practice on what you've learned. No hints." },
+  exam: { label: "Practice exam", blurb: "Timed, at the real exam's length. No notes beyond what's allowed." },
+  debrief: { label: "Debrief", blurb: "Go over what the practice exam showed and redo the weak spots." },
+};
+
+async function loadPlans() {
+  try { state.plans = await api("/api/plans"); } catch { state.plans = []; }
+  const section = document.getElementById("plans-section");
+  section.hidden = !state.plans.length;
+  document.getElementById("plan-list").replaceChildren(...state.plans.map((p) =>
+    h("a", { class: "lesson-link", href: `#/plan/${p.id}` },
+      h("span", { class: "truncate" }, p.title),
+      p.overdue ? h("span", { class: "badge" }, `${p.overdue} late`)
+        : p.exam_days != null && p.exam_days >= 0 ? h("span", { class: "muted small" }, p.exam_days === 0 ? "today" : `${p.exam_days}d`) : null)));
+}
+
+const fmtDay = (iso) => new Date(iso).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+const fmtTime = (iso) => new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+
+function todayPanel() {
+  const el = h("section", { class: "today", hidden: true });
+  const start = new Date(); start.setHours(0, 0, 0, 0);
+  const end = new Date(start); end.setDate(end.getDate() + 1);
+  api(`/api/sessions?start=${encodeURIComponent(start.toISOString())}&end=${encodeURIComponent(end.toISOString())}`).then((rows) => {
+    rows = rows.filter((r) => r.status !== "done" || (r.start && new Date(r.start) >= start));
+    if (!rows.length) return;
+    el.hidden = false;
+    el.replaceChildren(h("h2", {}, "Today"), h("div", { class: "session-list" }, rows.map((r) => sessionRow(r, r.plan_id, true))));
+  }).catch(() => {});
+  return el;
+}
+
+function sessionRow(s, planId, showPlan = false) {
+  return h("a", { class: `session-row st-${s.status}`, href: `#/session/${planId}/${s.id}` },
+    h("span", { class: "s-dot", "aria-hidden": "true" }),
+    h("span", { class: "s-time" }, s.start ? fmtTime(s.start) : "—", s.minutes ? h("small", {}, `${s.minutes} min`) : null),
+    h("span", { class: `chip-phase ph-${s.phase}` }, PHASE_INFO[s.phase]?.label || s.phase),
+    h("span", { class: "s-title" }, showPlan ? h("small", { class: "muted" }, s.plan_title) : null, s.title),
+    h("span", { class: "s-status" },
+      s.status === "done" ? "Done ✓" : s.status === "overdue" ? "Missed" : s.status === "today" ? "Today" : "",
+      s.source === "calendar" ? h("span", { class: "cal-badge", title: "Time comes from your secretary calendar" }, "📅") : null));
+}
+
+async function viewPlan(id) {
+  let plan;
+  try { plan = await api(`/api/plans/${id}`); } catch (e) { return setMain(h("p", { class: "error" }, e.message)); }
+  const pending = plan.lessons.filter((l) => l.status !== "ready");
+  const gen = pending.length ? h("button", { class: "btn small", onclick: async () => {
+    gen.disabled = true; gen.textContent = "Generating lessons…";
+    try {
+      const { job } = await api(`/api/plans/${id}/generate`, { method: "POST" });
+      await waitJob(job, (t) => { gen.textContent = `Generating lessons… ${t}s`; });
+      await Promise.all([loadLessons(), loadPlans()]);
+      viewPlan(id);
+    } catch (e) { toast(e.message); gen.disabled = false; gen.textContent = "Retry generating"; }
+  } }, `Generate ${pending.length} lesson${pending.length > 1 ? "s" : ""}`) : null;
+
+  const byDay = new Map();
+  for (const s of plan.sessions) {
+    const key = s.start ? fmtDay(s.start) : "Unscheduled";
+    if (!byDay.has(key)) byDay.set(key, []);
+    byDay.get(key).push(s);
+  }
+  const done = plan.sessions.filter((s) => s.status === "done").length;
+  const c = plan.cards;
+  setMain(h("section", { class: "lesson plan-view" },
+    h("header", { class: "lesson-head" },
+      h("div", {},
+        h("div", { class: "eyebrow" }, [plan.course, plan.kind === "exam" ? "Study plan" : "Learning plan"].filter(Boolean).join(" · ")),
+        h("h1", { class: "display sm" }, plan.title),
+        plan.exam ? h("p", { class: "muted" }, `${plan.exam.title}${plan.exam.date ? ` · ${fmtDay(plan.exam.date)} ${fmtTime(plan.exam.date)}` : ""}${plan.exam.format ? ` · ${plan.exam.format}` : ""}`) : null),
+      h("button", { class: "btn ghost small", onclick: async () => {
+        if (!confirm(`Delete the plan "${plan.title}"? Its lessons and calendar events stay.`)) return;
+        await api(`/api/plans/${id}`, { method: "DELETE" }); await loadPlans(); location.hash = "#/";
+      } }, "Delete plan")),
+    h("div", { class: "stats" },
+      plan.exam_days != null ? stat(plan.exam_days < 0 ? "past" : plan.exam_days === 0 ? "today" : `${plan.exam_days} days`, "until the exam", plan.exam_days <= 3 && plan.exam_days >= 0) : null,
+      stat(`${done}/${plan.sessions.length}`, "sessions done"),
+      stat(`${plan.lessons.length - pending.length}/${plan.lessons.length}`, "lessons ready"),
+      stat(c.accuracy == null ? "—" : `${Math.round(c.accuracy * 100)}%`, `review accuracy · ${c.due} due`)),
+    plan.secretary ? h("p", { class: "muted small" }, "📅 Times follow your secretary calendar: move a block there and it moves here.") : null,
+    gen ? h("div", { class: "row" }, gen) : null,
+    h("div", { class: "timeline" }, [...byDay].map(([day, rows]) =>
+      h("div", { class: "day" }, h("div", { class: "day-label" }, day), h("div", { class: "session-list" }, rows.map((s) => sessionRow(s, id)))))),
+    h("h2", { class: "sub" }, "Lessons in this plan"),
+    h("div", { class: "plan-lessons" }, plan.lessons.map((l) => planLessonRow(l)))));
+}
+
+function stat(big, label, warn = false) {
+  return h("div", { class: `stat${warn ? " warn" : ""}` }, h("strong", {}, big), h("span", {}, label));
+}
+
+function planLessonRow(l) {
+  const title = l.section || l.note;
+  if (l.status !== "ready") {
+    return h("div", { class: `plan-lesson st-${l.status}` }, h("span", { class: "truncate" }, title),
+      h("span", { class: "muted small" }, l.status === "error" ? `Error: ${l.error}` : l.status === "generating" ? "Generating…" : "Not generated yet"));
+  }
+  return h("a", { class: "plan-lesson", href: `#/lesson/${l.lesson_id}` },
+    h("span", { class: "truncate" }, title), h("span", { class: "muted small truncate" }, l.note),
+    h("span", { class: "pips" }, PHASES.map((p) => h("i", { class: l.done.includes(p.key) ? "on" : "" }))));
+}
+
+async function viewSession(planId, sid) {
+  let plan;
+  try { plan = await api(`/api/plans/${planId}`); } catch (e) { return setMain(h("p", { class: "error" }, e.message)); }
+  const s = plan.sessions.find((x) => x.id === sid);
+  if (!s) return setMain(h("p", { class: "error" }, "Session not found."));
+  const info = PHASE_INFO[s.phase] || {};
+  const markDoneBtn = h("button", { class: `btn ${s.status === "done" ? "ghost" : "primary"} small`, onclick: async () => {
+    await api(`/api/plans/${planId}/sessions/${sid}/done`, { method: "POST", body: { done: s.status !== "done" } });
+    await loadPlans();
+    s.status === "done" ? viewSession(planId, sid) : (location.hash = `#/plan/${planId}`);
+  } }, s.status === "done" ? "Mark not done" : "Mark session done");
+  const body = h("div", { class: "phase-body" });
+  setMain(h("section", { class: "lesson" },
+    h("header", { class: "lesson-head" },
+      h("div", {},
+        h("div", { class: "eyebrow" }, h("a", { href: `#/plan/${planId}` }, plan.title), ` › ${info.label || s.phase}`),
+        h("h1", { class: "display sm" }, s.title),
+        h("p", { class: "muted" }, s.start ? `${fmtDay(s.start)}, ${fmtTime(s.start)} · ${s.minutes} min` : "Not scheduled", s.source === "calendar" ? " · from your calendar" : "", ". ", info.blurb)),
+      markDoneBtn),
+    body));
+
+  const lessonsFor = () => plan.lessons.filter((l) => s.lessons.includes(l.key));
+  if (s.phase === "learn") {
+    const ls = lessonsFor();
+    body.replaceChildren(h("div", { class: "learn-list" }, ls.map((l, i) => {
+      if (l.status !== "ready") return planLessonRow(l);
+      const next = !l.done.includes("visualize") ? "visualize" : !l.done.includes("guided") ? "guided" : "practice";
+      return h("div", { class: "learn-item" },
+        h("span", { class: "learn-n" }, i + 1),
+        h("div", { class: "learn-main" }, h("strong", {}, l.section || l.note), h("span", { class: "muted small" }, l.note)),
+        h("div", { class: "learn-actions" }, PHASES.slice(0, 2).map((p) =>
+          h("a", { class: `btn small ${p.key === next ? "primary" : "ghost"}${l.done.includes(p.key) ? " done" : ""}`, href: `#/lesson/${l.lesson_id}/${p.key}` }, l.done.includes(p.key) ? `✓ ${p.label}` : p.label))));
+    })));
+  } else if (s.phase === "reps") {
+    const cards = await api(`/api/review?plan=${planId}&session=${sid}`);
+    if (!cards.length) body.replaceChildren(h("div", { class: "panel" }, h("p", {}, "Nothing is due for these lessons right now. That's a good sign."), h("div", { class: "row gap" }, markDoneBtn.cloneNode(true))));
+    else cleanup = runPractice(body, { cards, title: `${cards.length} cards due`, onDone: () => markDoneBtn.click() });
+  } else if (s.phase === "exam") {
+    if (!s.exam_id) body.replaceChildren(h("div", { class: "panel" }, h("p", {}, "No practice exam is attached to this session yet. Run /study-plan again (or `engram.sh exam import`) to add one.")));
+    else return viewExam(s.exam_id, "", { planId, sid, root: body });
+  } else if (s.phase === "debrief") {
+    const examSession = plan.sessions.find((x) => x.phase === "exam" && x.exam_id);
+    const attempts = examSession ? await api(`/api/exams/${examSession.exam_id}/attempts`) : [];
+    const index = plan.lesson_index || {};
+    if (!attempts.length) {
+      body.replaceChildren(h("div", { class: "panel" }, h("p", {}, "Take the practice exam first; the debrief is built from what it shows."),
+        examSession ? h("a", { class: "btn primary", href: `#/exam/${examSession.exam_id}` }, "Open the practice exam") : null));
+    } else {
+      const last = attempts[0];
+      body.replaceChildren(h("div", { class: "debrief" },
+        h("p", {}, `Your last practice exam: `, h("strong", {}, `${last.score} / ${last.total}`), ` (${Math.round((last.score / last.total) * 100)}%).`),
+        topicTable(last.results, index),
+        h("div", { class: "row gap" },
+          h("a", { class: "btn", href: `#/exam/${examSession.exam_id}/results` }, "Review every question"),
+          h("a", { class: "btn primary", href: `#/review` }, "Do due reviews"))));
+    }
+  }
+}
+
+function topicTable(results, lessonIndex) {
+  const topics = new Map();
+  for (const r of Object.values(results || {})) {
+    const k = r.topic || "General";
+    const t = topics.get(k) || { awarded: 0, points: 0, lessons: new Set() };
+    t.awarded += r.awarded; t.points += r.points;
+    if (r.lesson && r.awarded < r.points) t.lessons.add(r.lesson);
+    topics.set(k, t);
+  }
+  const rows = [...topics].sort((a, b) => a[1].awarded / a[1].points - b[1].awarded / b[1].points);
+  return h("table", { class: "topic-table" },
+    h("thead", {}, h("tr", {}, h("th", {}, "Topic"), h("th", {}, "Score"), h("th", {}, "Redo"))),
+    h("tbody", {}, rows.map(([name, t]) => {
+      const pct = t.points ? t.awarded / t.points : 1;
+      return h("tr", { class: pct < 0.7 ? "weak" : "" },
+        h("td", {}, name),
+        h("td", {}, h("span", { class: "bar" }, h("i", { style: `width:${Math.round(pct * 100)}%` })), ` ${Math.round(pct * 100)}%`),
+        h("td", {}, [...t.lessons].map((k) => lessonIndex[k] ? h("a", { class: "chip", href: `#/lesson/${lessonIndex[k]}/guided` }, "Lesson ↗") : null)));
+    })));
+}
+
+// ---------------------------------------------------------------- practice exam
+
+async function viewExam(id, sub = "", ctx = null) {
+  let exam, attempts;
+  try { [exam, attempts] = await Promise.all([api(`/api/exams/${id}`), api(`/api/exams/${id}/attempts`)]); }
+  catch (e) { return setMain(h("p", { class: "error" }, e.message)); }
+  let root = ctx?.root;
+  if (!root) {
+    root = h("div", { class: "phase-body" });
+    setMain(h("section", { class: "lesson" },
+      h("header", { class: "lesson-head" }, h("div", {},
+        h("div", { class: "eyebrow" }, exam.plan_id ? h("a", { href: `#/plan/${exam.plan_id}` }, `${exam.course || "Practice"} · study plan`) : "Practice exam"),
+        h("h1", { class: "display sm" }, exam.title))),
+      root));
+  }
+  if (sub === "results" && attempts.length) return examResults(root, exam, attempts[0]);
+  const qs = exam.sections.flatMap((s) => s.questions);
+  const points = qs.reduce((a, q) => a + q.points, 0);
+  root.replaceChildren(h("div", { class: "exam-intro panel" },
+    h("div", { class: "stats" }, stat(`${exam.minutes} min`, "time limit"), stat(String(qs.length), "questions"), stat(String(points), "points")),
+    exam.materials ? h("p", {}, h("strong", {}, "Allowed: "), exam.materials) : null,
+    exam.instructions ? h("div", { class: "instructions" }, rich(exam.instructions)) : null,
+    h("p", { class: "muted small" }, "The timer starts when you press Start and keeps running if you leave the page. Answers save as you go. It submits automatically when time runs out."),
+    h("div", { class: "row gap" },
+      h("button", { class: "btn primary", onclick: () => takeExam(root, exam, ctx) }, safeGet(`exam.${id}.started`) ? "Resume exam" : "Start exam"),
+      attempts.length ? h("a", { class: "btn ghost", href: `#/exam/${id}/results` }, `Last result: ${attempts[0].score}/${attempts[0].total}`) : null)));
+}
+
+function takeExam(root, exam, ctx) {
+  const key = `exam.${exam.id}`;
+  let started = safeGet(`${key}.started`);
+  if (!started) { started = new Date().toISOString(); safeSet(`${key}.started`, started); }
+  const answers = JSON.parse(safeGet(`${key}.answers`) || "{}");
+  const flags = new Set(JSON.parse(safeGet(`${key}.flags`) || "[]"));
+  const save = () => { safeSet(`${key}.answers`, JSON.stringify(answers)); safeSet(`${key}.flags`, JSON.stringify([...flags])); count(); };
+  const qs = exam.sections.flatMap((s) => s.questions);
+  const deadline = new Date(started).getTime() + exam.minutes * 60000;
+  const timer = h("strong", { class: "timer" });
+  const answered = h("span", { class: "muted small" });
+  const submitBtn = h("button", { class: "btn primary small", onclick: () => submit(false) }, "Submit");
+  const bar = h("div", { class: "exam-bar" }, timer, answered, submitBtn);
+  let n = 0;
+  const body = h("div", { class: "exam-body" }, exam.sections.map((sec) => h("section", { class: "exam-section" },
+    h("h2", { class: "sub" }, sec.title),
+    sec.questions.map((q) => { n++; return examQuestion(q, n); }))));
+  root.replaceChildren(bar, body);
+  count();
+
+  function count() {
+    const k = qs.filter((q) => { const a = answers[q.id]; return Array.isArray(a) ? a.length : String(a ?? "").trim(); }).length;
+    answered.textContent = `${k}/${qs.length} answered${flags.size ? ` · ${flags.size} flagged` : ""}`;
+  }
+
+  function examQuestion(q, num) {
+    const flag = h("button", { class: `flag${flags.has(q.id) ? " on" : ""}`, title: "Flag for review", onclick: () => { flags.has(q.id) ? flags.delete(q.id) : flags.add(q.id); flag.classList.toggle("on"); save(); } }, "⚑");
+    let input;
+    if (q.type === "mcq" || q.type === "select") {
+      const multi = q.type === "select";
+      input = h("div", { class: "exam-choices" }, q.choices.map((c, i) => {
+        const checked = multi ? (answers[q.id] || []).includes(c) : answers[q.id] === c;
+        return h("label", { class: "exam-choice" },
+          h("input", { type: multi ? "checkbox" : "radio", name: q.id, checked, onchange: (e) => {
+            if (multi) { const set = new Set(answers[q.id] || []); e.target.checked ? set.add(c) : set.delete(c); answers[q.id] = [...set]; }
+            else answers[q.id] = c;
+            save();
+          } }),
+          h("span", { class: "key" }, String.fromCharCode(65 + i)), rich(c));
+      }));
+    } else {
+      const long = q.type === "long";
+      input = h(long || q.type === "short" ? "textarea" : "input", {
+        class: `input${long ? " mono" : ""}`, rows: long ? 9 : 3, type: q.type === "numeric" ? "text" : null,
+        placeholder: q.type === "numeric" ? "Number" : long ? "Show your work…" : "Your answer", spellcheck: long ? "false" : null,
+      });
+      input.value = answers[q.id] || "";
+      input.addEventListener("input", () => { answers[q.id] = input.value; save(); });
+    }
+    return h("article", { class: "exam-q", id: `q-${q.id}` },
+      h("header", {}, h("span", { class: "q-num" }, `${num}.`), h("span", { class: "q-pts" }, `${q.points} pt${q.points === 1 ? "" : "s"}${q.type === "select" ? " · select all that apply" : ""}`), flag),
+      h("div", { class: "q-prompt" }, rich(q.prompt)), input);
+  }
+
+  const tick = setInterval(() => {
+    const left = Math.max(0, deadline - Date.now());
+    const m = Math.floor(left / 60000), sec = Math.floor((left % 60000) / 1000);
+    timer.textContent = `${m}:${String(sec).padStart(2, "0")}`;
+    timer.classList.toggle("low", left < 5 * 60000);
+    if (left <= 0) { clearInterval(tick); submit(true); }
+  }, 500);
+  const prev = cleanup;
+  cleanup = () => { clearInterval(tick); prev?.(); };
+
+  let submitting = false;
+  async function submit(auto) {
+    if (submitting) return;
+    const blank = qs.length - qs.filter((q) => { const a = answers[q.id]; return Array.isArray(a) ? a.length : String(a ?? "").trim(); }).length;
+    if (!auto && !confirm(blank ? `${blank} question${blank > 1 ? "s are" : " is"} blank. Submit anyway?` : "Submit the exam?")) return;
+    submitting = true;
+    clearInterval(tick);
+    root.replaceChildren(h("div", { class: "gen-progress" }, h("div", { class: "orbit" }, h("i"), h("i"), h("i")),
+      h("strong", {}, auto ? "Time's up. Grading…" : "Grading…"), h("span", { class: "muted elapsed" }, "Written answers are graded by Claude against the rubric.")));
+    try {
+      const { job } = await api(`/api/exams/${exam.id}/submit`, { method: "POST", body: { answers, started } });
+      const attempt = await waitJob(job, (t) => { root.querySelector(".elapsed").textContent = `${t}s. Written answers are graded by Claude against the rubric.`; });
+      for (const k of ["started", "answers", "flags"]) { try { localStorage.removeItem(`${key}.${k}`); } catch {} }
+      if (ctx?.planId) await api(`/api/plans/${ctx.planId}/sessions/${ctx.sid}/done`, { method: "POST", body: { done: true } }).catch(() => {});
+      loadPlans();
+      examResults(root, exam, attempt);
+    } catch (e) {
+      submitting = false;
+      root.replaceChildren(h("p", { class: "error" }, `Grading failed: ${e.message}. Your answers are saved.`),
+        h("button", { class: "btn primary", onclick: () => submit(true) }, "Try grading again"));
+    }
+  }
+}
+
+async function examResults(root, examLite, attempt) {
+  const exam = await api(`/api/exams/${examLite.id}?reveal=true`);
+  let index = {};
+  if (exam.plan_id) { try { index = (await api(`/api/plans/${exam.plan_id}`)).lesson_index || {}; } catch {} }
+  const pct = attempt.total ? Math.round((attempt.score / attempt.total) * 100) : 0;
+  const used = attempt.started ? Math.round((new Date(attempt.submitted) - new Date(attempt.started)) / 60000) : null;
+  let n = 0;
+  root.replaceChildren(h("div", { class: "exam-results" },
+    h("div", { class: "score" }, h("strong", {}, `${pct}%`), h("span", { class: "muted" }, `${attempt.score} of ${attempt.total} points${used != null ? ` · ${used} of ${exam.minutes} min` : ""}`)),
+    h("p", {}, pct >= 85 ? "Ready. Keep your reviews going until the exam." : pct >= 70 ? "Close. Redo the lessons for your weakest topics below, then do your reviews." : "Not there yet. Work the guided problems for the weak topics below before the exam."),
+    h("h2", { class: "sub" }, "By topic, weakest first"),
+    topicTable(attempt.results, index),
+    h("h2", { class: "sub" }, "Every question"),
+    exam.sections.map((sec) => h("section", {}, h("h3", {}, sec.title), sec.questions.map((q) => {
+      n++;
+      const r = attempt.results[q.id] || {};
+      const given = attempt.answers[q.id];
+      return h("article", { class: `exam-q graded ${r.awarded >= q.points ? "ok" : r.awarded > 0 ? "part" : "miss"}` },
+        h("header", {}, h("span", { class: "q-num" }, `${n}.`), h("span", { class: "q-pts" }, `${r.awarded ?? 0} / ${q.points}`)),
+        h("div", { class: "q-prompt" }, rich(q.prompt)),
+        h("div", { class: "q-answer" }, h("span", { class: "muted small" }, "Your answer"), h("div", { class: "given" }, Array.isArray(given) ? given.join("; ") || "—" : given || "—")),
+        r.awarded < q.points ? h("div", { class: "q-answer" }, h("span", { class: "muted small" }, "Answer"), rich(Array.isArray(q.answer) ? q.answer.join("; ") : q.answer)) : null,
+        r.feedback ? h("div", { class: "fb shown" }, rich(r.feedback)) : null,
+        q.explanation ? h("p", { class: "muted small" }, rich(q.explanation)) : null);
+    }))),
+    h("div", { class: "row gap" }, h("button", { class: "btn", onclick: () => viewExam(exam.id) }, "Retake"),
+      exam.plan_id ? h("a", { class: "btn ghost", href: `#/plan/${exam.plan_id}` }, "Back to the plan") : null)));
+}
+
+boot().catch((e) => setMain(h("p", { class: "error" }, `Couldn't start: ${e.message}`)));

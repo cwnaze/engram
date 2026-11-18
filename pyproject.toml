@@ -1,0 +1,28 @@
+[project]
+name = "engram"
+version = "0.1.0"
+description = "Turn an Obsidian vault into narrated, animated lessons: see it, do it with a guide, then practice it on your own."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "anthropic>=1.0",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "pydantic>=2.7",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+# Free, open-source neural voice (Apache-2.0). Run scripts/get-kokoro.sh for the model files.
+kokoro = ["kokoro-onnx>=0.4", "soundfile>=0.12"]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.uv]
+# Run from the repo root (./engram.sh or `uv run python -m engram`) instead of installing the package:
+# iCloud-synced folders like ~/Desktop mark .pth files hidden, and Python skips hidden .pth files.
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

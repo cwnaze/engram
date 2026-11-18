@@ -1,0 +1,602 @@
+{
+ "id": "demo-heap-insertion",
+ "title": "Heap insertion: heapify up",
+ "summary": "Insert into a min heap by placing the new key at the end and swapping it upward until its parent is smaller.",
+ "source_note": "COP3530 M5 — Heaps",
+ "source_section": "L3 — Insertion on Binary Heap",
+ "visualize": [
+  {
+   "heading": "Why heaps",
+   "beats": [
+    {
+     "narration": "A priority queue always hands you the smallest item next. A heap makes that fast, with insert and extract both in log n time.",
+     "visual": {
+      "kind": "title",
+      "text": "Heap **insertion**",
+      "subtitle": "Add a key, keep the order, in O(log n)"
+     }
+    },
+    {
+     "narration": "A min heap has two rules. The shape rule: the tree is complete, filled level by level from the left.",
+     "visual": {
+      "kind": "list",
+      "ref": "rules",
+      "title": "Two rules",
+      "items": [
+       "**Shape**: complete tree, filled left to right"
+      ]
+     }
+    },
+    {
+     "narration": "And the order rule: every parent is smaller than or equal to its children. That's all. Siblings can be in any order.",
+     "visual": {
+      "kind": "list",
+      "ref": "rules2",
+      "items": [
+       "**Order**: parent ≤ each child"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "heading": "Tree and array are the same thing",
+   "beats": [
+    {
+     "narration": "Here's a min heap. Notice the smallest key, three, sits at the root.",
+     "clear": true,
+     "visual": {
+      "kind": "tree",
+      "ref": "heap",
+      "root": {
+       "id": "n3",
+       "label": "3",
+       "children": [
+        {
+         "id": "n5",
+         "label": "5",
+         "children": [
+          {
+           "id": "n9",
+           "label": "9",
+           "children": []
+          },
+          {
+           "id": "n7",
+           "label": "7",
+           "children": []
+          }
+         ]
+        },
+        {
+         "id": "n8",
+         "label": "8",
+         "children": [
+          {
+           "id": "n10",
+           "label": "10",
+           "children": []
+          }
+         ]
+        }
+       ]
+      },
+      "highlight": [
+       "n3"
+      ]
+     }
+    },
+    {
+     "narration": "Because the tree is complete, we can store it in an array with no gaps, reading level by level.",
+     "visual": {
+      "kind": "array",
+      "ref": "arr",
+      "values": [
+       3,
+       5,
+       8,
+       9,
+       7,
+       10
+      ]
+     }
+    },
+    {
+     "narration": "For the node at index i, the parent lives at i minus one, over two, rounded down.",
+     "visual": {
+      "kind": "equation",
+      "ref": "eq",
+      "latex": "\\text{parent}(i) = \\left\\lfloor \\frac{i-1}{2} \\right\\rfloor",
+      "caption": "children at 2i + 1 and 2i + 2"
+     }
+    }
+   ]
+  },
+  {
+   "heading": "Insert 4",
+   "beats": [
+    {
+     "narration": "Let's insert four. Step one: put it in the only spot that keeps the tree complete, the next open slot at the end.",
+     "clear": true,
+     "visual": {
+      "kind": "tree",
+      "ref": "heap",
+      "root": {
+       "id": "n3",
+       "label": "3",
+       "children": [
+        {
+         "id": "n5",
+         "label": "5",
+         "children": [
+          {
+           "id": "n9",
+           "label": "9",
+           "children": []
+          },
+          {
+           "id": "n7",
+           "label": "7",
+           "children": []
+          }
+         ]
+        },
+        {
+         "id": "n8",
+         "label": "8",
+         "children": [
+          {
+           "id": "n10",
+           "label": "10",
+           "children": []
+          },
+          {
+           "id": "n4",
+           "label": "4",
+           "children": []
+          }
+         ]
+        }
+       ]
+      },
+      "highlight": [
+       "n4"
+      ]
+     }
+    },
+    {
+     "narration": "In the array, that's index six, right after ten.",
+     "visual": {
+      "kind": "array",
+      "ref": "arr",
+      "values": [
+       3,
+       5,
+       8,
+       9,
+       7,
+       10,
+       4
+      ],
+      "highlight": [
+       6
+      ],
+      "pointers": {
+       "i": 6
+      }
+     }
+    },
+    {
+     "narration": "The shape is fine, but the order rule might be broken. Four's parent is eight, at index two. Eight is bigger, so they swap.",
+     "visual": {
+      "kind": "array",
+      "ref": "arr",
+      "values": [
+       3,
+       5,
+       8,
+       9,
+       7,
+       10,
+       4
+      ],
+      "highlight": [
+       2,
+       6
+      ],
+      "pointers": {
+       "i": 6,
+       "parent": 2
+      }
+     }
+    },
+    {
+     "narration": "Watch four move up and eight move down.",
+     "visual": {
+      "kind": "tree",
+      "ref": "heap",
+      "root": {
+       "id": "n3",
+       "label": "3",
+       "children": [
+        {
+         "id": "n5",
+         "label": "5",
+         "children": [
+          {
+           "id": "n9",
+           "label": "9",
+           "children": []
+          },
+          {
+           "id": "n7",
+           "label": "7",
+           "children": []
+          }
+         ]
+        },
+        {
+         "id": "n4",
+         "label": "4",
+         "children": [
+          {
+           "id": "n10",
+           "label": "10",
+           "children": []
+          },
+          {
+           "id": "n8",
+           "label": "8",
+           "children": []
+          }
+         ]
+        }
+       ]
+      },
+      "highlight": [
+       "n4"
+      ]
+     }
+    },
+    {
+     "narration": "Same swap in the array.",
+     "visual": {
+      "kind": "array",
+      "ref": "arr",
+      "values": [
+       3,
+       5,
+       4,
+       9,
+       7,
+       10,
+       8
+      ],
+      "highlight": [
+       2
+      ],
+      "pointers": {
+       "i": 2,
+       "parent": 0
+      }
+     }
+    },
+    {
+     "narration": "Now compare again. Four's new parent is three. Three is smaller, so the order rule holds and we stop.",
+     "visual": {
+      "kind": "tree",
+      "ref": "heap",
+      "root": {
+       "id": "n3",
+       "label": "3",
+       "children": [
+        {
+         "id": "n5",
+         "label": "5",
+         "children": [
+          {
+           "id": "n9",
+           "label": "9",
+           "children": []
+          },
+          {
+           "id": "n7",
+           "label": "7",
+           "children": []
+          }
+         ]
+        },
+        {
+         "id": "n4",
+         "label": "4",
+         "children": [
+          {
+           "id": "n10",
+           "label": "10",
+           "children": []
+          },
+          {
+           "id": "n8",
+           "label": "8",
+           "children": []
+          }
+         ]
+        }
+       ]
+      },
+      "highlight": [
+       "n4",
+       "n3"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "heading": "The algorithm",
+   "beats": [
+    {
+     "narration": "That's heapify up. Append at the end, then while the new key is smaller than its parent, swap and move up.",
+     "clear": true,
+     "visual": {
+      "kind": "code",
+      "ref": "code",
+      "lang": "python",
+      "code": "def insert(heap, key):\n    heap.append(key)\n    i = len(heap) - 1\n    while i > 0:\n        p = (i - 1) // 2\n        if heap[p] <= heap[i]:\n            break\n        heap[p], heap[i] = heap[i], heap[p]\n        i = p",
+      "highlight": [
+       2,
+       3
+      ]
+     }
+    },
+    {
+     "narration": "The loop runs at most once per level, and a complete tree has about log n levels.",
+     "visual": {
+      "kind": "code",
+      "ref": "code",
+      "lang": "python",
+      "code": "def insert(heap, key):\n    heap.append(key)\n    i = len(heap) - 1\n    while i > 0:\n        p = (i - 1) // 2\n        if heap[p] <= heap[i]:\n            break\n        heap[p], heap[i] = heap[i], heap[p]\n        i = p",
+      "highlight": [
+       4,
+       5,
+       6,
+       7,
+       8,
+       9
+      ]
+     }
+    },
+    {
+     "narration": "So insertion is O of log n in the worst case, when the new key is the smallest and climbs all the way to the root.",
+     "visual": {
+      "kind": "callout",
+      "tone": "key",
+      "text": "Insert = append + **heapify up**. Worst case **O(log n)**."
+     }
+    }
+   ]
+  }
+ ],
+ "guided": [
+  {
+   "title": "Insert 1 into the heap",
+   "setup": "Start from the min heap [3, 5, 4, 9, 7, 10, 8]. Insert the key 1 and restore the heap.",
+   "visual": {
+    "kind": "array",
+    "ref": "g",
+    "values": [
+     3,
+     5,
+     4,
+     9,
+     7,
+     10,
+     8
+    ]
+   },
+   "steps": [
+    {
+     "instruction": "First, keep the tree complete: the new key always goes in the next open slot.",
+     "question": "At which array index does 1 go first?",
+     "answer_type": "numeric",
+     "answer": "7",
+     "hints": [
+      "The array has 7 elements, at indices 0 to 6.",
+      "The next open slot is right after the last one."
+     ],
+     "explanation": "The heap has 7 keys, so the next slot is index 7.",
+     "visual": {
+      "kind": "array",
+      "ref": "g",
+      "values": [
+       3,
+       5,
+       4,
+       9,
+       7,
+       10,
+       8,
+       1
+      ],
+      "highlight": [
+       7
+      ],
+      "pointers": {
+       "i": 7
+      }
+     }
+    },
+    {
+     "instruction": "Now find the parent so you can check the order rule.",
+     "question": "What is the parent index of index 7?",
+     "answer_type": "numeric",
+     "answer": "3",
+     "hints": [
+      "Use floor((i − 1) / 2).",
+      "(7 − 1) / 2 = 3."
+     ],
+     "explanation": "floor((7 − 1) / 2) = 3, which holds 9. Since 1 < 9, they swap.",
+     "visual": {
+      "kind": "array",
+      "ref": "g",
+      "values": [
+       3,
+       5,
+       4,
+       1,
+       7,
+       10,
+       8,
+       9
+      ],
+      "highlight": [
+       3
+      ],
+      "pointers": {
+       "i": 3
+      }
+     }
+    },
+    {
+     "instruction": "Keep going: compare with the new parent and swap while the key is smaller.",
+     "question": "After all swaps, what does the array look like?",
+     "answer_type": "mcq",
+     "choices": [
+      "[1, 3, 4, 5, 7, 10, 8, 9]",
+      "[1, 5, 4, 3, 7, 10, 8, 9]",
+      "[3, 1, 4, 5, 7, 10, 8, 9]",
+      "[1, 3, 4, 9, 7, 10, 8, 5]"
+     ],
+     "answer": "[1, 3, 4, 5, 7, 10, 8, 9]",
+     "hints": [
+      "From index 3 the parent is index 1 (holds 5). 1 < 5, swap.",
+      "From index 1 the parent is index 0 (holds 3). 1 < 3, swap again."
+     ],
+     "explanation": "1 climbs from index 7 to 3 to 1 to 0, pushing 9, 5, and 3 down one level each.",
+     "visual": {
+      "kind": "array",
+      "ref": "g",
+      "values": [
+       1,
+       3,
+       4,
+       5,
+       7,
+       10,
+       8,
+       9
+      ],
+      "highlight": [
+       0
+      ],
+      "pointers": {
+       "i": 0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "title": "Count the swaps",
+   "setup": "A min heap holds 15 keys (a perfect tree with 4 levels). You insert a key smaller than everything in it.",
+   "steps": [
+    {
+     "instruction": "The new key lands in a new bottom level. Think about how many levels it has to climb.",
+     "question": "How many swaps does heapify up perform?",
+     "answer_type": "numeric",
+     "answer": "4",
+     "hints": [
+      "With 16 keys, the tree has 5 levels.",
+      "It starts on level 5 and ends at the root on level 1."
+     ],
+     "explanation": "With 16 keys the tree has 5 levels, so the new key climbs 4 times to reach the root: floor(log2 16) = 4."
+    },
+    {
+     "instruction": "Generalize from that count.",
+     "question": "Explain why insertion is O(log n) in the worst case.",
+     "answer_type": "short",
+     "answer": "Each swap moves the key up one level, and a complete tree with n nodes has about log2 n levels, so there are at most about log n swaps, each O(1).",
+     "hints": [
+      "How many levels does a complete tree have?",
+      "Each loop iteration moves up exactly one level."
+     ],
+     "explanation": "Heapify up does constant work per level, and the height of a complete tree is floor(log2 n)."
+    }
+   ]
+  }
+ ],
+ "practice": [
+  {
+   "type": "numeric",
+   "prompt": "In an array-based heap, what is the parent index of index 10?",
+   "answer": "4",
+   "explanation": "floor((10 − 1) / 2) = 4."
+  },
+  {
+   "type": "numeric",
+   "prompt": "What is the left child index of index 3?",
+   "answer": "7",
+   "explanation": "2i + 1 = 7."
+  },
+  {
+   "type": "mcq",
+   "prompt": "Where does a newly inserted key go before heapify up?",
+   "choices": [
+    "At the root",
+    "In the next open slot at the end of the array",
+    "Next to its closest value",
+    "As the left child of the root"
+   ],
+   "answer": "In the next open slot at the end of the array",
+   "explanation": "Appending keeps the tree complete; heapify up then fixes the order."
+  },
+  {
+   "type": "mcq",
+   "prompt": "Insert 6 into the min heap [2, 4, 3, 8, 9, 7]. What is the result?",
+   "choices": [
+    "[2, 4, 3, 8, 9, 7, 6]",
+    "[2, 4, 6, 8, 9, 7, 3]",
+    "[2, 4, 3, 6, 9, 7, 8]",
+    "[6, 2, 3, 8, 9, 7, 4]"
+   ],
+   "answer": "[2, 4, 3, 8, 9, 7, 6]",
+   "explanation": "6 lands at index 6; its parent (index 2) is 3, which is smaller, so no swaps."
+  },
+  {
+   "type": "mcq",
+   "prompt": "Insert 1 into the min heap [2, 4, 3, 8, 9, 7]. What is the result?",
+   "choices": [
+    "[1, 4, 2, 8, 9, 7, 3]",
+    "[1, 2, 3, 8, 9, 7, 4]",
+    "[2, 4, 1, 8, 9, 7, 3]",
+    "[1, 4, 3, 8, 9, 7, 2]"
+   ],
+   "answer": "[1, 4, 2, 8, 9, 7, 3]",
+   "explanation": "1 at index 6 swaps with 3 (index 2), then with 2 (index 0)."
+  },
+  {
+   "type": "numeric",
+   "prompt": "Worst-case number of swaps when inserting into a min heap that already holds 31 keys?",
+   "answer": "5",
+   "explanation": "With 32 keys the height is floor(log2 32) = 5."
+  },
+  {
+   "type": "short",
+   "prompt": "Why can a heap be stored in an array with no gaps, when a general binary search tree can't?",
+   "answer": "A heap is a complete tree, filled level by level from the left, so level-order positions map one-to-one onto consecutive array indices.",
+   "explanation": "Completeness is the shape rule; it's what makes the index formulas work."
+  },
+  {
+   "type": "mcq",
+   "prompt": "During heapify up, when do you stop?",
+   "choices": [
+    "When the key reaches a leaf",
+    "When the parent is less than or equal to the key, or the key is at the root",
+    "After log n swaps exactly",
+    "When both children are larger"
+   ],
+   "answer": "When the parent is less than or equal to the key, or the key is at the root",
+   "explanation": "Once the parent is no larger, the order rule holds everywhere above."
+  }
+ ]
+}

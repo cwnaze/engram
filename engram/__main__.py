@@ -1,0 +1,191 @@
+"""engram's command line. No subcommand starts the app; the rest are for skills and scripts.
+
+    ./engram.sh                                  start the server and open the browser
+    ./engram.sh status [--json]
+    ./engram.sh plan create --file plan.json     prints the plan with session ids and deep links
+    ./engram.sh plan generate <plan> [--jobs 2]  make every lesson in the plan that isn't ready
+    ./engram.sh plan attach <plan> <key> <lesson-id>
+    ./engram.sh plan show <plan> | plan list | plan delete <plan>
+    ./engram.sh sessions [--from today] [--to +7d] [--json]
+    ./engram.sh exam import --file exam.json [--plan P] [--session S]
+    ./engram.sh lesson generate --note N [--section S] [--focus F] [--context C]
+    ./engram.sh lesson import --file lesson.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import threading
+import webbrowser
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from .config import ROOT, settings
+
+DISCOVERY = Path.home() / ".engram.json"
+
+
+def _advertise() -> None:
+    """Let other tools (the secretary, skills) find this install."""
+    info = {"home": str(ROOT), "url": f"http://{settings.host}:{settings.port}", "data": str(settings.data)}
+    try:
+        if not DISCOVERY.exists() or json.loads(DISCOVERY.read_text()) != info:
+            DISCOVERY.write_text(json.dumps(info, indent=2) + "\n")
+    except (OSError, ValueError):
+        pass
+
+
+def _out(obj, as_json: bool = True) -> None:
+    print(json.dumps(obj, indent=2, ensure_ascii=False, default=str) if as_json else obj)
+
+
+def _when(text: str | None, plans) -> datetime | None:
+    """today | tomorrow | now | +3d | +12h | YYYY-MM-DD[THH:MM]"""
+    if not text:
+        return None
+    base = plans.now()
+    if text == "now":
+        return base
+    if text in ("today", "tomorrow"):
+        d = base.replace(hour=0, minute=0, second=0, microsecond=0)
+        return d + timedelta(days=1) if text == "tomorrow" else d
+    m = re.fullmatch(r"\+(\d+)([dh])", text)
+    if m:
+        n = int(m.group(1))
+        return base + (timedelta(days=n) if m.group(2) == "d" else timedelta(hours=n))
+    return plans.parse_time(text)
+
+
+def serve(args) -> None:
+    import uvicorn
+
+    url = f"http://{settings.host}:{args.port}"
+    print(f"engram: vault {settings.vault}\nengram: {url}")
+    if not args.no_browser:
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    uvicorn.run("engram.server:app", host=settings.host, port=args.port, log_level="warning")
+
+
+def main(argv: list[str] | None = None) -> None:
+    _advertise()
+    p = argparse.ArgumentParser(prog="engram", description="Learn from your Obsidian vault.")
+    p.add_argument("--port", type=int, default=settings.port)
+    p.add_argument("--no-browser", action="store_true", help="don't open a browser tab")
+    sub = p.add_subparsers(dest="cmd")
+
+    st = sub.add_parser("status")
+    st.add_argument("--json", action="store_true")
+
+    plan = sub.add_parser("plan").add_subparsers(dest="action", required=True)
+    pc = plan.add_parser("create"); pc.add_argument("--file", required=True)
+    pg = plan.add_parser("generate"); pg.add_argument("plan"); pg.add_argument("--jobs", type=int, default=2)
+    pa = plan.add_parser("attach"); pa.add_argument("plan"); pa.add_argument("key"); pa.add_argument("lesson")
+    ps = plan.add_parser("show"); ps.add_argument("plan")
+    plan.add_parser("list")
+    pd = plan.add_parser("delete"); pd.add_argument("plan")
+
+    ss = sub.add_parser("sessions")
+    ss.add_argument("--from", dest="start", default="today")
+    ss.add_argument("--to", dest="end", default="+7d")
+    ss.add_argument("--json", action="store_true")
+
+    ex = sub.add_parser("exam").add_subparsers(dest="action", required=True)
+    ei = ex.add_parser("import"); ei.add_argument("--file", required=True); ei.add_argument("--plan", default=""); ei.add_argument("--session", default="")
+
+    le = sub.add_parser("lesson").add_subparsers(dest="action", required=True)
+    lg = le.add_parser("generate")
+    lg.add_argument("--note", required=True); lg.add_argument("--section", default="")
+    lg.add_argument("--focus", default=""); lg.add_argument("--context", default="")
+    li = le.add_parser("import"); li.add_argument("--file", required=True)
+
+    args = p.parse_args(argv)
+    if args.cmd is None:
+        return serve(args)
+
+    # Imported here so `engram` (serve) starts fast and errors print cleanly.
+    from . import llm, lessons, plans, secretary, tts
+    from .schema import Exam, Lesson, Plan
+    from .srs import srs
+    from .vault import Vault
+
+    try:
+        if args.cmd == "status":
+            info = {
+                "home": str(ROOT), "url": f"http://{settings.host}:{settings.port}",
+                "vault": str(settings.vault), "vault_ok": settings.vault.is_dir(),
+                "llm": llm.backend_name(), "tts": tts.available(),
+                "secretary": secretary.status(),
+                "plans": [plans.summary(pl) for pl in plans.all_plans()],
+            }
+            if args.json:
+                return _out(info)
+            print(f"engram {info['home']}\n  vault     {info['vault']} ({'ok' if info['vault_ok'] else 'missing'})")
+            print(f"  claude    {info['llm']}\n  voices    {', '.join(info['tts'])}")
+            print(f"  secretary {'connected' if info['secretary']['connected'] else 'not set up'}")
+            for pl in info["plans"]:
+                print(f"  plan      {pl['id']}  {pl['title']}  {pl['done']}/{pl['sessions']} sessions, {pl['lessons_ready']}/{pl['lessons_total']} lessons")
+            return
+
+        if args.cmd == "plan":
+            if args.action == "create":
+                created = plans.create(Plan.model_validate_json(Path(args.file).read_text()))
+                r = plans.resolve(created)
+                return _out({"id": created.id, "url": f"{plans.BASE_URL}/#/plan/{created.id}",
+                             "lessons": [{"key": l.key, "note": l.note, "section": l.section} for l in created.lessons],
+                             "sessions": [{"id": s["id"], "phase": s["phase"], "title": s["title"], "start": s["start"], "url": s["url"]} for s in r["sessions"]]})
+            if args.action == "generate":
+                if plans.get(args.plan) is None:
+                    raise KeyError(args.plan)
+                result = plans.generate_pending(args.plan, jobs=args.jobs, log=lambda m: print(m, file=sys.stderr, flush=True))
+                return _out(result)
+            if args.action == "attach":
+                plans.attach_lesson(args.plan, args.key, args.lesson)
+                return _out({"ok": True})
+            if args.action == "show":
+                pl = plans.get(args.plan)
+                if pl is None:
+                    raise KeyError(args.plan)
+                return _out(plans.resolve(pl))
+            if args.action == "list":
+                return _out([plans.summary(pl) for pl in plans.all_plans()])
+            if args.action == "delete":
+                plans.delete(args.plan)
+                return _out({"ok": True})
+
+        if args.cmd == "sessions":
+            rows = plans.sessions_between(_when(args.start, plans), _when(args.end, plans))
+            if args.json:
+                return _out(rows)
+            for r in rows:
+                print(f"{(r['start'] or 'unscheduled')[:16]:16}  {r['status']:11} {r['plan_title']} · {r['title']}  {r['url']}")
+            return
+
+        if args.cmd == "exam" and args.action == "import":
+            exam = plans.import_exam(Exam.model_validate_json(Path(args.file).read_text()), args.plan, args.session)
+            n = sum(len(s.questions) for s in exam.sections)
+            pts = sum(q.points for s in exam.sections for q in s.questions)
+            return _out({"id": exam.id, "questions": n, "points": pts, "minutes": exam.minutes, "url": f"{plans.BASE_URL}/#/exam/{exam.id}"})
+
+        if args.cmd == "lesson":
+            if args.action == "generate":
+                lesson = lessons.store.save(lessons.generate(Vault(settings.vault), args.note, args.section, args.focus, args.context))
+                srs.add_cards(lesson.id, [c.model_dump() for c in lesson.practice])
+            else:
+                lesson = Lesson.model_validate_json(Path(args.file).read_text())
+                lesson.id = lesson.id or lessons.slug(lesson.title)
+                lessons.store.save(lesson)
+                srs.add_cards(lesson.id, [c.model_dump() for c in lesson.practice])
+            return _out({"id": lesson.id, "title": lesson.title, "url": f"{plans.BASE_URL}/#/lesson/{lesson.id}"})
+    except KeyError as e:
+        print(f"engram: not found: {e}", file=sys.stderr)
+        sys.exit(2)
+    except (ValueError, llm.LLMError) as e:
+        print(f"engram: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
