@@ -75,12 +75,14 @@ A lesson takes about 1–3 minutes to generate. It's saved to `data/lessons/`, s
 
 ## Voices
 
-Choose a voice from the menu at the bottom of the sidebar. Audio is cached per sentence in `data/audio/`.
+Choose a voice from the menu at the bottom of the sidebar, and switch between a **female and a male
+narrator** with the toggle there or in the lesson player's controls. Audio is cached per sentence and
+voice in `data/audio/`.
 
 | Voice | Cost | Setup |
 |---|---|---|
 | **ElevenLabs** | paid | `ELEVENLABS_API_KEY=...` in `.env` (optional: `ELEVENLABS_VOICE_ID`) |
-| **Kokoro** | free, open source (Apache-2.0), runs locally | `./scripts/get-kokoro.sh` (about 340 MB) |
+| **Kokoro** | free, open source (Apache-2.0), runs locally | `./scripts/get-kokoro.sh` (about 350 MB). Female `af_heart`, male `am_michael` by default |
 | **macOS voice** | free, built in | nothing; uses `say` |
 | **Browser voice** | free | nothing; uses the browser's speech engine |
 
@@ -94,7 +96,8 @@ Copy `.env.example` to `.env`. The main settings:
 - `ENGRAM_VAULT`: vault path (defaults to the iCloud vault `Notes`)
 - `ENGRAM_LLM`: `auto` | `api` | `cli`
 - `ENGRAM_TTS`: default voice provider
-- `KOKORO_VOICE`, `SAY_VOICE`, `ELEVENLABS_VOICE_ID`: voice choice per provider
+- `KOKORO_VOICE_FEMALE` / `KOKORO_VOICE_MALE` (and the same pair for `SAY_` and `ELEVENLABS_`): which
+  voice the female/male toggle uses for each provider
 
 The vault is read-only to engram: it never writes to your notes. `Daily/`, `Attachments/`, and
 `Templates/` are skipped.

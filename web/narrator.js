@@ -10,6 +10,7 @@ export class Narrator {
     this.audio.preload = "auto";
     this.urls = new Map(); // `${provider}|${text}` -> Promise<url|null>
     this.provider = "browser";
+    this.gender = "female";
     this.rate = 1;
     this.muted = false;
     this.token = 0;
@@ -17,11 +18,11 @@ export class Narrator {
   }
 
   _fetch(text) {
-    const key = `${this.provider}|${text}`;
+    const key = `${this.provider}|${this.gender}|${text}`;
     if (!this.urls.has(key)) {
       const p = this.provider === "browser"
         ? Promise.resolve(null)
-        : api("/api/tts", { method: "POST", body: { text, provider: this.provider } })
+        : api("/api/tts", { method: "POST", body: { text, provider: this.provider, gender: this.gender } })
             .then((r) => r.url || null)
             .catch((e) => { this.urls.delete(key); throw e; });
       this.urls.set(key, p);
@@ -48,6 +49,7 @@ export class Narrator {
       catch (e) {
         toast(`Voice "${this.provider}" failed, using the browser voice. ${e.message}`);
         this.provider = "browser";
+    this.gender = "female";
         document.dispatchEvent(new CustomEvent("voicechange", { detail: "browser" }));
       }
       if (!alive()) return;
@@ -83,7 +85,7 @@ export class Narrator {
     return new Promise((resolve) => {
       const u = new SpeechSynthesisUtterance(text);
       u.rate = this.rate;
-      const voice = pickVoice();
+      const voice = pickVoice(this.gender);
       if (voice) u.voice = voice;
       const starts = [];
       text.replace(/\S+/g, (_, i) => starts.push(i));
@@ -135,9 +137,11 @@ export class Narrator {
   }
 }
 
-function pickVoice() {
+function pickVoice(gender = "female") {
   const voices = speechSynthesis.getVoices().filter((v) => v.lang?.startsWith("en"));
-  const prefer = ["Samantha", "Ava", "Zoe", "Google US English", "Daniel"];
+  const prefer = gender === "male"
+    ? ["Eddy", "Daniel", "Aaron", "Arthur", "Google UK English Male", "Microsoft Guy", "Microsoft David", "Fred"]
+    : ["Samantha", "Ava", "Zoe", "Flo", "Google US English", "Google UK English Female", "Microsoft Aria", "Microsoft Zira"];
   for (const name of prefer) {
     const v = voices.find((x) => x.name.includes(name));
     if (v) return v;

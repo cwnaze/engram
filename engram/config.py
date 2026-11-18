@@ -42,11 +42,10 @@ class Settings:
     # TTS
     tts: str  # auto | elevenlabs | kokoro | say | browser
     elevenlabs_key: str
-    elevenlabs_voice: str
     elevenlabs_model: str
     kokoro_dir: Path
-    kokoro_voice: str
-    say_voice: str
+    # provider -> {"female": voice, "male": voice}
+    voices: dict
 
 
 def load() -> Settings:
@@ -62,12 +61,18 @@ def load() -> Settings:
         cli_model=_env("ENGRAM_CLI_MODEL", ""),
         tts=_env("ENGRAM_TTS", "auto"),
         elevenlabs_key=_env("ELEVENLABS_API_KEY"),
-        # "George", one of ElevenLabs' default voices. Swap for any voice ID in your library.
-        elevenlabs_voice=_env("ELEVENLABS_VOICE_ID", "JBFqnCBsd6RMkjVDRZzb"),
         elevenlabs_model=_env("ELEVENLABS_MODEL", "eleven_multilingual_v2"),
         kokoro_dir=Path(_env("KOKORO_DIR") or data / "models").expanduser(),
-        kokoro_voice=_env("KOKORO_VOICE", "af_heart"),
-        say_voice=_env("SAY_VOICE", "Samantha"),
+        voices={
+            # ElevenLabs default voices "Sarah" and "George"; swap for any voice ID in your library.
+            "elevenlabs": {"female": _env("ELEVENLABS_VOICE_FEMALE", "EXAVITQu4vr4xnSDxMaL"),
+                           "male": _env("ELEVENLABS_VOICE_MALE") or _env("ELEVENLABS_VOICE_ID", "JBFqnCBsd6RMkjVDRZzb")},
+            # Kokoro's top-graded American voices (see VOICES.md in hexgrad/Kokoro-82M).
+            "kokoro": {"female": _env("KOKORO_VOICE_FEMALE") or _env("KOKORO_VOICE", "af_heart"),
+                       "male": _env("KOKORO_VOICE_MALE", "am_michael")},
+            "say": {"female": _env("SAY_VOICE_FEMALE") or _env("SAY_VOICE", "Samantha"),
+                    "male": _env("SAY_VOICE_MALE", "Eddy (English (US))")},
+        },
     )
 
 

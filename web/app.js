@@ -20,7 +20,9 @@ const PHASES = [
 
 async function boot() {
   state.status = await api("/api/status");
-  narrator.provider = safeGet("voice") && state.status.tts.includes(safeGet("voice")) ? safeGet("voice") : state.status.tts_default;
+  // "voice.provider" (not the old "voice" key) so the better default is picked up once Kokoro is installed
+  narrator.provider = state.status.tts.includes(safeGet("voice.provider")) ? safeGet("voice.provider") : state.status.tts_default;
+  narrator.gender = safeGet("voice.gender") === "male" ? "male" : "female";
   narrator.rate = Number(safeGet("rate")) || 1;
   renderStatus();
   await Promise.all([loadTree(), loadLessons(), loadPlans()]);
@@ -44,17 +46,41 @@ async function loadLessons() {
 function renderStatus() {
   const s = state.status;
   const el = document.getElementById("status");
-  const select = h("select", { id: "voice", "aria-label": "Narration voice", onchange: (e) => { narrator.provider = e.target.value; safeSet("voice", e.target.value); } },
+  const select = h("select", { id: "voice", "aria-label": "Narration voice", onchange: (e) => { narrator.provider = e.target.value; safeSet("voice.provider", e.target.value); renderStatus(); } },
     s.tts.map((p) => h("option", { value: p, selected: p === narrator.provider }, VOICE_NAMES[p] || p)));
   el.replaceChildren(
     h("div", { class: "status-row" }, h("span", { class: `dot ${s.vault_ok ? "ok" : "bad"}` }), h("span", { class: "truncate", title: s.vault }, s.vault_ok ? s.vault_name : "Vault not found")),
     s.secretary?.connected ? h("div", { class: "status-row" }, h("span", { class: "dot ok" }), h("span", {}, "Secretary calendar")) : null,
     h("div", { class: "status-row" }, h("span", { class: `dot ${s.llm !== "none" ? "ok" : "bad"}` }), h("span", {}, s.llm === "api" ? `Claude API · ${s.model}` : s.llm === "cli" ? "Claude Code (subscription)" : "No Claude backend")),
     h("label", { class: "status-row voice" }, h("span", {}, "Voice"), select),
+    h("div", { class: "status-row voice" }, h("span", {}, voiceName()), genderToggle()),
   );
 }
 
-const VOICE_NAMES = { elevenlabs: "ElevenLabs", kokoro: "Kokoro (free, local)", say: "macOS voice (free)", browser: "Browser voice (free)" };
+function voiceName() {
+  const v = state.status.voices?.[narrator.provider]?.[narrator.gender];
+  return v ? v.replace(/^(af|am|bf|bm)_/, "").replace(/\s*\(.*\)$/, "").replace(/^\w/, (c) => c.toUpperCase()) : "";
+}
+
+// Female / male narrator, shared by the sidebar and the lesson player.
+function genderToggle() {
+  const make = (g, label) => h("button", {
+    class: `seg${narrator.gender === g ? " on" : ""}`, "aria-pressed": String(narrator.gender === g),
+    onclick: () => setGender(g),
+  }, label);
+  return h("div", { class: "segmented gender-toggle", role: "group", "aria-label": "Narrator voice" }, make("female", "Female"), make("male", "Male"));
+}
+
+function setGender(g) {
+  if (narrator.gender === g) return;
+  narrator.gender = g;
+  safeSet("voice.gender", g);
+  renderStatus();
+  document.querySelectorAll(".gender-toggle").forEach((el) => el.replaceWith(genderToggle()));
+  toast(`Narrator: ${g === "male" ? "male" : "female"} voice${voiceName() ? ` (${voiceName()})` : ""}. The next line uses it.`, 2400);
+}
+
+const VOICE_NAMES = { elevenlabs: "ElevenLabs", kokoro: "Kokoro (free, open source)", say: "macOS voice (free)", browser: "Browser voice (free)" };
 
 function renderTree() {
   const el = document.getElementById("tree");
@@ -256,7 +282,7 @@ function runVisualize(lesson, root, onFinish) {
   stageEl.append(overlay, finish);
 
   root.replaceChildren(h("div", { class: "player" }, stageEl, caption,
-    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, rate, mute)));
+    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, genderToggle(), rate, mute)));
 
   function paintScrub() {
     const cur = beats[idx];

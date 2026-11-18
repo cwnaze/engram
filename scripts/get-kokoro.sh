@@ -9,4 +9,4 @@ uv sync --extra kokoro
 for f in kokoro-v1.0.onnx voices-v1.0.bin; do
   if [ -s "$DEST/$f" ]; then echo "have $f"; else echo "downloading $f"; curl -fL --progress-bar -o "$DEST/$f.part" "$BASE/$f" && mv "$DEST/$f.part" "$DEST/$f"; fi
 done
-echo "Kokoro ready. Restart engram and pick \"Kokoro (free, local)\" in the Voice menu."
+echo "Kokoro ready. Restart engram and pick \"Kokoro (free, open source)\" in the Voice menu, then Female or Male."

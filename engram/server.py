@@ -38,6 +38,7 @@ def _seed_examples() -> None:
 
 
 _seed_examples()
+tts.warm()
 
 
 def _run_job(fn, *args) -> str:
@@ -65,6 +66,7 @@ def status():
         "model": settings.model if llm.backend_name() == "api" else (settings.cli_model or "claude code default"),
         "tts": tts.available(),
         "tts_default": tts.default_provider(),
+        "voices": tts.voices(),
         "secretary": secretary.status(),
     }
 
@@ -211,6 +213,7 @@ def grade_answer(req: GradeReq):
 class Speak(BaseModel):
     text: str
     provider: str = ""
+    gender: str = "female"
 
 
 @app.post("/api/tts")
@@ -219,7 +222,7 @@ def speak(req: Speak):
     if provider == "browser":
         return {"provider": "browser"}
     try:
-        path = tts.synthesize(req.text, provider)
+        path = tts.synthesize(req.text, provider, "male" if req.gender == "male" else "female")
     except tts.TTSError as e:
         raise HTTPException(503, str(e))
     return {"provider": provider, "url": f"/api/audio/{path.name}"}

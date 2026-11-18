@@ -1,11 +1,12 @@
 """Narration audio. Providers, best first:
 
 - elevenlabs  paid, best voices; needs ELEVENLABS_API_KEY
-- kokoro      free and open source (Apache-2.0), runs locally; `uv sync --extra kokoro` + scripts/get-kokoro.sh
+- kokoro      free and open source (Apache-2.0), runs locally; scripts/get-kokoro.sh installs it
 - say         free, built into macOS, no setup
 - browser     free, the browser's own speechSynthesis; handled entirely in the frontend
 
-Audio is cached by a hash of (provider, voice, text), so each sentence is synthesized once.
+Each provider has a female and a male voice (Settings.voices). Audio is cached by a hash of
+(provider, voice, text), so each sentence is synthesized once per voice.
 """
 
 from __future__ import annotations
@@ -58,10 +59,31 @@ def default_provider() -> str:
     return settings.tts if settings.tts in avail else avail[0]
 
 
-def synthesize(text: str, provider: str) -> Path:
+def voices() -> dict:
+    return {p: settings.voices[p] for p in available() if p in settings.voices}
+
+
+def warm() -> None:
+    """Load the Kokoro model in the background so the first line doesn't wait for it."""
+    if "kokoro" in available():
+        threading.Thread(target=lambda: _load_kokoro(), daemon=True).start()
+
+
+def _load_kokoro():
+    global _kokoro
+    with _kokoro_lock:
+        if _kokoro is None:
+            from kokoro_onnx import Kokoro
+
+            model, voices_bin = _kokoro_files()
+            _kokoro = Kokoro(str(model), str(voices_bin))
+    return _kokoro
+
+
+def synthesize(text: str, provider: str, gender: str = "female") -> Path:
     if provider not in available() or provider == "browser":
         raise TTSError(f"TTS provider '{provider}' isn't available")
-    voice = {"elevenlabs": settings.elevenlabs_voice, "kokoro": settings.kokoro_voice, "say": settings.say_voice}[provider]
+    voice = settings.voices[provider].get(gender) or settings.voices[provider]["female"]
     ext = {"elevenlabs": "mp3", "kokoro": "wav", "say": "m4a"}[provider]
     key = hashlib.sha256(json.dumps([provider, voice, text]).encode()).hexdigest()[:32]
     CACHE.mkdir(parents=True, exist_ok=True)
@@ -90,15 +112,11 @@ def _elevenlabs(text: str, voice: str, out: Path) -> None:
 
 
 def _kokoro_tts(text: str, voice: str, out: Path) -> None:
-    global _kokoro
     import soundfile as sf
-    from kokoro_onnx import Kokoro
 
+    kokoro = _load_kokoro()
     with _kokoro_lock:
-        if _kokoro is None:
-            model, voices = _kokoro_files()
-            _kokoro = Kokoro(str(model), str(voices))
-        samples, rate = _kokoro.create(text, voice=voice, speed=1.0, lang="en-us")
+        samples, rate = kokoro.create(text, voice=voice, speed=1.0, lang="en-us")
     sf.write(str(out), samples, rate, format="WAV")
 
 
