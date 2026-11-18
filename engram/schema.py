@@ -23,13 +23,19 @@ class Visual(BaseModel):
 
 
 class Cue(BaseModel):
-    """Points at something on stage at the moment the narration mentions it."""
+    """Something that happens on stage at the moment the narration says a phrase."""
     at: str  # a phrase copied exactly from the beat's narration; the cue fires when it's spoken
-    ref: str  # the visual on stage to point into
-    # what inside it: node ids (tree/graph), cell indices (array), item indices (list, 0-based),
-    # line numbers (code), "left"/"right" (compare). Empty means the whole visual.
+    # focus: spotlight `items` of visual `ref`. reveal: list items appear as they're named.
+    # show: `visual` enters the stage, or updates the visual with the same ref (nodes move, cells change).
+    style: Literal["focus", "reveal", "show"] = "focus"
+    ref: str = ""
+    # what inside it: node ids (tree/graph), cell indices or pointer names (array), item indices
+    # (list, 0-based), line numbers (code), "left"/"right" (compare). Empty means the whole visual.
     items: list[str | int] = []
-    style: Literal["focus", "reveal"] = "focus"  # reveal: list items appear as they're named
+    visual: Optional["Visual"] = None
+
+
+Cue.model_rebuild()
 
 
 class Beat(BaseModel):

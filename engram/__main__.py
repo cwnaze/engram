@@ -101,7 +101,7 @@ def main(argv: list[str] | None = None) -> None:
     lg.add_argument("--note", required=True); lg.add_argument("--section", default="")
     lg.add_argument("--focus", default=""); lg.add_argument("--context", default="")
     li = le.add_parser("import"); li.add_argument("--file", required=True)
-    lc = le.add_parser("upgrade", help="add scene checks and narration cues to lessons that lack them")
+    lc = le.add_parser("upgrade", help="add scene checks and re-storyboard lessons whose pictures sit still")
     lc.add_argument("lessons", nargs="*", help="lesson ids (default: every lesson missing checks)")
     lc.add_argument("--overwrite", action="store_true")
 
@@ -181,15 +181,17 @@ def main(argv: list[str] | None = None) -> None:
                 if lesson is None:
                     raise KeyError(lid)
                 need_checks = args.overwrite or not all(sc.check for sc in lesson.visualize)
-                need_cues = args.overwrite or not any(b.cues for sc in lesson.visualize for b in sc.beats)
+                problems = lessons.storyboard_problems(lesson)
                 if need_checks:
                     lesson = lessons.add_checks(lesson, args.overwrite)
-                if need_cues:
-                    lesson = lessons.add_cues(lesson, args.overwrite)
-                if need_checks or need_cues:
+                if problems or args.overwrite:
+                    lesson = lessons.choreograph(lesson, problems)
+                if need_checks or problems or args.overwrite:
                     lessons.store.save(lesson)
-                    n = sum(len(b.cues) for sc in lesson.visualize for b in sc.beats)
-                    print(f"upgraded  {lid}  ({sum(1 for sc in lesson.visualize if sc.check)} checks, {n} cues)", file=sys.stderr)
+                    beats = [b for sc in lesson.visualize for b in sc.beats]
+                    left = len(lessons.storyboard_problems(lesson))
+                    print(f"upgraded  {lid}  ({len(beats)} beats, {sum(len(b.cues) for b in beats)} cues, "
+                          f"{sum(1 for sc in lesson.visualize if sc.check)} checks, {left} storyboard issues left)", file=sys.stderr)
                     done.append(lid)
             return _out({"updated": done})
 

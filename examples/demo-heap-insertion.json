@@ -9,7 +9,7 @@
    "heading": "Why heaps",
    "beats": [
     {
-     "narration": "A priority queue always hands you the smallest item next. A heap makes that fast, with insert and extract both in log n time.",
+     "narration": "A priority queue always hands you the smallest item next.",
      "visual": {
       "kind": "title",
       "ref": "title",
@@ -19,67 +19,172 @@
      "clear": false,
      "cues": [
       {
-       "at": "A heap makes that fast",
+       "at": "hands you the smallest item",
+       "style": "focus",
        "ref": "title",
        "items": [],
-       "style": "focus"
+       "visual": null
       }
      ]
     },
     {
-     "narration": "A min heap has two rules. The shape rule: the tree is complete, filled level by level from the left.",
+     "narration": "A heap makes that fast, with insert and extract both in log n time.",
+     "visual": null,
+     "clear": false,
+     "cues": [
+      {
+       "at": "A heap makes that fast",
+       "style": "focus",
+       "ref": "title",
+       "items": [],
+       "visual": null
+      },
+      {
+       "at": "insert and extract both",
+       "style": "show",
+       "ref": "fast",
+       "items": [],
+       "visual": {
+        "kind": "text",
+        "ref": "fast",
+        "text": "Insert and extract: both **O(log n)**"
+       }
+      }
+     ]
+    },
+    {
+     "narration": "A min heap has two rules.",
      "visual": {
       "kind": "list",
       "ref": "rules",
       "title": "Two rules",
       "items": [
-       "**Shape**: complete tree, filled left to right"
+       "**Shape**: complete tree, filled left to right",
+       "**Order**: parent ≤ each child"
       ]
      },
-     "clear": false,
+     "clear": true,
      "cues": [
       {
        "at": "A min heap has two",
+       "style": "focus",
        "ref": "rules",
        "items": [],
-       "style": "focus"
-      },
-      {
-       "at": "The shape rule",
-       "ref": "rules",
-       "items": [
-        0
-       ],
-       "style": "reveal"
+       "visual": null
       }
      ]
     },
     {
-     "narration": "And the order rule: every parent is smaller than or equal to its children. That's all. Siblings can be in any order.",
-     "visual": {
-      "kind": "list",
-      "ref": "rules2",
-      "items": [
-       "**Order**: parent ≤ each child"
-      ]
-     },
+     "narration": "The shape rule: the tree is complete, filled level by level from the left.",
+     "visual": null,
+     "clear": false,
+     "cues": [
+      {
+       "at": "The shape rule",
+       "style": "reveal",
+       "ref": "rules",
+       "items": [
+        0
+       ],
+       "visual": null
+      },
+      {
+       "at": "filled level by level",
+       "style": "show",
+       "ref": "shape",
+       "items": [],
+       "visual": {
+        "kind": "tree",
+        "ref": "shape",
+        "root": {
+         "id": "a",
+         "label": "1",
+         "children": [
+          {
+           "id": "b",
+           "label": "4",
+           "children": [
+            {
+             "id": "d",
+             "label": "6",
+             "children": []
+            },
+            {
+             "id": "e",
+             "label": "5",
+             "children": []
+            }
+           ]
+          },
+          {
+           "id": "c",
+           "label": "2",
+           "children": []
+          }
+         ]
+        }
+       }
+      }
+     ]
+    },
+    {
+     "narration": "And the order rule: every parent is smaller than or equal to its children.",
+     "visual": null,
      "clear": false,
      "cues": [
       {
        "at": "And the order rule",
-       "ref": "rules2",
+       "style": "reveal",
+       "ref": "rules",
        "items": [
-        0
+        1
        ],
-       "style": "reveal"
+       "visual": null
       },
       {
        "at": "every parent is smaller",
-       "ref": "rules2",
+       "style": "focus",
+       "ref": "shape",
        "items": [
-        0
+        "a",
+        "b",
+        "c"
        ],
-       "style": "focus"
+       "visual": null
+      }
+     ]
+    },
+    {
+     "narration": "That's all.",
+     "visual": null,
+     "clear": false,
+     "cues": [
+      {
+       "at": "That's all.",
+       "style": "focus",
+       "ref": "rules",
+       "items": [
+        0,
+        1
+       ],
+       "visual": null
+      }
+     ]
+    },
+    {
+     "narration": "Siblings can be in any order.",
+     "visual": null,
+     "clear": false,
+     "cues": [
+      {
+       "at": "Siblings can be in",
+       "style": "focus",
+       "ref": "shape",
+       "items": [
+        "b",
+        "c"
+       ],
+       "visual": null
       }
      ]
     }
@@ -100,7 +205,57 @@
    "heading": "Tree and array are the same thing",
    "beats": [
     {
-     "narration": "Here's a min heap. Notice the smallest key, three, sits at the root.",
+     "narration": "Here's a min heap.",
+     "visual": {
+      "kind": "tree",
+      "ref": "heap",
+      "root": {
+       "id": "n3",
+       "label": "3",
+       "children": [
+        {
+         "id": "n5",
+         "label": "5",
+         "children": [
+          {
+           "id": "n9",
+           "label": "9",
+           "children": []
+          },
+          {
+           "id": "n7",
+           "label": "7",
+           "children": []
+          }
+         ]
+        },
+        {
+         "id": "n8",
+         "label": "8",
+         "children": [
+          {
+           "id": "n10",
+           "label": "10",
+           "children": []
+          }
+         ]
+        }
+       ]
+      }
+     },
+     "clear": true,
+     "cues": [
+      {
+       "at": "Here's a min heap.",
+       "style": "focus",
+       "ref": "heap",
+       "items": [],
+       "visual": null
+      }
+     ]
+    },
+    {
+     "narration": "Notice the smallest key, three, sits at the root.",
      "visual": {
       "kind": "tree",
       "ref": "heap",
@@ -141,75 +296,75 @@
        "n3"
       ]
      },
-     "clear": true,
+     "clear": false,
      "cues": [
       {
-       "at": "Here's a min heap.",
-       "ref": "heap",
-       "items": [],
-       "style": "focus"
-      },
-      {
        "at": "the smallest key, three",
+       "style": "focus",
        "ref": "heap",
        "items": [
         "n3"
        ],
-       "style": "focus"
+       "visual": null
       }
      ]
     },
     {
      "narration": "Because the tree is complete, we can store it in an array with no gaps, reading level by level.",
-     "visual": {
-      "kind": "array",
-      "ref": "arr",
-      "values": [
-       3,
-       5,
-       8,
-       9,
-       7,
-       10
-      ]
-     },
+     "visual": null,
      "clear": false,
      "cues": [
       {
        "at": "Because the tree is complete",
+       "style": "focus",
        "ref": "heap",
        "items": [],
-       "style": "focus"
+       "visual": null
       },
       {
        "at": "store it in an array",
+       "style": "show",
        "ref": "arr",
        "items": [],
-       "style": "focus"
+       "visual": {
+        "kind": "array",
+        "ref": "arr",
+        "values": [
+         3,
+         5,
+         8,
+         9,
+         7,
+         10
+        ],
+        "labels": true
+       }
       }
      ]
     },
     {
      "narration": "For the node at index i, the parent lives at i minus one, over two, rounded down.",
-     "visual": {
-      "kind": "equation",
-      "ref": "eq",
-      "latex": "\\text{parent}(i) = \\left\\lfloor \\frac{i-1}{2} \\right\\rfloor",
-      "caption": "children at 2i + 1 and 2i + 2"
-     },
+     "visual": null,
      "clear": false,
      "cues": [
       {
        "at": "For the node at index",
+       "style": "focus",
        "ref": "arr",
        "items": [],
-       "style": "focus"
+       "visual": null
       },
       {
        "at": "the parent lives at",
+       "style": "show",
        "ref": "eq",
        "items": [],
-       "style": "focus"
+       "visual": {
+        "kind": "equation",
+        "ref": "eq",
+        "latex": "\\text{parent}(i) = \\left\\lfloor \\frac{i-1}{2} \\right\\rfloor",
+        "caption": "children at 2i + 1 and 2i + 2"
+       }
       }
      ]
     }
@@ -230,7 +385,7 @@
    "heading": "Insert 4",
    "beats": [
     {
-     "narration": "Let's insert four. Step one: put it in the only spot that keeps the tree complete, the next open slot at the end.",
+     "narration": "Let's insert four.",
      "visual": {
       "kind": "tree",
       "ref": "heap",
@@ -262,37 +417,87 @@
            "id": "n10",
            "label": "10",
            "children": []
-          },
-          {
-           "id": "n4",
-           "label": "4",
-           "children": []
           }
          ]
         }
        ]
-      },
-      "highlight": [
-       "n4"
-      ]
+      }
      },
      "clear": true,
      "cues": [
       {
        "at": "Let's insert four.",
+       "style": "focus",
        "ref": "heap",
-       "items": [
-        "n4"
-       ],
-       "style": "focus"
+       "items": [],
+       "visual": null
+      }
+     ]
+    },
+    {
+     "narration": "Step one: put it in the only spot that keeps the tree complete, the next open slot at the end.",
+     "visual": null,
+     "clear": false,
+     "cues": [
+      {
+       "at": "put it in the",
+       "style": "show",
+       "ref": "heap",
+       "items": [],
+       "visual": {
+        "kind": "tree",
+        "ref": "heap",
+        "root": {
+         "id": "n3",
+         "label": "3",
+         "children": [
+          {
+           "id": "n5",
+           "label": "5",
+           "children": [
+            {
+             "id": "n9",
+             "label": "9",
+             "children": []
+            },
+            {
+             "id": "n7",
+             "label": "7",
+             "children": []
+            }
+           ]
+          },
+          {
+           "id": "n8",
+           "label": "8",
+           "children": [
+            {
+             "id": "n10",
+             "label": "10",
+             "children": []
+            },
+            {
+             "id": "n4",
+             "label": "4",
+             "children": []
+            }
+           ]
+          }
+         ]
+        },
+        "highlight": [
+         "n4"
+        ]
+       }
       },
       {
        "at": "the next open slot",
+       "style": "focus",
        "ref": "heap",
        "items": [
         "n4"
        ],
-       "style": "focus"
+       "visual": null
       }
      ]
     },
@@ -315,185 +520,247 @@
       ],
       "pointers": {
        "i": 6
-      }
+      },
+      "labels": true
      },
      "clear": false,
      "cues": [
       {
        "at": "that's index six",
+       "style": "focus",
        "ref": "arr",
        "items": [
         6
        ],
-       "style": "focus"
+       "visual": null
       },
       {
        "at": "right after ten",
+       "style": "focus",
        "ref": "arr",
        "items": [
         5
        ],
-       "style": "focus"
+       "visual": null
       }
      ]
     },
     {
-     "narration": "The shape is fine, but the order rule might be broken. Four's parent is eight, at index two. Eight is bigger, so they swap.",
-     "visual": {
-      "kind": "array",
-      "ref": "arr",
-      "values": [
-       3,
-       5,
-       8,
-       9,
-       7,
-       10,
-       4
-      ],
-      "highlight": [
-       2,
-       6
-      ],
-      "pointers": {
-       "i": 6,
-       "parent": 2
-      }
-     },
+     "narration": "The shape is fine, but the order rule might be broken.",
+     "visual": null,
      "clear": false,
      "cues": [
       {
-       "at": "Four's parent is eight",
+       "at": "The shape is fine",
+       "style": "focus",
+       "ref": "heap",
+       "items": [],
+       "visual": null
+      },
+      {
+       "at": "order rule might be broken",
+       "style": "focus",
        "ref": "heap",
        "items": [
         "n4",
         "n8"
        ],
-       "style": "focus"
+       "visual": null
+      }
+     ]
+    },
+    {
+     "narration": "Four's parent is eight, at index two.",
+     "visual": null,
+     "clear": false,
+     "cues": [
+      {
+       "at": "Four's parent is eight",
+       "style": "focus",
+       "ref": "heap",
+       "items": [
+        "n4",
+        "n8"
+       ],
+       "visual": null
       },
       {
        "at": "at index two",
+       "style": "show",
        "ref": "arr",
-       "items": [
-        "parent"
-       ],
-       "style": "focus"
-      },
+       "items": [],
+       "visual": {
+        "kind": "array",
+        "ref": "arr",
+        "values": [
+         3,
+         5,
+         8,
+         9,
+         7,
+         10,
+         4
+        ],
+        "highlight": [
+         2,
+         6
+        ],
+        "pointers": {
+         "i": 6,
+         "parent": 2
+        },
+        "labels": true
+       }
+      }
+     ]
+    },
+    {
+     "narration": "Eight is bigger, so they swap.",
+     "visual": null,
+     "clear": false,
+     "cues": [
       {
-       "at": "Eight is bigger, so",
+       "at": "Eight is bigger",
+       "style": "focus",
        "ref": "arr",
        "items": [
         2,
         6
        ],
-       "style": "focus"
+       "visual": null
+      },
+      {
+       "at": "so they swap",
+       "style": "focus",
+       "ref": "heap",
+       "items": [
+        "n4",
+        "n8"
+       ],
+       "visual": null
       }
      ]
     },
     {
      "narration": "Watch four move up and eight move down.",
-     "visual": {
-      "kind": "tree",
-      "ref": "heap",
-      "root": {
-       "id": "n3",
-       "label": "3",
-       "children": [
-        {
-         "id": "n5",
-         "label": "5",
-         "children": [
-          {
-           "id": "n9",
-           "label": "9",
-           "children": []
-          },
-          {
-           "id": "n7",
-           "label": "7",
-           "children": []
-          }
-         ]
-        },
-        {
-         "id": "n4",
-         "label": "4",
-         "children": [
-          {
-           "id": "n10",
-           "label": "10",
-           "children": []
-          },
-          {
-           "id": "n8",
-           "label": "8",
-           "children": []
-          }
-         ]
-        }
-       ]
-      },
-      "highlight": [
-       "n4"
-      ]
-     },
+     "visual": null,
      "clear": false,
      "cues": [
       {
        "at": "Watch four move up",
+       "style": "show",
        "ref": "heap",
-       "items": [
-        "n4"
-       ],
-       "style": "focus"
+       "items": [],
+       "visual": {
+        "kind": "tree",
+        "ref": "heap",
+        "root": {
+         "id": "n3",
+         "label": "3",
+         "children": [
+          {
+           "id": "n5",
+           "label": "5",
+           "children": [
+            {
+             "id": "n9",
+             "label": "9",
+             "children": []
+            },
+            {
+             "id": "n7",
+             "label": "7",
+             "children": []
+            }
+           ]
+          },
+          {
+           "id": "n4",
+           "label": "4",
+           "children": [
+            {
+             "id": "n10",
+             "label": "10",
+             "children": []
+            },
+            {
+             "id": "n8",
+             "label": "8",
+             "children": []
+            }
+           ]
+          }
+         ]
+        },
+        "highlight": [
+         "n4"
+        ]
+       }
       },
       {
        "at": "eight move down",
+       "style": "focus",
        "ref": "heap",
        "items": [
         "n8"
        ],
-       "style": "focus"
+       "visual": null
       }
      ]
     },
     {
      "narration": "Same swap in the array.",
-     "visual": {
-      "kind": "array",
-      "ref": "arr",
-      "values": [
-       3,
-       5,
-       4,
-       9,
-       7,
-       10,
-       8
-      ],
-      "highlight": [
-       2
-      ],
-      "pointers": {
-       "i": 2,
-       "parent": 0
-      }
-     },
+     "visual": null,
      "clear": false,
      "cues": [
       {
        "at": "Same swap in the array",
+       "style": "show",
        "ref": "arr",
-       "items": [
-        2,
-        6
-       ],
-       "style": "focus"
+       "items": [],
+       "visual": {
+        "kind": "array",
+        "ref": "arr",
+        "values": [
+         3,
+         5,
+         4,
+         9,
+         7,
+         10,
+         8
+        ],
+        "highlight": [
+         2
+        ],
+        "pointers": {
+         "i": 2,
+         "parent": 0
+        },
+        "labels": true
+       }
       }
      ]
     },
     {
-     "narration": "Now compare again. Four's new parent is three. Three is smaller, so the order rule holds and we stop.",
+     "narration": "Now compare again.",
+     "visual": null,
+     "clear": false,
+     "cues": [
+      {
+       "at": "Now compare again.",
+       "style": "focus",
+       "ref": "arr",
+       "items": [
+        "i",
+        "parent"
+       ],
+       "visual": null
+      }
+     ]
+    },
+    {
+     "narration": "Four's new parent is three.",
      "visual": {
       "kind": "tree",
       "ref": "heap",
@@ -544,29 +811,51 @@
      "cues": [
       {
        "at": "Four's new parent is three",
+       "style": "focus",
        "ref": "heap",
        "items": [
         "n4",
         "n3"
        ],
-       "style": "focus"
-      },
+       "visual": null
+      }
+     ]
+    },
+    {
+     "narration": "Three is smaller, so the order rule holds and we stop.",
+     "visual": null,
+     "clear": false,
+     "cues": [
       {
        "at": "Three is smaller",
+       "style": "focus",
        "ref": "heap",
        "items": [
         "n3"
        ],
-       "style": "focus"
+       "visual": null
       },
       {
        "at": "order rule holds",
+       "style": "focus",
        "ref": "arr",
        "items": [
         "i",
         "parent"
        ],
-       "style": "focus"
+       "visual": null
+      },
+      {
+       "at": "and we stop",
+       "style": "show",
+       "ref": "stop",
+       "items": [],
+       "visual": {
+        "kind": "callout",
+        "ref": "stop",
+        "tone": "key",
+        "text": "3 ≤ 4: order holds, so **stop**"
+       }
       }
      ]
     }
@@ -587,46 +876,59 @@
    "heading": "The algorithm",
    "beats": [
     {
-     "narration": "That's heapify up. Append at the end, then while the new key is smaller than its parent, swap and move up.",
+     "narration": "That's heapify up.",
      "visual": {
       "kind": "code",
       "ref": "code",
       "lang": "python",
-      "code": "def insert(heap, key):\n    heap.append(key)\n    i = len(heap) - 1\n    while i > 0:\n        p = (i - 1) // 2\n        if heap[p] <= heap[i]:\n            break\n        heap[p], heap[i] = heap[i], heap[p]\n        i = p",
-      "highlight": [
-       2,
-       3
-      ]
+      "code": "def insert(heap, key):\n    heap.append(key)\n    i = len(heap) - 1\n    while i > 0:\n        p = (i - 1) // 2\n        if heap[p] <= heap[i]:\n            break\n        heap[p], heap[i] = heap[i], heap[p]\n        i = p"
      },
      "clear": true,
      "cues": [
       {
+       "at": "That's heapify up.",
+       "style": "focus",
+       "ref": "code",
+       "items": [],
+       "visual": null
+      }
+     ]
+    },
+    {
+     "narration": "Append at the end, then while the new key is smaller than its parent, swap and move up.",
+     "visual": null,
+     "clear": false,
+     "cues": [
+      {
        "at": "Append at the end",
+       "style": "focus",
        "ref": "code",
        "items": [
         2,
         3
        ],
-       "style": "focus"
+       "visual": null
       },
       {
        "at": "while the new key",
+       "style": "focus",
        "ref": "code",
        "items": [
         4,
         5,
         6
        ],
-       "style": "focus"
+       "visual": null
       },
       {
        "at": "swap and move up",
+       "style": "focus",
        "ref": "code",
        "items": [
         8,
         9
        ],
-       "style": "focus"
+       "visual": null
       }
      ]
     },
@@ -650,6 +952,7 @@
      "cues": [
       {
        "at": "The loop runs at most",
+       "style": "focus",
        "ref": "code",
        "items": [
         4,
@@ -659,7 +962,7 @@
         8,
         9
        ],
-       "style": "focus"
+       "visual": null
       }
      ]
     },
@@ -675,18 +978,20 @@
      "cues": [
       {
        "at": "insertion is O of",
+       "style": "focus",
        "ref": "keycallout",
        "items": [],
-       "style": "focus"
+       "visual": null
       },
       {
        "at": "climbs all the way",
+       "style": "focus",
        "ref": "code",
        "items": [
         8,
         9
        ],
-       "style": "focus"
+       "visual": null
       }
      ]
     }

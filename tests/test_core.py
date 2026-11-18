@@ -95,3 +95,13 @@ def test_demo_has_checks_and_cues():
     lesson = Lesson.model_validate(json.loads((ROOT / "examples" / "demo-heap-insertion.json").read_text()))
     assert all(sc.check and sc.check.answer in sc.check.choices for sc in lesson.visualize)
     assert sum(len(b.cues) for sc in lesson.visualize for b in sc.beats) > 10
+
+
+def test_storyboard_rules():
+    from engram.lessons import storyboard_problems
+    lesson = Lesson.model_validate(json.loads((ROOT / "examples" / "demo-heap-insertion.json").read_text()))
+    assert storyboard_problems(lesson) == []  # the demo is one sentence per beat, and nothing sits still
+    lesson.visualize[0].beats.append(lesson.visualize[0].beats[0].model_copy(update={
+        "narration": "First sentence here. Second sentence here.", "visual": None, "cues": []}))
+    probs = storyboard_problems(lesson)
+    assert len(probs) == 2 and "split" in probs[0] and "still" in probs[1]

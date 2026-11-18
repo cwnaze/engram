@@ -305,6 +305,7 @@ function runVisualize(lesson, root, onFinish) {
     for (let k = beats.findIndex((x) => x.si === b.si); k < i; k++) {
       if (beats[k].clear) stage.clear();
       stage.show(beats[k].visual, { instant: true });
+      for (const c of beats[k].cues || []) if (c.style === "show") stage.show(c.visual, { instant: true });
     }
     stage.revealAll();
   }
@@ -338,20 +339,26 @@ function runVisualize(lesson, root, onFinish) {
     const b = beats[i];
     const prev = beats[i - 1];
     const cues = cueTimes(b);
+    const revealRefs = new Set(cues.filter((c) => c.style === "reveal").map((c) => c.ref));
     if (shownIdx !== i) {
       if (!prev || prev.si !== b.si) stage.reset(b.heading);
       else if (b.clear) stage.clear();
       stage.clearCues();
-      const reveals = b.visual?.ref && cues.some((c) => c.style === "reveal" && c.ref === b.visual.ref);
-      stage.show(b.visual, { pending: reveals });
+      stage.show(b.visual, { pending: revealRefs.has(b.visual?.ref) });
       shownIdx = i;
     }
     paintScrub();
-    narrator.prefetch(beats.slice(i + 1, i + 3).map((x) => x.narration));
+    narrator.prefetch(beats.slice(i + 1, i + 5).map((x) => x.narration));
     resumeAt = i;
     speaking = true;
     let fired = 0;
-    const fire = (w) => { while (fired < cues.length && cues[fired].word <= w) { const c = cues[fired++]; stage.cue(c.ref, c.items || [], c.style); } };
+    const fire = (w) => {
+      while (fired < cues.length && cues[fired].word <= w) {
+        const c = cues[fired++];
+        if (c.style === "show") { stage.clearCues(); stage.show(c.visual, { pending: revealRefs.has(c.visual?.ref) }); }
+        else stage.cue(c.ref, c.items || [], c.style);
+      }
+    };
     const spoken = narrator.speak(b.narration, (w) => { showCaption(b.narration, w); fire(w); });
     const token = narrator.token;
     await spoken;
@@ -370,7 +377,7 @@ function runVisualize(lesson, root, onFinish) {
       if (outcome !== "continue" || !playing) return;
       return playFrom(i + 1);
     }
-    await new Promise((r) => setTimeout(r, sceneEnds ? 900 : 350));
+    await new Promise((r) => setTimeout(r, sceneEnds ? 700 : 140));
     if (playing && narrator.token === token) playFrom(i + 1);
   }
 
@@ -422,7 +429,7 @@ function runVisualize(lesson, root, onFinish) {
   function play() {
     overlay.hidden = true;
     finish.hidden = true;
-    if (!started) { started = true; narrator.prefetch(beats.slice(0, 3).map((b) => b.narration)); }
+    if (!started) { started = true; narrator.prefetch(beats.slice(0, 5).map((b) => b.narration)); }
     playing = true;
     playBtn.textContent = "❚❚"; playBtn.setAttribute("aria-label", "Pause");
     if (closeCheck) return; // a check is waiting for an answer; it resumes playback itself

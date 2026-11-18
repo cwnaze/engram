@@ -7,7 +7,7 @@ Every lesson runs in three phases:
 
 | Phase | What happens |
 |---|---|
-| **1 · See it** | Narrated motion graphics. Short spoken beats, each paired with an animated visual: trees whose nodes glide when they swap, arrays with sliding pointers, equations, code with moving highlights, comparisons. **Cues** keep picture and voice in step: when the narration names a node, cell, line, or list item, it lights up and the rest dims, and lists fill in as they're spoken. Captions follow the voice word by word. Every scene ends with a **quick check** question; miss it and you can rewatch the scene. |
+| **1 · See it** | Narrated motion graphics. Short spoken beats, each paired with an animated visual: trees whose nodes glide when they swap, arrays with sliding pointers, equations, code with moving highlights, comparisons. Lessons are storyboarded one sentence at a time, and **every sentence moves the picture**. **Cues** time the motion to the words: the swap happens on "swap", a new node appears on "insert", whatever the narration names lights up while the rest dims, and lists fill in as they're spoken. Captions follow the voice word by word. Every scene ends with a **quick check** question; miss it and you can rewatch the scene. |
 | **2 · Do it with me** | Guided problems broken into the steps an expert would take. You do each step. Hints go from a nudge to nearly the answer, every step is checked, and the picture updates as you go. |
 | **3 · On your own** | Retrieval practice with no hints. Cards are graded and scheduled with spaced repetition (SM-2): misses come back in minutes, easy ones in days or weeks. **Review** mixes due cards from every lesson. |
 
@@ -58,7 +58,7 @@ app opens the session. engram never writes to the calendar; the skills book bloc
 ./engram.sh exam import --file exam.json [--plan P] [--session S]
 ./engram.sh lesson generate --note N [--section S] [--focus F] [--context C]
 ./engram.sh lesson import --file lesson.json
-./engram.sh lesson upgrade [<lesson-id> ...]    # add checks + cues to lessons made before they existed
+./engram.sh lesson upgrade [<lesson-id> ...]    # add checks and re-storyboard lessons whose pictures sit still
 ```
 
 Every run writes `~/.engram.json` (`home`, `url`, `data`) so skills and other tools can find this install.

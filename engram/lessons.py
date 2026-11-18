@@ -38,21 +38,33 @@ holds about three elements at once, so clear between ideas.
 """
 
 CUE_SPEC = """\
-Narration and picture move together. Whenever a beat's narration names something that is on
-stage (a node, an edge's endpoints, an array cell or pointer, a line of code, a list item, one
-side of a comparison, an equation, a callout), add a cue for it. The stage spotlights that thing
-at the moment the words are spoken and dims everything else:
+Timing inside a sentence. A beat's visual appears as its sentence starts; cues make things happen
+at the exact words that name them:
 
-  {"at": "<2-6 words copied exactly from this beat's narration>", "ref": "<the visual's ref>",
-   "items": [...], "style": "focus" | "reveal"}
+  {"at": "<2-6 words copied exactly from this beat's narration>", "style": "show" | "focus" | "reveal",
+   "ref": "<visual ref>", "items": [...], "visual": Visual}
 
-- items: node ids (tree, graph), cell indices or pointer names (array), 0-based item indices
-  (list), 1-based line numbers (code), "left"/"right" (compare). [] points at the whole visual.
-- Cues fire in narration order. A beat that walks through several things gets one cue per thing.
-- To talk through a list one item at a time, give the list a ref and add a "reveal" cue for each
-  item index where the narration reaches it: the list starts empty and fills as you speak.
-- Only cue into visuals that have a ref and are on stage during that beat.
-- Aim for every beat whose narration refers to something visible to carry at least one cue.
+- show: `visual` enters the stage at that phrase, or, when its ref is already on stage, updates
+  it in place (nodes glide to new positions, cells change and flash, pointers slide). Use it to
+  make the action land on its verb: the swap happens on "swap", the new node appears on "insert".
+- focus: spotlight things already on stage and dim the rest. items: node ids (tree, graph), cell
+  indices or pointer names (array), 0-based item indices (list), 1-based line numbers (code),
+  "left"/"right" (compare); [] is the whole visual. Use it whenever the sentence names something
+  visible ("its parent, eight", "this line", "the left side").
+- reveal: give a list a ref and reveal each item index as the narration reaches it; the list
+  starts empty and fills as you speak.
+- Cues fire in narration order. Only focus or reveal into visuals with a ref that are on stage.
+"""
+
+STORYBOARD_RULES = """\
+Phase 1 is a motion-graphics video, not slides with a voice-over. Storyboard it:
+- Every beat is ONE sentence, at most about 22 words. Split longer thoughts into more beats.
+- Every beat changes the picture: it adds a visual, updates one (same ref), or has at least one
+  cue. Never let a sentence play over a still picture.
+- When a sentence describes an action or a step (insert, swap, compare, move, split, add, cancel,
+  substitute), the picture performs that action on the word, with a show cue.
+- When a sentence names something on screen, a focus cue spotlights it on that phrase.
+- Build complex pictures a piece at a time across beats instead of showing everything at once.
 """
 
 LESSON_FORMAT = """\
@@ -78,8 +90,8 @@ SYSTEM = f"""\
 You turn a student's study note into a short lesson taught in three phases. You are a patient,
 vivid teacher in the style of an animated visual explainer: every idea is shown, not just said.
 
-Phase 1, visualize. Narrated motion graphics. Each beat is one or two spoken sentences (under
-35 words) paired with the visual that appears as they are spoken. Talk to the learner directly,
+Phase 1, visualize. Narrated motion graphics, one sentence per beat, with the picture moving in
+step with the words (see the storyboard rules below). Talk to the learner directly,
 plainly, like a good tutor at a whiteboard. Build pictures up a piece at a time and animate
 processes with ref updates so the learner watches the idea happen. Open with why it matters,
 end with a one-line takeaway. Narration is read aloud by a speech engine: write numbers and
@@ -107,6 +119,7 @@ Teach only what the note supports. If the note is long, pick the core idea and t
 rather than covering everything thinly. Use American English spelling.
 
 {VISUAL_SPEC}
+{STORYBOARD_RULES}
 {CUE_SPEC}
 Reply with one JSON object and nothing else, in this shape:
 {LESSON_FORMAT}"""
@@ -199,16 +212,13 @@ def generate(vault: Vault, note_name: str, section: str = "", focus: str = "", c
         prompt += f"\nThis lesson is part of a study plan. Follow these conventions and target these skills:\n<plan_context>\n{context}\n</plan_context>\n"
     prompt += f"\n<note>\n{body}\n</note>\n\nWrite the lesson."
     lesson = _ask_json(SYSTEM, prompt, Lesson)
-    for scene in lesson.visualize:  # a check whose answer isn't a choice can't be graded; drop it
-        if scene.check and scene.check.answer not in scene.check.choices:
-            scene.check = None
-        on_stage: set[str] = set()
-        for b in scene.beats:  # and a cue that names words the narration doesn't say can't fire
-            if b.clear:
-                on_stage = set()
-            if b.visual and b.visual.ref:
-                on_stage.add(b.visual.ref)
-            b.cues = [c for c in b.cues if _valid_cue(c.model_dump(), b.narration, on_stage)]
+    _sanitize_scenes(lesson)
+    problems = storyboard_problems(lesson)
+    if len(problems) > 2:  # one repair round: re-storyboard phase 1 only
+        try:
+            lesson = choreograph(lesson, problems)
+        except llm.LLMError:
+            pass  # keep the first draft; it still plays
     lesson.id = slug(lesson.title)
     lesson.source_note = note_name
     lesson.source_section = section
@@ -240,15 +250,44 @@ Reply with one JSON object and nothing else: {"checks": [one per scene, in order
 {"question": str, "choices": [str], "answer": str, "explanation": str}]}"""
 
 
-CUES_SYSTEM = f"""\
-You add narration cues to an existing narrated lesson, so the picture points at whatever the
-narrator is talking about, in time with the words. You get each beat with an id, its narration,
-the visual it adds, and the refs on stage during it.
+CHOREO_SYSTEM = f"""\
+You re-storyboard the video part of a narrated lesson so the picture moves in step with the
+words. You get its scenes: each beat's narration, visual, and cues. Return the scenes rebuilt:
 
-{CUE_SPEC}
-If a beat's own visual has no ref and you want to cue into it, name it in "refs" and use that
-name. Don't change narration or visuals. Reply with one JSON object and nothing else:
-{{"cues": {{"<beat id>": [Cue, ...]}}, "refs": {{"<beat id>": "<new ref for that beat's visual>"}}}}"""
+- Keep every scene's heading and check exactly as given.
+- Keep the narration's words and order; split it into one-sentence beats. You may make small
+  wording changes only where a split needs them.
+- Give every beat something that changes the picture, following these rules:
+
+{{STORYBOARD_RULES}}
+{{VISUAL_SPEC}}
+{{CUE_SPEC}}
+Reply with one JSON object and nothing else: {{{{"visualize": [{{{{"heading": str, "beats": [Beat], "check": object | null}}}}]}}}}"""
+CHOREO_SYSTEM = CHOREO_SYSTEM.replace("{{", "{").replace("}}", "}").replace("{STORYBOARD_RULES}", STORYBOARD_RULES).replace("{VISUAL_SPEC}", VISUAL_SPEC).replace("{CUE_SPEC}", CUE_SPEC)
+
+
+def choreograph(lesson: Lesson, problems: list[str] | None = None) -> Lesson:
+    """Rebuild phase 1 as one-sentence beats where every sentence moves the picture."""
+    from .schema import Scene
+
+    scenes = [s.model_dump(exclude_none=True) for s in lesson.visualize]
+    prompt = f"Lesson: {lesson.title}\n\n{json.dumps({'visualize': scenes}, ensure_ascii=False)}"
+    if problems:
+        prompt += "\n\nFix these problems in particular:\n" + "\n".join(f"- {p}" for p in problems[:40])
+    data = _ask_json(CHOREO_SYSTEM, prompt, effort="medium")
+    new = [Scene.model_validate(s) for s in data.get("visualize", [])]
+    if len(new) != len(lesson.visualize):
+        raise llm.LLMError(f"re-storyboard returned {len(new)} scenes for {len(lesson.visualize)}")
+    before = _norm_words(" ".join(b.narration for s in lesson.visualize for b in s.beats))
+    after = _norm_words(" ".join(b.narration for s in new for b in s.beats))
+    if len(set(after) & set(before)) < 0.85 * len(set(before)):
+        raise llm.LLMError("re-storyboard changed the narration too much")
+    for old, fresh in zip(lesson.visualize, new):
+        fresh.heading = old.heading
+        fresh.check = fresh.check or old.check
+    lesson.visualize = new
+    _sanitize_scenes(lesson)
+    return lesson
 
 
 def _norm_words(text: str) -> list[str]:
@@ -258,45 +297,49 @@ def _norm_words(text: str) -> list[str]:
 def _valid_cue(cue: dict, narration: str, on_stage: set[str]) -> bool:
     phrase, words = _norm_words(str(cue.get("at", ""))), _norm_words(narration)
     found = phrase and any(words[i : i + len(phrase)] == phrase for i in range(len(words) - len(phrase) + 1))
-    return bool(found) and cue.get("ref") in on_stage
+    if not found:
+        return False
+    if cue.get("style") == "show":
+        return isinstance(cue.get("visual"), dict) and bool(cue["visual"].get("kind"))
+    return cue.get("ref") in on_stage
 
 
-def add_cues(lesson: Lesson, overwrite: bool = False) -> Lesson:
-    """Backfill narration cues on a lesson made before cues existed."""
-    from .schema import Cue
-
-    beats, where = [], {}
-    for si, scene in enumerate(lesson.visualize):
+def _sanitize_scenes(lesson: Lesson) -> None:
+    """Drop cues that can't fire (phrase not in the narration, target not on stage) and checks
+    whose answer isn't one of the choices."""
+    for scene in lesson.visualize:
+        if scene.check and scene.check.answer not in scene.check.choices:
+            scene.check = None
         on_stage: set[str] = set()
-        for bi, b in enumerate(scene.beats):
+        for b in scene.beats:
             if b.clear:
                 on_stage = set()
             if b.visual and b.visual.ref:
                 on_stage.add(b.visual.ref)
-            if b.cues and not overwrite:
-                continue
-            bid = f"s{si}b{bi}"
-            where[bid] = (si, bi, set(on_stage))
-            beats.append({"id": bid, "narration": b.narration,
-                          "visual": b.visual.model_dump(exclude_none=True) if b.visual else None,
-                          "on_stage": sorted(on_stage)})
-    if not beats:
-        return lesson
-    data = _ask_json(CUES_SYSTEM, json.dumps({"lesson": lesson.title, "beats": beats}, ensure_ascii=False), effort="low")
-    for bid, ref in (data.get("refs") or {}).items():
-        if bid in where:
-            si, bi, on_stage = where[bid]
-            b = lesson.visualize[si].beats[bi]
-            if b.visual and not b.visual.ref:
-                b.visual.ref = str(ref)
-                on_stage.add(str(ref))
-    for bid, cues in (data.get("cues") or {}).items():
-        if bid not in where:
-            continue
-        si, bi, on_stage = where[bid]
-        b = lesson.visualize[si].beats[bi]
-        b.cues = [Cue.model_validate(c) for c in cues if isinstance(c, dict) and _valid_cue(c, b.narration, on_stage)]
-    return lesson
+            kept = []
+            for c in b.cues:
+                if _valid_cue(c.model_dump(), b.narration, on_stage):
+                    kept.append(c)
+                    if c.style == "show" and c.visual and c.visual.ref:
+                        on_stage.add(c.visual.ref)
+            b.cues = kept
+
+
+SENTENCE_END = re.compile(r"[.!?](?:\s|$)")
+
+
+def storyboard_problems(lesson: Lesson) -> list[str]:
+    """Beats that break the storyboard rules: more than one sentence, or a still picture."""
+    problems = []
+    for si, scene in enumerate(lesson.visualize):
+        for bi, b in enumerate(scene.beats):
+            where = f"scene {si + 1} ({scene.heading}) beat {bi + 1}"
+            sentences = len(SENTENCE_END.findall(b.narration.strip()))
+            if sentences > 1 or len(b.narration.split()) > 30:
+                problems.append(f"{where} has {sentences} sentences / {len(b.narration.split())} words; split it into one-sentence beats")
+            if not b.visual and not b.cues:
+                problems.append(f"{where} leaves the picture still; add a visual, an update, or a cue")
+    return problems
 
 
 def add_checks(lesson: Lesson, overwrite: bool = False) -> Lesson:
