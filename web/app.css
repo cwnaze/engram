@@ -457,3 +457,60 @@ h2.sub { font: 600 20px var(--display); margin: 28px 0 12px; }
 .segmented .seg.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 3px rgb(0 0 0 / 12%); }
 .status .segmented { margin-left: auto; }
 .controls .segmented .seg { padding: 7px 12px; }
+
+/* ---------- narration cues: spotlight what's being talked about ---------- */
+.stage-item { transition: opacity .35s ease, filter .35s ease; }
+.stage-items.cueing > .stage-item:not(.cued) { opacity: .38; filter: saturate(.5) blur(.4px); }
+.stage-item.cue-all > * { animation: cueGlow 1.4s var(--out); border-radius: 14px; }
+@keyframes cueGlow {
+  0% { box-shadow: 0 0 0 0 rgb(242 193 78 / 0%); }
+  25% { box-shadow: 0 0 0 10px rgb(242 193 78 / 45%); }
+  100% { box-shadow: 0 0 0 18px rgb(242 193 78 / 0%); }
+}
+/* trees + graphs */
+.nl-node, .nl-edge { transition: opacity .35s; }
+.nl-svg.dimming .nl-node:not(.cue) { opacity: .3; }
+.nl-svg.dimming .nl-edge:not(.cue) { opacity: .22; }
+.nl-node.cue circle { stroke: var(--gold); stroke-width: 4.5; }
+.nl-node.cue .nl-node-inner { animation: cuePop .7s var(--spring); }
+.nl-edge.cue path { stroke: var(--gold); stroke-width: 3.6; }
+@keyframes cuePop { 40% { transform: scale(1.22); } }
+/* arrays */
+.arr-cell { transition: opacity .35s; }
+.arr-cells.dimming .arr-cell:not(.cue) { opacity: .3; }
+.arr-cell.cue .arr-val { box-shadow: 0 0 0 4px var(--gold); transform: translateY(-6px) scale(1.06); }
+.arr-ptr.cue { color: var(--accent); font-size: 14px; }
+/* lists */
+.v-list li { transition: opacity .35s, background .35s; border-radius: 8px; }
+.v-list li.pending { opacity: 0; transform: translateY(10px); }
+.v-list li.pending::before { animation: none; transform: scale(0); }
+.v-list li.appear { animation: rise .6s var(--out) both; }
+.v-list li.appear::before { animation: pop .5s var(--spring) both; }
+.v-list ul.dimming li:not(.cue) { opacity: .35; }
+.v-list li.cue { background: linear-gradient(var(--gold-soft), var(--gold-soft)) no-repeat 0 0 / 100% 100%; animation: sweep .5s var(--out); }
+@keyframes sweep { from { background-size: 0 100%; } }
+/* code */
+.v-code pre.dimming .ln:not(.cue) { opacity: .4; }
+.v-code .ln { transition: opacity .3s, background .3s; }
+.v-code .ln.cue { background: rgb(242 193 78 / 30%); }
+/* compare */
+.cmp-col { transition: opacity .35s, transform .35s var(--out), box-shadow .35s; }
+.v-compare.dimming .cmp-col:not(.cue) { opacity: .4; }
+.cmp-col.cue { transform: translateY(-4px); box-shadow: 0 0 0 3px var(--gold), var(--shadow); }
+
+/* ---------- scene checks ---------- */
+.stage-check {
+  position: absolute; inset: 0; z-index: 6; display: flex; align-items: center; justify-content: center; padding: 4%;
+  background: color-mix(in srgb, var(--stage) 86%, transparent); backdrop-filter: blur(8px); animation: rise .45s var(--out) both;
+}
+.check-card { width: min(620px, 100%); background: var(--card); border-radius: 18px; box-shadow: var(--shadow); padding: clamp(16px, 2.4vw, 26px); display: flex; flex-direction: column; gap: 10px; max-height: 100%; overflow: auto; }
+.check-card .question { margin: 0 0 4px; font: 600 clamp(16px, 1.9vw, 21px)/1.35 var(--display); }
+.check-card .choice:disabled { cursor: default; opacity: 1; }
+.check-card .choice.wrong { border-color: var(--bad); background: var(--bad-soft); }
+.check-card .choice.correct { border-color: var(--teal); background: var(--teal-soft); }
+.check-card .row { margin-top: 4px; }
+.check-score { font-size: 15px; color: var(--ink-2); font-weight: 600; }
+.check-card .choices { gap: 6px; }
+.check-card .choice { padding: 8px 12px; font-size: 14.5px; }
+.check-card .fb { padding: 10px 12px; font-size: 14px; }
+.check-card .feedback:not(:empty) { margin-top: 2px; display: flex; flex-direction: column; gap: 8px; }

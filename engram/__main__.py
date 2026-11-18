@@ -10,6 +10,7 @@
     ./engram.sh exam import --file exam.json [--plan P] [--session S]
     ./engram.sh lesson generate --note N [--section S] [--focus F] [--context C]
     ./engram.sh lesson import --file lesson.json
+    ./engram.sh lesson upgrade [<lesson-id> ...] [--overwrite]   add scene checks + narration cues
 """
 
 from __future__ import annotations
@@ -100,6 +101,9 @@ def main(argv: list[str] | None = None) -> None:
     lg.add_argument("--note", required=True); lg.add_argument("--section", default="")
     lg.add_argument("--focus", default=""); lg.add_argument("--context", default="")
     li = le.add_parser("import"); li.add_argument("--file", required=True)
+    lc = le.add_parser("upgrade", help="add scene checks and narration cues to lessons that lack them")
+    lc.add_argument("lessons", nargs="*", help="lesson ids (default: every lesson missing checks)")
+    lc.add_argument("--overwrite", action="store_true")
 
     args = p.parse_args(argv)
     if args.cmd is None:
@@ -168,6 +172,26 @@ def main(argv: list[str] | None = None) -> None:
             n = sum(len(s.questions) for s in exam.sections)
             pts = sum(q.points for s in exam.sections for q in s.questions)
             return _out({"id": exam.id, "questions": n, "points": pts, "minutes": exam.minutes, "url": f"{plans.BASE_URL}/#/exam/{exam.id}"})
+
+        if args.cmd == "lesson" and args.action == "upgrade":
+            ids = args.lessons or [l["id"] for l in lessons.store.list()]
+            done = []
+            for lid in ids:
+                lesson = lessons.store.get(lid)
+                if lesson is None:
+                    raise KeyError(lid)
+                need_checks = args.overwrite or not all(sc.check for sc in lesson.visualize)
+                need_cues = args.overwrite or not any(b.cues for sc in lesson.visualize for b in sc.beats)
+                if need_checks:
+                    lesson = lessons.add_checks(lesson, args.overwrite)
+                if need_cues:
+                    lesson = lessons.add_cues(lesson, args.overwrite)
+                if need_checks or need_cues:
+                    lessons.store.save(lesson)
+                    n = sum(len(b.cues) for sc in lesson.visualize for b in sc.beats)
+                    print(f"upgraded  {lid}  ({sum(1 for sc in lesson.visualize if sc.check)} checks, {n} cues)", file=sys.stderr)
+                    done.append(lid)
+            return _out({"updated": done})
 
         if args.cmd == "lesson":
             if args.action == "generate":

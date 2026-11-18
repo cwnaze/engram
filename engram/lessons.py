@@ -37,12 +37,31 @@ picture each time. Set "clear": true on a beat to wipe the stage before its visu
 holds about three elements at once, so clear between ideas.
 """
 
+CUE_SPEC = """\
+Narration and picture move together. Whenever a beat's narration names something that is on
+stage (a node, an edge's endpoints, an array cell or pointer, a line of code, a list item, one
+side of a comparison, an equation, a callout), add a cue for it. The stage spotlights that thing
+at the moment the words are spoken and dims everything else:
+
+  {"at": "<2-6 words copied exactly from this beat's narration>", "ref": "<the visual's ref>",
+   "items": [...], "style": "focus" | "reveal"}
+
+- items: node ids (tree, graph), cell indices or pointer names (array), 0-based item indices
+  (list), 1-based line numbers (code), "left"/"right" (compare). [] points at the whole visual.
+- Cues fire in narration order. A beat that walks through several things gets one cue per thing.
+- To talk through a list one item at a time, give the list a ref and add a "reveal" cue for each
+  item index where the narration reaches it: the list starts empty and fills as you speak.
+- Only cue into visuals that have a ref and are on stage during that beat.
+- Aim for every beat whose narration refers to something visible to carry at least one cue.
+"""
+
 LESSON_FORMAT = """\
 {
   "title": str,                       short, concrete
   "summary": str,                     one sentence: what the learner will be able to do
   "visualize": [                      4-7 scenes, about 3-6 minutes of narration in total
-    {"heading": str, "beats": [{"narration": str, "visual": Visual | null, "clear": bool}]}
+    {"heading": str, "beats": [{"narration": str, "visual": Visual | null, "clear": bool, "cues": [Cue]}],
+     "check": {"question": str, "choices": [str], "answer": str, "explanation": str}}
   ],
   "guided": [                         2-3 exercises, easier to harder
     {"title": str, "setup": str, "visual": Visual | null,
@@ -66,6 +85,13 @@ processes with ref updates so the learner watches the idea happen. Open with why
 end with a one-line takeaway. Narration is read aloud by a speech engine: write numbers and
 symbols the way they should be spoken ("n log n", "O of n"), no markdown, no LaTeX, no emoji.
 
+Every scene ends with a check: one multiple-choice question the learner answers before the next
+scene plays, to confirm they understood what the scene just showed. Test understanding, not
+recall of wording: ask what happens next, which picture is right, why a step works, or apply the
+idea to a tiny new case. 3-4 choices whose wrong options are real misconceptions; "answer" is the
+exact text of the correct choice; "explanation" is one sentence on why it's right. The question
+must be answerable from that scene alone.
+
 Phase 2, guided. The learner does the work while you coach. Each exercise is a real problem
 from the note's material broken into the steps an expert would take. Each step's instruction
 says what to do and why, the question asks the learner to perform that step, two hints go from
@@ -81,6 +107,7 @@ Teach only what the note supports. If the note is long, pick the core idea and t
 rather than covering everything thinly. Use American English spelling.
 
 {VISUAL_SPEC}
+{CUE_SPEC}
 Reply with one JSON object and nothing else, in this shape:
 {LESSON_FORMAT}"""
 
@@ -172,6 +199,16 @@ def generate(vault: Vault, note_name: str, section: str = "", focus: str = "", c
         prompt += f"\nThis lesson is part of a study plan. Follow these conventions and target these skills:\n<plan_context>\n{context}\n</plan_context>\n"
     prompt += f"\n<note>\n{body}\n</note>\n\nWrite the lesson."
     lesson = _ask_json(SYSTEM, prompt, Lesson)
+    for scene in lesson.visualize:  # a check whose answer isn't a choice can't be graded; drop it
+        if scene.check and scene.check.answer not in scene.check.choices:
+            scene.check = None
+        on_stage: set[str] = set()
+        for b in scene.beats:  # and a cue that names words the narration doesn't say can't fire
+            if b.clear:
+                on_stage = set()
+            if b.visual and b.visual.ref:
+                on_stage.add(b.visual.ref)
+            b.cues = [c for c in b.cues if _valid_cue(c.model_dump(), b.narration, on_stage)]
     lesson.id = slug(lesson.title)
     lesson.source_note = note_name
     lesson.source_section = section
@@ -190,6 +227,104 @@ def grade(question: str, expected: str, answer: str) -> dict:
     prompt = f"Question: {question}\nExpected answer: {expected}\nLearner's answer: {answer}"
     data = _ask_json(GRADE_SYSTEM, prompt, effort="low")
     return {"correct": bool(data.get("correct")), "feedback": str(data.get("feedback", ""))}
+
+
+CHECKS_SYSTEM = """\
+You add a checkpoint question to each scene of a narrated lesson. Each check is one
+multiple-choice question the learner answers right after the scene, to confirm they understood
+what it just showed. Test understanding, not recall of wording: ask what happens next, which
+picture is right, why a step works, or apply the idea to a tiny new case. 3-4 choices whose wrong
+options are real misconceptions; "answer" is the exact text of the correct choice; "explanation"
+is one sentence on why. Each question must be answerable from its scene alone. Use American English.
+Reply with one JSON object and nothing else: {"checks": [one per scene, in order:
+{"question": str, "choices": [str], "answer": str, "explanation": str}]}"""
+
+
+CUES_SYSTEM = f"""\
+You add narration cues to an existing narrated lesson, so the picture points at whatever the
+narrator is talking about, in time with the words. You get each beat with an id, its narration,
+the visual it adds, and the refs on stage during it.
+
+{CUE_SPEC}
+If a beat's own visual has no ref and you want to cue into it, name it in "refs" and use that
+name. Don't change narration or visuals. Reply with one JSON object and nothing else:
+{{"cues": {{"<beat id>": [Cue, ...]}}, "refs": {{"<beat id>": "<new ref for that beat's visual>"}}}}"""
+
+
+def _norm_words(text: str) -> list[str]:
+    return [w for w in (re.sub(r"[^\w]+", "", t.lower()) for t in text.split()) if w]
+
+
+def _valid_cue(cue: dict, narration: str, on_stage: set[str]) -> bool:
+    phrase, words = _norm_words(str(cue.get("at", ""))), _norm_words(narration)
+    found = phrase and any(words[i : i + len(phrase)] == phrase for i in range(len(words) - len(phrase) + 1))
+    return bool(found) and cue.get("ref") in on_stage
+
+
+def add_cues(lesson: Lesson, overwrite: bool = False) -> Lesson:
+    """Backfill narration cues on a lesson made before cues existed."""
+    from .schema import Cue
+
+    beats, where = [], {}
+    for si, scene in enumerate(lesson.visualize):
+        on_stage: set[str] = set()
+        for bi, b in enumerate(scene.beats):
+            if b.clear:
+                on_stage = set()
+            if b.visual and b.visual.ref:
+                on_stage.add(b.visual.ref)
+            if b.cues and not overwrite:
+                continue
+            bid = f"s{si}b{bi}"
+            where[bid] = (si, bi, set(on_stage))
+            beats.append({"id": bid, "narration": b.narration,
+                          "visual": b.visual.model_dump(exclude_none=True) if b.visual else None,
+                          "on_stage": sorted(on_stage)})
+    if not beats:
+        return lesson
+    data = _ask_json(CUES_SYSTEM, json.dumps({"lesson": lesson.title, "beats": beats}, ensure_ascii=False), effort="low")
+    for bid, ref in (data.get("refs") or {}).items():
+        if bid in where:
+            si, bi, on_stage = where[bid]
+            b = lesson.visualize[si].beats[bi]
+            if b.visual and not b.visual.ref:
+                b.visual.ref = str(ref)
+                on_stage.add(str(ref))
+    for bid, cues in (data.get("cues") or {}).items():
+        if bid not in where:
+            continue
+        si, bi, on_stage = where[bid]
+        b = lesson.visualize[si].beats[bi]
+        b.cues = [Cue.model_validate(c) for c in cues if isinstance(c, dict) and _valid_cue(c, b.narration, on_stage)]
+    return lesson
+
+
+def add_checks(lesson: Lesson, overwrite: bool = False) -> Lesson:
+    """Backfill scene checks on a lesson made before checks existed."""
+    from .schema import SceneCheck
+
+    todo = [i for i, sc in enumerate(lesson.visualize) if overwrite or sc.check is None]
+    if not todo:
+        return lesson
+    scenes = []
+    for i in todo:
+        sc = lesson.visualize[i]
+        beats = []
+        for b in sc.beats:
+            v = b.visual.model_dump(exclude_none=True) if b.visual else None
+            beats.append({"narration": b.narration, "visual": v})
+        scenes.append({"heading": sc.heading, "beats": beats})
+    prompt = f"Lesson: {lesson.title}\n\n{json.dumps({'scenes': scenes}, ensure_ascii=False)}"
+    data = _ask_json(CHECKS_SYSTEM, prompt, effort="low")
+    checks = data.get("checks", [])
+    if len(checks) != len(todo):
+        raise llm.LLMError(f"expected {len(todo)} checks, got {len(checks)}")
+    for i, c in zip(todo, checks):
+        check = SceneCheck.model_validate(c)
+        if check.answer not in check.choices:
+            raise llm.LLMError(f"check for scene {i + 1} has an answer that isn't one of its choices")
+        lesson.visualize[i].check = check
+    return lesson
 
 
 store = LessonStore(settings.data / "lessons")

@@ -259,6 +259,8 @@ function runVisualize(lesson, root, onFinish) {
   lesson.visualize.forEach((scene, si) => scene.beats.forEach((b, bi) => beats.push({ ...b, si, bi, heading: scene.heading })));
   let idx = 0, playing = false, started = false, finished = false;
   let shownIdx = -1, speaking = false, resumeAt = 0;
+  const checked = new Map(); // scene index -> answered correctly?
+  let closeCheck = null;
 
   const stageEl = h("div", { class: "stage", "aria-live": "off" });
   const stage = new Stage(stageEl);
@@ -275,8 +277,10 @@ function runVisualize(lesson, root, onFinish) {
   }));
   const overlay = h("button", { class: "stage-start", onclick: () => toggle() },
     h("span", { class: "big-play" }, "▶"), h("span", {}, "Start the lesson"), h("span", { class: "muted small" }, `${lesson.visualize.length} scenes · ${VOICE_NAMES[narrator.provider] || narrator.provider}`));
+  const checkScore = h("span", { class: "check-score" });
   const finish = h("div", { class: "stage-finish", hidden: true },
     h("strong", {}, "You've seen it. Now do it."),
+    checkScore,
     h("button", { class: "btn primary", onclick: onFinish }, "Continue to guided practice →"),
     h("button", { class: "btn ghost", onclick: () => { finish.hidden = true; jump(0); play(); } }, "Watch again"));
   stageEl.append(overlay, finish);
@@ -302,6 +306,22 @@ function runVisualize(lesson, root, onFinish) {
       if (beats[k].clear) stage.clear();
       stage.show(beats[k].visual, { instant: true });
     }
+    stage.revealAll();
+  }
+
+  // Where in the narration (word index) each cue fires: the first word of its phrase.
+  const norm = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  function cueTimes(b) {
+    const words = b.narration.split(/\s+/).filter(Boolean).map(norm);
+    return (b.cues || []).map((c) => {
+      const phrase = String(c.at || "").split(/\s+/).map(norm).filter(Boolean);
+      let at = -1;
+      for (let i = 0; phrase.length && i + phrase.length <= words.length && at < 0; i++) {
+        if (phrase.every((p, k) => words[i + k] === p)) at = i;
+      }
+      if (at < 0 && phrase.length) at = words.indexOf(phrase[0]);
+      return { ...c, word: Math.max(0, at) };
+    }).sort((a, b) => a.word - b.word);
   }
 
   function showCaption(text, upto) {
@@ -317,25 +337,86 @@ function runVisualize(lesson, root, onFinish) {
     idx = i;
     const b = beats[i];
     const prev = beats[i - 1];
+    const cues = cueTimes(b);
     if (shownIdx !== i) {
       if (!prev || prev.si !== b.si) stage.reset(b.heading);
       else if (b.clear) stage.clear();
-      stage.show(b.visual);
+      stage.clearCues();
+      const reveals = b.visual?.ref && cues.some((c) => c.style === "reveal" && c.ref === b.visual.ref);
+      stage.show(b.visual, { pending: reveals });
       shownIdx = i;
     }
     paintScrub();
     narrator.prefetch(beats.slice(i + 1, i + 3).map((x) => x.narration));
     resumeAt = i;
     speaking = true;
-    const spoken = narrator.speak(b.narration, (w) => showCaption(b.narration, w));
+    let fired = 0;
+    const fire = (w) => { while (fired < cues.length && cues[fired].word <= w) { const c = cues[fired++]; stage.cue(c.ref, c.items || [], c.style); } };
+    const spoken = narrator.speak(b.narration, (w) => { showCaption(b.narration, w); fire(w); });
     const token = narrator.token;
     await spoken;
     if (narrator.token !== token) return;
+    fire(Infinity);
     speaking = false;
     resumeAt = i + 1;
     if (!playing) return;
-    await new Promise((r) => setTimeout(r, beats[i + 1]?.si !== b.si ? 900 : 350));
+    const sceneEnds = beats[i + 1]?.si !== b.si;
+    const check = lesson.visualize[b.si].check;
+    if (sceneEnds && check && !checked.has(b.si)) {
+      await new Promise((r) => setTimeout(r, 500));
+      if (!playing || narrator.token !== token) return;
+      const outcome = await askCheck(b.si, check);
+      if (outcome === "rewatch") { jump(beats.findIndex((x) => x.si === b.si)); return; }
+      if (outcome !== "continue" || !playing) return;
+      return playFrom(i + 1);
+    }
+    await new Promise((r) => setTimeout(r, sceneEnds ? 900 : 350));
     if (playing && narrator.token === token) playFrom(i + 1);
+  }
+
+  // The end-of-scene check. Resolves "continue", "rewatch", or "closed" (the user jumped away).
+  function askCheck(si, check) {
+    return new Promise((resolve) => {
+      const choices = check._order || (check._order = shuffle(check.choices));
+      const feedback = h("div", { class: "feedback", "aria-live": "polite" });
+      const done = (outcome) => { el.remove(); closeCheck = null; document.removeEventListener("keydown", keys, true); narrator.stop(); resolve(outcome); };
+      const buttons = choices.map((c, k) => h("button", { class: "choice", "data-value": c, onclick: () => pick(c) },
+        h("span", { class: "key" }, String.fromCharCode(65 + k)), rich(c)));
+      const el = h("div", { class: "stage-check", role: "dialog", "aria-label": "Quick check" },
+        h("div", { class: "check-card" },
+          h("div", { class: "eyebrow" }, `Quick check · scene ${si + 1} of ${lesson.visualize.length}`),
+          h("p", { class: "question" }, rich(check.question)),
+          h("div", { class: "choices" }, buttons), feedback));
+      stageEl.append(el);
+      caption.replaceChildren(); caption.dataset.text = "";
+      if (!narrator.muted) narrator.speak(stripMd(check.question));
+      setTimeout(() => buttons[0]?.focus({ preventScroll: true }), 60);
+
+      function pick(c) {
+        if (checked.has(si)) return;
+        const right = c === check.answer;
+        checked.set(si, right);
+        for (const b of buttons) {
+          b.disabled = true;
+          if (b.dataset.value === check.answer) b.classList.add("correct");
+          else if (b.dataset.value === c) b.classList.add("wrong");
+        }
+        const cont = h("button", { class: "btn primary", onclick: () => done("continue") }, si + 1 < lesson.visualize.length ? "Next scene →" : "Finish →");
+        feedback.replaceChildren(h("div", { class: `fb ${right ? "good" : "bad"}` },
+          h("strong", {}, right ? "Right. " : "Not quite. "), rich(check.explanation || "")),
+          h("div", { class: "row gap" }, right ? null : h("button", { class: "btn", onclick: () => { checked.delete(si); done("rewatch"); } }, "↺ Rewatch this scene"), cont));
+        if (!narrator.muted && check.explanation) narrator.speak(stripMd((right ? "Right. " : "Not quite. ") + check.explanation));
+        cont.focus({ preventScroll: true });
+        cont.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+      function keys(e) {
+        const k = "1234".indexOf(e.key) >= 0 ? "1234".indexOf(e.key) : "abcd".indexOf(e.key.toLowerCase());
+        if (!checked.has(si) && k >= 0 && buttons[k] && e.key.length === 1) { e.preventDefault(); e.stopPropagation(); pick(buttons[k].dataset.value); }
+        else if (e.code === "Space") { e.stopPropagation(); }
+      }
+      document.addEventListener("keydown", keys, true);
+      closeCheck = () => done("closed");
+    });
   }
 
   function play() {
@@ -344,6 +425,7 @@ function runVisualize(lesson, root, onFinish) {
     if (!started) { started = true; narrator.prefetch(beats.slice(0, 3).map((b) => b.narration)); }
     playing = true;
     playBtn.textContent = "❚❚"; playBtn.setAttribute("aria-label", "Pause");
+    if (closeCheck) return; // a check is waiting for an answer; it resumes playback itself
     if (speaking && narrator.paused) narrator.resume();
     else playFrom(resumeAt);
   }
@@ -355,7 +437,9 @@ function runVisualize(lesson, root, onFinish) {
   function toggle() { playing ? pause() : (finished ? (finished = false, jump(0), play()) : play()); }
   function jump(i) {
     i = Math.max(0, Math.min(beats.length - 1, i));
+    closeCheck?.();
     narrator.stop();
+    stage.clearCues();
     overlay.hidden = true;
     finish.hidden = true;
     finished = false;
@@ -372,6 +456,8 @@ function runVisualize(lesson, root, onFinish) {
     playing = false; finished = true;
     playBtn.textContent = "↺"; playBtn.setAttribute("aria-label", "Replay");
     finish.hidden = false;
+    const asked = checked.size;
+    checkScore.textContent = asked ? `Quick checks: ${[...checked.values()].filter(Boolean).length} of ${asked} right` : "";
     markDone(lesson.id, "visualize");
   }
 
@@ -384,7 +470,7 @@ function runVisualize(lesson, root, onFinish) {
   document.addEventListener("keydown", onKey);
   rebuild(0);
   paintScrub();
-  return () => { playing = false; narrator.stop(); document.removeEventListener("keydown", onKey); };
+  return () => { playing = false; closeCheck?.(); narrator.stop(); document.removeEventListener("keydown", onKey); };
 }
 
 // ---------------------------------------------------------------- phase 2: guided

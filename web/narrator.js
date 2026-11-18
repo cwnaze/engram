@@ -64,13 +64,22 @@ export class Narrator {
       const a = this.audio;
       a.src = url;
       a.playbackRate = this.rate;
+      // Estimate when each word starts: longer words take longer, punctuation adds a pause.
+      const starts = wordStarts(words);
+      let raf = 0, last = -1;
       const tick = () => {
         if (!alive()) return;
-        if (a.duration) onWord(Math.min(words.length - 1, Math.floor((a.currentTime / a.duration) * words.length)));
+        if (a.duration) {
+          const frac = a.currentTime / a.duration;
+          let i = last < 0 ? 0 : last;
+          while (i + 1 < starts.length && starts[i + 1] <= frac) i++;
+          if (i !== last) { last = i; onWord(i); }
+        }
+        raf = requestAnimationFrame(tick);
       };
       const done = () => { cleanup(); if (alive()) onWord(words.length); resolve(); };
-      const cleanup = () => { a.removeEventListener("timeupdate", tick); a.removeEventListener("ended", done); this._stopCurrent = null; };
-      a.addEventListener("timeupdate", tick);
+      const cleanup = () => { cancelAnimationFrame(raf); a.removeEventListener("ended", done); this._stopCurrent = null; };
+      raf = requestAnimationFrame(tick);
       a.addEventListener("ended", done);
       this._stopCurrent = () => { cleanup(); resolve(); };
       a.play().catch(() => {
@@ -100,14 +109,14 @@ export class Narrator {
 
   _timed(words, onWord, alive) {
     return new Promise((resolve) => {
-      const per = 380 / this.rate;
       let i = 0;
       const step = () => {
         if (!alive()) return resolve();
         if (this.paused) { this._timer = setTimeout(step, 100); return; }
-        onWord(i++);
-        if (i > words.length) return resolve();
-        this._timer = setTimeout(step, per);
+        onWord(i);
+        if (i >= words.length) return resolve();
+        const w = words[i++] || "";
+        this._timer = setTimeout(step, (150 + w.length * 32 + (/[.!?]$/.test(w) ? 260 : /[,;:]$/.test(w) ? 130 : 0)) / this.rate);
       };
       this._stopCurrent = () => { clearTimeout(this._timer); resolve(); };
       step();
@@ -135,6 +144,13 @@ export class Narrator {
     this._stopCurrent = null;
     if (s) s();
   }
+}
+
+export function wordStarts(words) {
+  const weight = (w) => 1 + w.length + (/[.!?]["')]?$/.test(w) ? 6 : /[,;:—]$/.test(w) ? 3 : 0);
+  const total = words.reduce((a, w) => a + weight(w), 0) || 1;
+  let acc = 0;
+  return words.map((w) => { const s0 = acc / total; acc += weight(w); return s0; });
 }
 
 function pickVoice(gender = "female") {

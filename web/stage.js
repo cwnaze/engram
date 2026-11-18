@@ -216,6 +216,13 @@ class NodeLink {
     };
     this.raf = requestAnimationFrame(frame);
   }
+
+  focus(ids) {
+    const want = new Set((ids || []).map(String));
+    this.svg.classList.toggle("dimming", want.size > 0);
+    for (const [id, rec] of this.nodes) rec.g.classList.toggle("cue", want.has(id));
+    for (const [, e] of this.edges) e.g.classList.toggle("cue", want.has(e.from) && want.has(e.to));
+  }
 }
 
 // ---------- array view ----------
@@ -257,6 +264,7 @@ class ArrayView {
     cells.slice(values.length).forEach((c) => { c.classList.add("leaving"); setTimeout(() => c.remove(), 350); });
 
     const pointers = v.pointers || {};
+    this.pointers = pointers;
     for (const [name, el] of this.ptrEls) if (!(name in pointers)) { el.remove(); this.ptrEls.delete(name); }
     const names = Object.keys(pointers);
     names.forEach((name, row) => {
@@ -268,7 +276,17 @@ class ArrayView {
       el.classList.toggle("off", !(idx >= 0 && idx < values.length));
     });
     this.ptrs.style.setProperty("--rows", Math.max(names.length, 1));
+    if (this.cued) this.focus(this.cued);
     this.track.style.setProperty("--n", Math.max(values.length, 1));
+  }
+  focus(indices) {
+    // items can be cell indices or pointer names; a pointer lights up the cell it points at
+    const ptrs = this.pointers || {};
+    const want = new Set((indices || []).map((x) => (x in ptrs ? Number(ptrs[x]) : Number(x))).filter((n) => !Number.isNaN(n)));
+    this.cued = want.size ? [...want] : null;
+    this.cells.classList.toggle("dimming", want.size > 0);
+    [...this.cells.children].forEach((c, i) => c.classList.toggle("cue", want.has(i)));
+    for (const [name, el] of this.ptrEls) el.classList.toggle("cue", (indices || []).includes(name));
   }
 }
 
@@ -292,13 +310,21 @@ function render(v) {
       const el = h("div", "viz v-list");
       if (v.title) el.append(h("div", "viz-title", v.title));
       const ul = h("ul");
-      (v.items || []).forEach((it, i) => {
-        const li = h("li"); li.style.setProperty("--d", `${i * 380}ms`);
-        richWords(it, li, { startDelay: i * 380, stagger: 25 });
+      const lis = (v.items || []).map((it, i) => {
+        const li = h("li");
+        if (v._pending) li.classList.add("pending");  // revealed by cues as the narration names them
+        else li.style.setProperty("--d", `${i * 380}ms`);
+        richWords(it, li, { startDelay: v._pending ? 0 : i * 380, stagger: 25 });
         ul.append(li);
+        return li;
       });
       el.append(ul);
-      return { el };
+      return {
+        el,
+        reveal(items) { for (const k of items) { const li = lis[Number(k)]; if (li?.classList.contains("pending")) { li.classList.remove("pending"); li.classList.add("appear"); } } },
+        focus(items) { const want = new Set((items || []).map(Number)); ul.classList.toggle("dimming", want.size > 0); lis.forEach((li, i) => li.classList.toggle("cue", want.has(i))); },
+        revealAll() { lis.forEach((li) => li.classList.remove("pending")); },
+      };
     }
     case "equation": {
       const el = h("figure", "viz v-eq");
@@ -323,7 +349,10 @@ function render(v) {
       paint(v);
       if (v.lang) el.append(h("figcaption", "viz-title", v.lang));
       el.append(pre);
-      return { el, update: paint };
+      return {
+        el, update: paint,
+        focus(lines) { const want = new Set((lines || []).map(Number)); pre.classList.toggle("dimming", want.size > 0); [...pre.children].forEach((ln, i) => ln.classList.toggle("cue", want.has(i + 1))); },
+      };
     }
     case "compare": {
       const el = h("div", "viz v-compare");
@@ -339,7 +368,14 @@ function render(v) {
         col.append(ul);
         el.append(col);
       }
-      return { el };
+      return {
+        el,
+        focus(items) {
+          const want = new Set((items || []).map(String));
+          el.classList.toggle("dimming", want.size > 0);
+          el.querySelectorAll(".cmp-col").forEach((c) => c.classList.toggle("cue", want.has(c.classList.contains("cmp-left") ? "left" : "right")));
+        },
+      };
     }
     case "callout": {
       const tone = ["tip", "warning", "key"].includes(v.tone) ? v.tone : "key";
@@ -348,9 +384,9 @@ function render(v) {
       const p = h("p"); richWords(v.text, p, { stagger: 30 }); el.append(p);
       return { el };
     }
-    case "array": { const a = new ArrayView(v); return { el: a.el, update: (nv) => a.update(nv) }; }
+    case "array": { const a = new ArrayView(v); return { el: a.el, update: (nv) => a.update(nv), focus: (x) => a.focus(x) }; }
     case "tree":
-    case "graph": { const n = new NodeLink(v); return { el: n.el, update: (nv) => n.update(nv), big: true }; }
+    case "graph": { const n = new NodeLink(v); return { el: n.el, update: (nv) => n.update(nv), focus: (x) => n.focus(x), big: true }; }
     default: return null;
   }
 }
@@ -381,8 +417,9 @@ export class Stage {
     this.refs.clear();
   }
 
-  show(v, { instant = false } = {}) {
+  show(v, { instant = false, pending = false } = {}) {
     if (!v || !v.kind) return;
+    if (pending && !instant) v = { ...v, _pending: true };
     const existing = v.ref && this.refs.get(v.ref);
     if (existing && existing.kind === v.kind && existing.update && existing.el.isConnected) {
       existing.update(v);
@@ -408,4 +445,27 @@ export class Stage {
   }
 
   pulse(el) { el.classList.remove("pulse"); void el.offsetWidth; el.classList.add("pulse"); }
+
+  // Point at a visual (or parts of it) while the narration talks about it.
+  cue(ref, items = [], style = "focus") {
+    const r = this.refs.get(ref);
+    if (!r || !r.el.isConnected) return false;
+    if (style === "reveal") { r.reveal?.(items); return true; }
+    this.clearCues();
+    this.items.classList.add("cueing");
+    r.el.classList.add("cued");
+    if (items.length && r.focus) r.focus(items);
+    else { r.el.classList.remove("cue-all"); void r.el.offsetWidth; r.el.classList.add("cue-all"); }
+    this.cued = r;
+    return true;
+  }
+
+  clearCues() {
+    this.items.classList.remove("cueing");
+    for (const [, r] of this.refs) { r.el.classList.remove("cued", "cue-all"); r.focus?.([]); }
+    this.cued = null;
+  }
+
+  // On seek: lists whose items were waiting for reveal cues show in full.
+  revealAll() { for (const [, r] of this.refs) r.revealAll?.(); }
 }

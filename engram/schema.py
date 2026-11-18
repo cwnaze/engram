@@ -22,15 +22,35 @@ class Visual(BaseModel):
     ref: Optional[str] = None
 
 
+class Cue(BaseModel):
+    """Points at something on stage at the moment the narration mentions it."""
+    at: str  # a phrase copied exactly from the beat's narration; the cue fires when it's spoken
+    ref: str  # the visual on stage to point into
+    # what inside it: node ids (tree/graph), cell indices (array), item indices (list, 0-based),
+    # line numbers (code), "left"/"right" (compare). Empty means the whole visual.
+    items: list[str | int] = []
+    style: Literal["focus", "reveal"] = "focus"  # reveal: list items appear as they're named
+
+
 class Beat(BaseModel):
     narration: str
     visual: Optional[Visual] = None
     clear: bool = False
+    cues: list[Cue] = []
+
+
+class SceneCheck(BaseModel):
+    """A quick multiple-choice question shown when a scene ends, to confirm it landed."""
+    question: str
+    choices: list[str] = Field(min_length=2)
+    answer: str  # exact text of the correct choice
+    explanation: str = ""
 
 
 class Scene(BaseModel):
     heading: str
     beats: list[Beat] = Field(min_length=1)
+    check: Optional[SceneCheck] = None
 
 
 class GuidedStep(BaseModel):

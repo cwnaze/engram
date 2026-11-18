@@ -81,3 +81,17 @@ def test_extract_json():
 def test_example_lessons_validate():
     for path in (ROOT / "examples").glob("*.json"):
         Lesson.model_validate(json.loads(path.read_text()))
+
+
+def test_cue_validation():
+    from engram.lessons import _valid_cue
+    narration = "Four's parent is eight, at index two."
+    assert _valid_cue({"at": "four's parent is eight", "ref": "heap"}, narration, {"heap"})
+    assert not _valid_cue({"at": "parent is nine", "ref": "heap"}, narration, {"heap"})  # not said
+    assert not _valid_cue({"at": "index two", "ref": "arr"}, narration, {"heap"})  # not on stage
+
+
+def test_demo_has_checks_and_cues():
+    lesson = Lesson.model_validate(json.loads((ROOT / "examples" / "demo-heap-insertion.json").read_text()))
+    assert all(sc.check and sc.check.answer in sc.check.choices for sc in lesson.visualize)
+    assert sum(len(b.cues) for sc in lesson.visualize for b in sc.beats) > 10

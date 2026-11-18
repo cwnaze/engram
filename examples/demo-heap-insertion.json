@@ -12,9 +12,19 @@
      "narration": "A priority queue always hands you the smallest item next. A heap makes that fast, with insert and extract both in log n time.",
      "visual": {
       "kind": "title",
+      "ref": "title",
       "text": "Heap **insertion**",
       "subtitle": "Add a key, keep the order, in O(log n)"
-     }
+     },
+     "clear": false,
+     "cues": [
+      {
+       "at": "A heap makes that fast",
+       "ref": "title",
+       "items": [],
+       "style": "focus"
+      }
+     ]
     },
     {
      "narration": "A min heap has two rules. The shape rule: the tree is complete, filled level by level from the left.",
@@ -25,7 +35,24 @@
       "items": [
        "**Shape**: complete tree, filled left to right"
       ]
-     }
+     },
+     "clear": false,
+     "cues": [
+      {
+       "at": "A min heap has two",
+       "ref": "rules",
+       "items": [],
+       "style": "focus"
+      },
+      {
+       "at": "The shape rule",
+       "ref": "rules",
+       "items": [
+        0
+       ],
+       "style": "reveal"
+      }
+     ]
     },
     {
      "narration": "And the order rule: every parent is smaller than or equal to its children. That's all. Siblings can be in any order.",
@@ -35,16 +62,45 @@
       "items": [
        "**Order**: parent ≤ each child"
       ]
-     }
+     },
+     "clear": false,
+     "cues": [
+      {
+       "at": "And the order rule",
+       "ref": "rules2",
+       "items": [
+        0
+       ],
+       "style": "reveal"
+      },
+      {
+       "at": "every parent is smaller",
+       "ref": "rules2",
+       "items": [
+        0
+       ],
+       "style": "focus"
+      }
+     ]
     }
-   ]
+   ],
+   "check": {
+    "question": "Which of these breaks the min-heap rules?",
+    "choices": [
+     "A parent larger than one of its children",
+     "A left child larger than its right sibling",
+     "Two equal keys in the heap",
+     "A last level filled only partway, from the left"
+    ],
+    "answer": "A parent larger than one of its children",
+    "explanation": "The order rule says every parent is less than or equal to its children; siblings can be in any order, and a partly filled last level is fine if it fills from the left."
+   }
   },
   {
    "heading": "Tree and array are the same thing",
    "beats": [
     {
      "narration": "Here's a min heap. Notice the smallest key, three, sits at the root.",
-     "clear": true,
      "visual": {
       "kind": "tree",
       "ref": "heap",
@@ -84,7 +140,24 @@
       "highlight": [
        "n3"
       ]
-     }
+     },
+     "clear": true,
+     "cues": [
+      {
+       "at": "Here's a min heap.",
+       "ref": "heap",
+       "items": [],
+       "style": "focus"
+      },
+      {
+       "at": "the smallest key, three",
+       "ref": "heap",
+       "items": [
+        "n3"
+       ],
+       "style": "focus"
+      }
+     ]
     },
     {
      "narration": "Because the tree is complete, we can store it in an array with no gaps, reading level by level.",
@@ -99,7 +172,22 @@
        7,
        10
       ]
-     }
+     },
+     "clear": false,
+     "cues": [
+      {
+       "at": "Because the tree is complete",
+       "ref": "heap",
+       "items": [],
+       "style": "focus"
+      },
+      {
+       "at": "store it in an array",
+       "ref": "arr",
+       "items": [],
+       "style": "focus"
+      }
+     ]
     },
     {
      "narration": "For the node at index i, the parent lives at i minus one, over two, rounded down.",
@@ -108,16 +196,41 @@
       "ref": "eq",
       "latex": "\\text{parent}(i) = \\left\\lfloor \\frac{i-1}{2} \\right\\rfloor",
       "caption": "children at 2i + 1 and 2i + 2"
-     }
+     },
+     "clear": false,
+     "cues": [
+      {
+       "at": "For the node at index",
+       "ref": "arr",
+       "items": [],
+       "style": "focus"
+      },
+      {
+       "at": "the parent lives at",
+       "ref": "eq",
+       "items": [],
+       "style": "focus"
+      }
+     ]
     }
-   ]
+   ],
+   "check": {
+    "question": "In the array [3, 5, 8, 9, 7, 10], what is the parent of the key at index 5?",
+    "choices": [
+     "8 (index 2)",
+     "5 (index 1)",
+     "7 (index 4)",
+     "3 (index 0)"
+    ],
+    "answer": "8 (index 2)",
+    "explanation": "parent(5) = floor((5 − 1) / 2) = 2, and index 2 holds 8."
+   }
   },
   {
    "heading": "Insert 4",
    "beats": [
     {
      "narration": "Let's insert four. Step one: put it in the only spot that keeps the tree complete, the next open slot at the end.",
-     "clear": true,
      "visual": {
       "kind": "tree",
       "ref": "heap",
@@ -162,7 +275,26 @@
       "highlight": [
        "n4"
       ]
-     }
+     },
+     "clear": true,
+     "cues": [
+      {
+       "at": "Let's insert four.",
+       "ref": "heap",
+       "items": [
+        "n4"
+       ],
+       "style": "focus"
+      },
+      {
+       "at": "the next open slot",
+       "ref": "heap",
+       "items": [
+        "n4"
+       ],
+       "style": "focus"
+      }
+     ]
     },
     {
      "narration": "In the array, that's index six, right after ten.",
@@ -184,7 +316,26 @@
       "pointers": {
        "i": 6
       }
-     }
+     },
+     "clear": false,
+     "cues": [
+      {
+       "at": "that's index six",
+       "ref": "arr",
+       "items": [
+        6
+       ],
+       "style": "focus"
+      },
+      {
+       "at": "right after ten",
+       "ref": "arr",
+       "items": [
+        5
+       ],
+       "style": "focus"
+      }
+     ]
     },
     {
      "narration": "The shape is fine, but the order rule might be broken. Four's parent is eight, at index two. Eight is bigger, so they swap.",
@@ -208,7 +359,36 @@
        "i": 6,
        "parent": 2
       }
-     }
+     },
+     "clear": false,
+     "cues": [
+      {
+       "at": "Four's parent is eight",
+       "ref": "heap",
+       "items": [
+        "n4",
+        "n8"
+       ],
+       "style": "focus"
+      },
+      {
+       "at": "at index two",
+       "ref": "arr",
+       "items": [
+        "parent"
+       ],
+       "style": "focus"
+      },
+      {
+       "at": "Eight is bigger, so",
+       "ref": "arr",
+       "items": [
+        2,
+        6
+       ],
+       "style": "focus"
+      }
+     ]
     },
     {
      "narration": "Watch four move up and eight move down.",
@@ -256,7 +436,26 @@
       "highlight": [
        "n4"
       ]
-     }
+     },
+     "clear": false,
+     "cues": [
+      {
+       "at": "Watch four move up",
+       "ref": "heap",
+       "items": [
+        "n4"
+       ],
+       "style": "focus"
+      },
+      {
+       "at": "eight move down",
+       "ref": "heap",
+       "items": [
+        "n8"
+       ],
+       "style": "focus"
+      }
+     ]
     },
     {
      "narration": "Same swap in the array.",
@@ -279,7 +478,19 @@
        "i": 2,
        "parent": 0
       }
-     }
+     },
+     "clear": false,
+     "cues": [
+      {
+       "at": "Same swap in the array",
+       "ref": "arr",
+       "items": [
+        2,
+        6
+       ],
+       "style": "focus"
+      }
+     ]
     },
     {
      "narration": "Now compare again. Four's new parent is three. Three is smaller, so the order rule holds and we stop.",
@@ -328,16 +539,55 @@
        "n4",
        "n3"
       ]
-     }
+     },
+     "clear": false,
+     "cues": [
+      {
+       "at": "Four's new parent is three",
+       "ref": "heap",
+       "items": [
+        "n4",
+        "n3"
+       ],
+       "style": "focus"
+      },
+      {
+       "at": "Three is smaller",
+       "ref": "heap",
+       "items": [
+        "n3"
+       ],
+       "style": "focus"
+      },
+      {
+       "at": "order rule holds",
+       "ref": "arr",
+       "items": [
+        "i",
+        "parent"
+       ],
+       "style": "focus"
+      }
+     ]
     }
-   ]
+   ],
+   "check": {
+    "question": "If we had inserted 2 instead of 4 into [3, 5, 8, 9, 7, 10], where would it end up?",
+    "choices": [
+     "At the root, index 0",
+     "At index 2, under 3",
+     "At index 6, with no swaps",
+     "At index 1, under 3"
+    ],
+    "answer": "At the root, index 0",
+    "explanation": "2 starts at index 6, swaps with 8 (index 2), then is still smaller than 3, so it swaps again to the root."
+   }
   },
   {
    "heading": "The algorithm",
    "beats": [
     {
      "narration": "That's heapify up. Append at the end, then while the new key is smaller than its parent, swap and move up.",
-     "clear": true,
      "visual": {
       "kind": "code",
       "ref": "code",
@@ -347,7 +597,38 @@
        2,
        3
       ]
-     }
+     },
+     "clear": true,
+     "cues": [
+      {
+       "at": "Append at the end",
+       "ref": "code",
+       "items": [
+        2,
+        3
+       ],
+       "style": "focus"
+      },
+      {
+       "at": "while the new key",
+       "ref": "code",
+       "items": [
+        4,
+        5,
+        6
+       ],
+       "style": "focus"
+      },
+      {
+       "at": "swap and move up",
+       "ref": "code",
+       "items": [
+        8,
+        9
+       ],
+       "style": "focus"
+      }
+     ]
     },
     {
      "narration": "The loop runs at most once per level, and a complete tree has about log n levels.",
@@ -364,17 +645,63 @@
        8,
        9
       ]
-     }
+     },
+     "clear": false,
+     "cues": [
+      {
+       "at": "The loop runs at most",
+       "ref": "code",
+       "items": [
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+       ],
+       "style": "focus"
+      }
+     ]
     },
     {
      "narration": "So insertion is O of log n in the worst case, when the new key is the smallest and climbs all the way to the root.",
      "visual": {
       "kind": "callout",
+      "ref": "keycallout",
       "tone": "key",
       "text": "Insert = append + **heapify up**. Worst case **O(log n)**."
-     }
+     },
+     "clear": false,
+     "cues": [
+      {
+       "at": "insertion is O of",
+       "ref": "keycallout",
+       "items": [],
+       "style": "focus"
+      },
+      {
+       "at": "climbs all the way",
+       "ref": "code",
+       "items": [
+        8,
+        9
+       ],
+       "style": "focus"
+      }
+     ]
     }
-   ]
+   ],
+   "check": {
+    "question": "Why is heap insertion O(log n) in the worst case?",
+    "choices": [
+     "Each swap moves up one level, and a complete tree has about log n levels",
+     "It has to scan the whole array to find the right spot",
+     "It sorts the array after appending",
+     "It compares the new key with every leaf"
+    ],
+    "answer": "Each swap moves up one level, and a complete tree has about log n levels",
+    "explanation": "Heapify up does constant work per level, and the height of a complete tree is floor(log2 n)."
+   }
   }
  ],
  "guided": [
