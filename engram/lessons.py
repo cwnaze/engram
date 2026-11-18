@@ -159,6 +159,9 @@ def generate(vault: Vault, note_name: str, section: str = "", focus: str = "", c
         raise KeyError(note_name)
     body = strip_for_prompt(note["body"])
     if section:
+        titles = [s["title"] for s in note["sections"]]
+        if section not in titles:
+            raise ValueError(f"no heading {section!r} in {note_name}; headings: {'; '.join(titles[:40])}")
         body = extract_section(body, section)
     prompt = f"Note: {note_name}\n"
     if section:

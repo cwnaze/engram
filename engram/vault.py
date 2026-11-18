@@ -26,7 +26,7 @@ class Note:
     @property
     def group(self) -> str:
         """The hub this note belongs under: course, certification, project, or area."""
-        for key in ("course", "certification", "project", "client"):
+        for key in ("course", "certification", "topic", "project", "client"):
             if self.meta.get(key):
                 return _key(self.meta[key])
         return _key(self.meta.get("area") or "other")

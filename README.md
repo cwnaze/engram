@@ -22,6 +22,47 @@ Requires [uv](https://docs.astral.sh/uv/) (it installs Python 3.12 and the depen
 Pick a note in the sidebar, choose the whole note or one section, and press **Make lesson**.
 A built-in demo lesson on heap insertion is ready to play right away.
 
+## Study plans and practice exams
+
+A **plan** strings lessons into dated sessions toward an exam (or a self-study topic):
+
+| Session | What happens in engram |
+|---|---|
+| **Learn** | the session's lessons, phases 1 and 2 |
+| **Reps** | the due practice cards from those lessons |
+| **Practice exam** | a timed exam: auto-saved answers, objective questions checked locally, written answers graded by Claude against a rubric, a by-topic score with links to the lessons to redo |
+| **Debrief** | the last practice exam's weak topics, and the lessons to redo |
+
+Cards from a plan's lessons first come due at their Reps session. Their intervals are capped so every
+card comes back at least once more before the exam.
+
+Plans are made by the `/study-plan` and `/learn` Claude Code skills, through the CLI below.
+
+### Secretary calendar
+
+If the [secretary](https://github.com/cwnaze/claude-secretary) plugin is set up (`~/.claude-secretary.json`),
+engram reads its calendar file. A study block whose description contains a session's deep link
+(`http://127.0.0.1:8765/#/session/<plan>/<session>`) **is** that session: its time comes from the calendar,
+so moving the block in your calendar moves the session in engram. Clicking the link in your calendar
+app opens the session. engram never writes to the calendar; the skills book blocks through the secretary.
+
+### CLI
+
+```
+./engram.sh status [--json]
+./engram.sh plan create --file plan.json      # prints plan id + every session's deep link
+./engram.sh plan generate <plan> [--jobs 2]   # make the plan's lessons (re-runnable)
+./engram.sh plan attach <plan> <key> <lesson-id>
+./engram.sh plan show|delete <plan>  ·  plan list
+./engram.sh sessions [--from today] [--to +7d] [--json]
+./engram.sh exam import --file exam.json [--plan P] [--session S]
+./engram.sh lesson generate --note N [--section S] [--focus F] [--context C]
+./engram.sh lesson import --file lesson.json
+```
+
+Every run writes `~/.engram.json` (`home`, `url`, `data`) so skills and other tools can find this install.
+The plan and exam formats are the Pydantic models in `engram/schema.py`.
+
 ## Claude
 
 Lessons are written by Claude from the note's text. Two backends; `auto` picks the first that works:
@@ -72,7 +113,9 @@ engram/
   schema.py    the lesson format (visualize → guided → practice)
   llm.py       Anthropic API or `claude -p`
   tts.py       ElevenLabs / Kokoro / say, cached
-  srs.py       SM-2 scheduling + progress in SQLite
+  srs.py       SM-2 scheduling (exam-aware), progress, sessions, exam attempts in SQLite
+  plans.py     study plans, session resolution against the calendar, practice exam grading
+  secretary.py read-only bridge to the secretary's calendar
   server.py    FastAPI: JSON API + static frontend
 web/
   stage.js     the motion-graphics renderer (visual kinds + in-place updates via `ref`)
