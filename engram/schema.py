@@ -86,13 +86,37 @@ class Card(BaseModel):
     explanation: str = ""
 
 
+class MotionBeat(BaseModel):
+    """One idea, usually one sentence. Actions are engine instructions anchored to words
+    (see web/motion.js); they stay loosely typed so the verifier, not the parser, judges them."""
+    model_config = ConfigDict(extra="allow")
+    narration: str
+    teach: str = ""  # what is being taught during this beat (the verification table's column)
+    plan: str = ""  # the motion plan: what builds, transforms, highlights, and on which word
+    actions: list[dict] = []
+
+
+class MotionScene(BaseModel):
+    heading: str
+    kind: Literal["hook", "concept", "recap"] = "concept"
+    beats: list[MotionBeat] = Field(min_length=1)
+    check: Optional[SceneCheck] = None
+
+
+class Video(BaseModel):
+    """A lesson's motion-graphics video: one continuous canvas, one region per scene."""
+    palette: dict[str, str] = {}  # c1..c4 -> the concept each color means, for the whole video
+    scenes: list[MotionScene] = Field(min_length=1)
+
+
 class Lesson(BaseModel):
     id: str = ""
     title: str
     summary: str
     source_note: str = ""
     source_section: str = ""
-    visualize: list[Scene] = Field(min_length=1)
+    video: Optional[Video] = None  # when present, phase 1 plays this instead of `visualize`
+    visualize: list[Scene] = []
     guided: list[GuidedExercise] = Field(min_length=1)
     practice: list[Card] = Field(min_length=1)
 
@@ -134,7 +158,8 @@ class Plan(BaseModel):
     id: str = ""
     title: str
     course: str = ""
-    kind: Literal["exam", "topic"] = "exam"
+    # unit: one note split into a lesson per lecture, ending in a unit test (see plans.create_unit)
+    kind: Literal["exam", "topic", "unit"] = "exam"
     exam: Optional[ExamInfo] = None
     # Conventions, traps, and calibration notes passed into every lesson this plan generates.
     context: str = ""

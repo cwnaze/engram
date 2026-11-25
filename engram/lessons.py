@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
 import uuid
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -71,10 +73,6 @@ LESSON_FORMAT = """\
 {
   "title": str,                       short, concrete
   "summary": str,                     one sentence: what the learner will be able to do
-  "visualize": [                      4-7 scenes, about 3-6 minutes of narration in total
-    {"heading": str, "beats": [{"narration": str, "visual": Visual | null, "clear": bool, "cues": [Cue]}],
-     "check": {"question": str, "choices": [str], "answer": str, "explanation": str}}
-  ],
   "guided": [                         2-3 exercises, easier to harder
     {"title": str, "setup": str, "visual": Visual | null,
      "steps": [{"instruction": str, "question": str, "answer_type": "mcq"|"numeric"|"short",
@@ -87,22 +85,10 @@ LESSON_FORMAT = """\
 }"""
 
 SYSTEM = f"""\
-You turn a student's study note into a short lesson taught in three phases. You are a patient,
+You turn a student's study note into the practice half of a lesson taught in three phases. You are a patient,
 vivid teacher in the style of an animated visual explainer: every idea is shown, not just said.
 
-Phase 1, visualize. Narrated motion graphics, one sentence per beat, with the picture moving in
-step with the words (see the storyboard rules below). Talk to the learner directly,
-plainly, like a good tutor at a whiteboard. Build pictures up a piece at a time and animate
-processes with ref updates so the learner watches the idea happen. Open with why it matters,
-end with a one-line takeaway. Narration is read aloud by a speech engine: write numbers and
-symbols the way they should be spoken ("n log n", "O of n"), no markdown, no LaTeX, no emoji.
-
-Every scene ends with a check: one multiple-choice question the learner answers before the next
-scene plays, to confirm they understood what the scene just showed. Test understanding, not
-recall of wording: ask what happens next, which picture is right, why a step works, or apply the
-idea to a tiny new case. 3-4 choices whose wrong options are real misconceptions; "answer" is the
-exact text of the correct choice; "explanation" is one sentence on why it's right. The question
-must be answerable from that scene alone.
+Phase 1, the video, is made separately from the same note; don't write it.
 
 Phase 2, guided. The learner does the work while you coach. Each exercise is a real problem
 from the note's material broken into the steps an expert would take. Each step's instruction
@@ -118,9 +104,8 @@ choice and choices hold 3-5 plausible options. For numeric, "answer" is just the
 Teach only what the note supports. If the note is long, pick the core idea and teach it well
 rather than covering everything thinly. Use American English spelling.
 
+Step visuals in phase 2 use these kinds:
 {VISUAL_SPEC}
-{STORYBOARD_RULES}
-{CUE_SPEC}
 Reply with one JSON object and nothing else, in this shape:
 {LESSON_FORMAT}"""
 
@@ -193,7 +178,41 @@ def _ask_json(system: str, prompt: str, model_cls=None, *, effort: str | None = 
     raise llm.LLMError(f"Claude's reply didn't match the lesson format: {last_err[:300]}")
 
 
-def generate(vault: Vault, note_name: str, section: str = "", focus: str = "", context: str = "") -> Lesson:
+def generate(vault: Vault, note_name: str, section: str = "", focus: str = "", context: str = "", log=lambda m: None) -> Lesson:
+    """Make a lesson, and if the Claude usage limit hits partway, wait for it to reset and carry on
+    from what's saved (the written practice half and every storyboard) instead of starting over."""
+    # named by what's being made, so a restarted server picks the same draft (and its saved
+    # storyboards) back up instead of starting over
+    key = hashlib.sha1("\0".join((note_name, section, focus, context)).encode()).hexdigest()[:12]
+    draft = DRAFTS / f"lesson-{key}.json"
+    last = ""
+
+    def step(m: str) -> None:
+        nonlocal last
+        last = m
+        log(m)
+
+    while True:
+        try:
+            lesson = _generate(vault, note_name, section, focus, context, step, draft)
+            draft.unlink(missing_ok=True)
+            return lesson
+        except llm.LimitError as e:
+            wake = (e.reset + timedelta(minutes=2)) if e.reset else datetime.now().astimezone() + timedelta(minutes=30)
+            when = f"resumes {wake.strftime('%-I:%M %p')}" if e.reset else "retrying every 30 min"
+            log(f"{last or 'Starting'} · paused for the usage limit, {when}")
+            wait_until(wake)
+            log(f"{last or 'Starting'} · resuming")
+
+
+def wait_until(when: datetime) -> None:
+    """Sleep until a wall-clock time. time.sleep counts only time the Mac is awake, so a long
+    sleep would overshoot by however long the lid was closed; short naps re-check the clock."""
+    while (left := (when - datetime.now().astimezone()).total_seconds()) > 0:
+        time.sleep(min(30.0, left))
+
+
+def _generate(vault: Vault, note_name: str, section: str, focus: str, context: str, log, draft: Path) -> Lesson:
     note = vault.read(note_name)
     if note is None:
         raise KeyError(note_name)
@@ -211,23 +230,43 @@ def generate(vault: Vault, note_name: str, section: str = "", focus: str = "", c
     if context:
         prompt += f"\nThis lesson is part of a study plan. Follow these conventions and target these skills:\n<plan_context>\n{context}\n</plan_context>\n"
     prompt += f"\n<note>\n{body}\n</note>\n\nWrite the lesson."
-    lesson = _ask_json(SYSTEM, prompt, Lesson)
-    _sanitize_scenes(lesson)
-    problems = storyboard_problems(lesson)
-    if len(problems) > 2:  # one repair round: re-storyboard phase 1 only
-        try:
-            lesson = choreograph(lesson, problems)
-        except llm.LLMError:
-            pass  # keep the first draft; it still plays
-    lesson.id = slug(lesson.title)
+    resumed = draft.exists()
+    if resumed:  # the practice half was written before the limit hit
+        lesson = Lesson.model_validate_json(draft.read_text())
+    else:
+        log("Writing guided problems and practice questions")
+        lesson = _ask_json(SYSTEM, prompt, Lesson)
+        lesson.id = slug(lesson.title)
+        lesson.source_note = note_name
+        lesson.source_section = section
+        draft.parent.mkdir(parents=True, exist_ok=True)
+        draft.write_text(lesson.model_dump_json())
+    # phase 1: storyboard the motion-graphics video, render, verify, repair
+    from .video import make_video
+
+    lesson.video, _ = make_video(lesson, note_name, body, context, log=log, resume=resumed)
+    lesson.visualize = []
     lesson.source_note = note_name
     lesson.source_section = section
     return lesson
 
 
+def stage_progress(stage: str) -> int:
+    """Rough percent done for a lesson from the step it's on (the video loop dominates)."""
+    if not stage:
+        return 3
+    if stage.startswith("Writing"):
+        return 10
+    if stage.startswith("Storyboarding"):
+        return 25
+    m = re.search(r"round (\d+)", stage)
+    n = int(m.group(1)) if m else 1
+    return min(95, (45 if stage.startswith("Rendering") else 60) + 20 * (n - 1))
+
+
 def more_practice(lesson: Lesson) -> list[Card]:
     existing = "\n".join(f"- {c.prompt}" for c in lesson.practice)
-    scenes = "\n".join(b.narration for s in lesson.visualize for b in s.beats)
+    scenes = "\n".join(b.narration for s in (lesson.video.scenes if lesson.video else lesson.visualize) for b in s.beats)
     prompt = f"Lesson: {lesson.title}\n\nWhat was taught:\n{scenes}\n\nExisting cards (don't repeat):\n{existing}"
     data = _ask_json(PRACTICE_SYSTEM, prompt)
     return [Card.model_validate(c) for c in data.get("practice", [])]
@@ -371,3 +410,4 @@ def add_checks(lesson: Lesson, overwrite: bool = False) -> Lesson:
 
 
 store = LessonStore(settings.data / "lessons")
+DRAFTS = settings.data / "drafts"

@@ -1,10 +1,12 @@
 import { Stage } from "./stage.js";
 import { Narrator } from "./narrator.js";
+import { runVideo } from "./video.js";
+import { mathReady } from "./motion.js";
 import { api, waitJob, h, toast, checkLocal, shuffle, rich } from "./util.js";
 
 const narrator = new Narrator();
 const main = document.getElementById("main");
-const state = { status: null, tree: [], lessons: [], plans: [], filter: "", open: new Set(JSON.parse(safeGet("open") || "[]")) };
+const state = { status: null, tree: [], lessons: [], plans: [], jobs: [], filter: "", open: new Set(JSON.parse(safeGet("open") || "[]")) };
 let cleanup = () => {};
 
 function safeGet(k) { try { return localStorage.getItem(`engram.${k}`); } catch { return null; } }
@@ -26,6 +28,7 @@ async function boot() {
   narrator.rate = Number(safeGet("rate")) || 1;
   renderStatus();
   await Promise.all([loadTree(), loadLessons(), loadPlans()]);
+  watchJobs();
   document.getElementById("search").addEventListener("input", (e) => { state.filter = e.target.value.toLowerCase(); renderTree(); });
   document.addEventListener("voicechange", renderStatus);
   window.addEventListener("hashchange", route);
@@ -119,6 +122,60 @@ function renderLessonList() {
     )));
 }
 
+// ---------------------------------------------------------------- jobs in progress
+
+// Lessons and units keep generating on the server whatever page is open; the sidebar shows them
+// with a progress bar, and announces each one when it's ready.
+const jobSeen = new Map();
+let jobTimer = null;
+
+function progressBar(pct, running = true) {
+  return h("div", { class: `progress${running ? " running" : ""}`, role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": pct },
+    h("i", { style: `width: ${Math.max(3, pct)}%` }));
+}
+
+async function watchJobs() {
+  clearTimeout(jobTimer);
+  try { state.jobs = await api("/api/jobs"); } catch { state.jobs = []; }
+  let finished = false;
+  for (const j of state.jobs) {
+    if (jobSeen.get(j.id) === "running" && j.status !== "running") {
+      finished = true;
+      toast(j.status === "done" ? `Ready: ${j.result?.title || j.title}` : `Couldn't make ${j.title}: ${j.error}`);
+    }
+    jobSeen.set(j.id, j.status);
+  }
+  if (finished) await Promise.all([loadLessons(), loadPlans()]);
+  renderJobs();
+  document.dispatchEvent(new CustomEvent("jobs"));
+  if (state.jobs.some((j) => j.status === "running")) jobTimer = setTimeout(watchJobs, 3000);
+}
+
+function jobHref(j) {
+  if (j.plan) return `#/plan/${j.plan}`;
+  if (j.status === "done" && j.result?.id) return `#/lesson/${j.result.id}`;
+  return `#/note/${encodeURIComponent(j.note)}`;
+}
+
+const fmtElapsed = (s) => (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`);
+
+function jobStage(j) {
+  if (j.status === "done") return "Ready";
+  if (j.status === "error") return "Failed";
+  if (j.lessons_total) return `${j.lessons_ready} of ${j.lessons_total} lessons ready${/paused/.test(j.stage) ? " · paused for the usage limit" : ""}`;
+  return `${j.stage || "Starting"} · ${fmtElapsed(j.elapsed)}`;
+}
+
+function renderJobs() {
+  const shown = state.jobs.filter((j) => j.status === "running" || j.status === "error");
+  document.getElementById("jobs-section").hidden = !shown.length;
+  document.getElementById("job-list").replaceChildren(...shown.map((j) =>
+    h("a", { class: `lesson-link job-link st-${j.status}`, href: jobHref(j) },
+      h("span", { class: "job-top" }, h("span", { class: "truncate" }, j.title), h("span", { class: "muted small" }, j.status === "running" ? `${j.progress}%` : "")),
+      j.status === "running" ? progressBar(j.progress, !/paused/.test(j.stage)) : null,
+      h("span", { class: "muted small truncate job-stage" }, jobStage(j)))));
+}
+
 // ---------------------------------------------------------------- routing
 
 function route() {
@@ -127,7 +184,7 @@ function route() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   document.querySelectorAll(".note-link").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === location.hash));
   if (parts[0] === "note" && parts[1]) return viewNote(parts.slice(1).join("/"));
-  if (parts[0] === "lesson" && parts[1]) return viewLesson(parts[1], parts[2] || "visualize");
+  if (parts[0] === "lesson" && parts[1]) return viewLesson(parts[1], parts[2] || "visualize", parts[3] === "in" ? { planId: parts[4], sid: parts[5] } : null);
   if (parts[0] === "review") return viewReview();
   if (parts[0] === "plan" && parts[1]) return viewPlan(parts[1]);
   if (parts[0] === "session" && parts[1] && parts[2]) return viewSession(parts[1], parts[2]);
@@ -169,38 +226,71 @@ async function viewNote(name) {
   try { note = await api(`/api/vault/note?name=${encodeURIComponent(name)}`); }
   catch (e) { return setMain(h("p", { class: "error" }, e.message)); }
 
-  let section = "";
+  // A unit note (## L1, ## L2 …) defaults to the whole unit: a lesson per lecture plus a unit test.
+  const UNIT = "\u0000unit";
+  const n = note.lectures.length;
+  let section = n ? UNIT : "";
   const existing = state.lessons.filter((l) => l.source_note === name);
   const focus = h("input", { type: "text", placeholder: "Optional: anything to focus on, e.g. \"sift-up with duplicates\"", class: "input" });
   const sectionList = h("div", { class: "sections", role: "radiogroup", "aria-label": "What to learn" },
-    sectionOption("", "The whole note", "Claude picks the core idea", true),
+    n ? sectionOption(UNIT, "The whole unit", `${n} lessons, one per lecture, then a unit test`, true) : null,
+    sectionOption("", n ? "One lesson on the whole note" : "The whole note", "Claude picks the core idea", !n),
     note.sections.map((s) => sectionOption(s.title, s.title, `${s.lines} lines`, false, s.level)));
   function sectionOption(value, title, sub, checked, level = 2) {
     return h("label", { class: `section-opt lvl${level}` },
-      h("input", { type: "radio", name: "section", value, checked, onchange: () => { section = value; } }),
+      h("input", { type: "radio", name: "section", value, checked, onchange: () => { section = value; go.textContent = value === UNIT ? "Make unit" : "Make lesson"; } }),
       h("span", {}, title), h("span", { class: "muted small" }, sub));
   }
 
   const go = h("button", { class: "btn primary", onclick: async () => {
     go.disabled = true;
-    const progress = h("div", { class: "gen-progress" },
-      h("div", { class: "orbit", "aria-hidden": "true" }, h("i"), h("i"), h("i")),
-      h("strong", {}, "Writing your lesson…"),
-      h("span", { class: "muted elapsed" }, "Claude is turning the note into scenes, guided problems, and practice cards. This usually takes 1–3 minutes."));
-    panel.replaceChildren(progress);
+    if (section === UNIT) {
+      try {
+        const { plan } = await api("/api/units", { method: "POST", body: { note: name, focus: focus.value } });
+        await loadPlans(); watchJobs();
+        location.hash = `#/plan/${plan}`;
+      } catch (e) { toast(e.message); go.disabled = false; }
+      return;
+    }
     try {
       const { job } = await api("/api/lessons", { method: "POST", body: { note: name, section, focus: focus.value } });
-      const res = await waitJob(job, (t) => { progress.querySelector(".elapsed").textContent = `${t}s elapsed. Claude is writing scenes, guided problems, and practice cards.`; });
-      await loadLessons();
-      location.hash = `#/lesson/${res.id}`;
+      jobSeen.set(job, "running");
+      await watchJobs();
+      showJob(job);
     } catch (e) {
       panel.replaceChildren(h("p", { class: "error" }, e.message), h("button", { class: "btn", onclick: () => viewNote(name) }, "Try again"));
     }
-  } }, "Make lesson");
+  } }, section === UNIT ? "Make unit" : "Make lesson");
 
-  const panel = h("div", { class: "panel" },
+  const panel = note.units ? hubPanel(name, note.units) : h("div", { class: "panel" },
     h("h3", {}, "What should this lesson cover?"), sectionList, focus, h("div", { class: "row" }, go));
 
+  // A lesson from this note that's generating: follow it here (it keeps going if you leave).
+  const here = location.hash;
+  function showJob(id) {
+    const draw = () => {
+      if (location.hash !== here) return document.removeEventListener("jobs", draw);
+      const j = state.jobs.find((x) => x.id === id);
+      if (!j) return;
+      if (j.status === "done") {
+        document.removeEventListener("jobs", draw);
+        return panel.replaceChildren(h("div", { class: "gen-progress" }, h("strong", {}, `Ready: ${j.result?.title || j.title}`),
+          h("a", { class: "btn primary", href: `#/lesson/${j.result.id}` }, "Start the lesson")));
+      }
+      if (j.status === "error") {
+        document.removeEventListener("jobs", draw);
+        return panel.replaceChildren(h("p", { class: "error" }, j.error), h("button", { class: "btn", onclick: () => viewNote(name) }, "Try again"));
+      }
+      panel.replaceChildren(h("div", { class: "gen-progress" },
+        h("div", { class: "orbit", "aria-hidden": "true" }, h("i"), h("i"), h("i")),
+        h("strong", {}, `Making “${j.title}”… ${j.progress}%`),
+        progressBar(j.progress, !/paused/.test(j.stage)),
+        h("span", { class: "muted" }, jobStage(j)),
+        h("span", { class: "muted small" }, "Usually 5–15 minutes. It keeps going if you open other pages; the sidebar shows its progress.")));
+    };
+    document.addEventListener("jobs", draw);
+    draw();
+  }
   const meta = note.meta || {};
   setMain(h("section", { class: "note-view" },
     h("div", { class: "eyebrow" }, [meta.course, meta.certification, meta.module, meta.type].filter(Boolean).join(" · ").toUpperCase()),
@@ -210,18 +300,44 @@ async function viewNote(name) {
       existing.length ? h("span", { class: "muted small" }, `${existing.length} lesson${existing.length > 1 ? "s" : ""} already made from this note`) : null),
     existing.length ? h("div", { class: "lesson-grid compact" }, existing.map(lessonCard)) : null,
     panel));
+  const running = state.jobs.find((j) => j.kind === "lesson" && j.note === name && j.status === "running");
+  if (running) showJob(running.id);
+}
+
+// A hub lists units; making one builds a lesson per lecture plus a unit test.
+function hubPanel(hub, units) {
+  if (!units.length) return h("div", { class: "panel" }, h("p", { class: "muted" }, "This hub doesn't list any units (headings like \"### Unit 1\" with lecture notes under them)."));
+  let pick = units[0].title;
+  const focus = h("input", { type: "text", placeholder: "Optional: anything to focus on across the unit", class: "input" });
+  const list = h("div", { class: "sections", role: "radiogroup", "aria-label": "Which unit" }, units.map((u, i) =>
+    h("label", { class: "section-opt lvl2" },
+      h("input", { type: "radio", name: "unit", value: u.title, checked: i === 0, onchange: () => { pick = u.title; } }),
+      h("span", {}, u.title), h("span", { class: "muted small" }, `${u.lessons.length} lesson${u.lessons.length === 1 ? "" : "s"} + unit test`))));
+  const go = h("button", { class: "btn primary", onclick: async () => {
+    go.disabled = true;
+    try {
+      const { plan } = await api("/api/units", { method: "POST", body: { note: hub, unit: pick, focus: focus.value } });
+      await loadPlans(); watchJobs();
+      location.hash = `#/plan/${plan}`;
+    } catch (e) { toast(e.message); go.disabled = false; }
+  } }, "Make unit");
+  return h("div", { class: "panel" },
+    h("h3", {}, "Which unit?"),
+    h("p", { class: "muted small" }, "Each lecture becomes its own lesson with practice questions, and the unit ends with a test covering all of them."),
+    list, focus, h("div", { class: "row" }, go));
 }
 
 // ---------------------------------------------------------------- lesson shell
 
-async function viewLesson(id, phase) {
+async function viewLesson(id, phase, unit = null) {
   let lesson;
   try { lesson = await api(`/api/lessons/${id}`); }
   catch (e) { return setMain(h("p", { class: "error" }, e.message)); }
   const meta = state.lessons.find((l) => l.id === id) || { done: [] };
+  const tail = unit ? `/in/${unit.planId}/${unit.sid}` : "";
 
   const tabs = h("nav", { class: "phase-tabs", "aria-label": "Lesson phases" }, PHASES.map((p) =>
-    h("a", { href: `#/lesson/${id}/${p.key}`, class: `phase-tab${p.key === phase ? " active" : ""}${meta.done.includes(p.key) ? " done" : ""}`, "aria-current": p.key === phase ? "step" : null },
+    h("a", { href: `#/lesson/${id}/${p.key}${tail}`, class: `phase-tab${p.key === phase ? " active" : ""}${meta.done.includes(p.key) ? " done" : ""}`, "aria-current": p.key === phase ? "step" : null },
       h("span", { class: "phase-n" }, meta.done.includes(p.key) ? "✓" : p.n), h("span", {}, p.label))));
 
   const del = h("button", { class: "btn ghost small", onclick: async () => {
@@ -235,15 +351,25 @@ async function viewLesson(id, phase) {
   setMain(h("section", { class: "lesson" },
     h("header", { class: "lesson-head" },
       h("div", {},
-        h("div", { class: "eyebrow" }, lesson.source_note ? h("a", { href: `#/note/${encodeURIComponent(lesson.source_note)}` }, lesson.source_note + (lesson.source_section ? ` › ${lesson.source_section}` : "")) : "Lesson"),
+        h("div", { class: "eyebrow" }, unit ? h("a", { href: `#/plan/${unit.planId}` }, "Back to the unit") : lesson.source_note ? h("a", { href: `#/note/${encodeURIComponent(lesson.source_note)}` }, lesson.source_note + (lesson.source_section ? ` › ${lesson.source_section}` : "")) : "Lesson"),
         h("h1", { class: "display sm" }, lesson.title),
         h("p", { class: "muted" }, lesson.summary)),
       del),
     tabs, body));
 
-  const next = (p) => () => markDone(id, phase).then(() => { location.hash = `#/lesson/${id}/${p}`; });
+  const next = (p) => () => markDone(id, phase).then(() => { location.hash = `#/lesson/${id}/${p}${tail}`; });
+  // the lecture's last phase closes its unit session and goes on to the next one
+  const finish = unit ? async () => {
+    await api(`/api/plans/${unit.planId}/sessions/${unit.sid}/done`, { method: "POST", body: { done: true } }).catch(() => {});
+    location.hash = `#/plan/${unit.planId}`;
+  } : null;
   if (phase === "guided") cleanup = runGuided(lesson, body, next("practice"));
-  else if (phase === "practice") cleanup = runPractice(body, { lesson });
+  else if (phase === "practice") cleanup = runPractice(body, { lesson, onDone: finish, doneLabel: "Next lecture" });
+  else if (lesson.video) {
+    await mathReady(); // equations are drawn by MathJax; build the video once it can typeset
+    if (location.hash.split("/")[2] !== id) return; // the learner left while it loaded
+    cleanup = runVideo(lesson, body, { h, rich, shuffle, stripMd, narrator, onFinish: next("guided"), markDone, genderToggle, safeSet, VOICE_NAMES });
+  }
   else cleanup = runVisualize(lesson, body, next("guided"));
 }
 
@@ -627,7 +753,7 @@ async function judge(item, val, feedbackEl) {
 
 // ---------------------------------------------------------------- phase 3: practice + review
 
-function runPractice(root, { lesson = null, cards = null, title = "", onDone = null } = {}) {
+function runPractice(root, { lesson = null, cards = null, title = "", onDone = null, doneLabel = "Mark session done" } = {}) {
   let alive = true;
   let queue, results = { right: 0, wrong: 0 };
 
@@ -703,7 +829,7 @@ function runPractice(root, { lesson = null, cards = null, title = "", onDone = n
       h("div", { class: "score" }, h("strong", {}, total ? `${Math.round((results.right / total) * 100)}%` : "—"), h("span", { class: "muted" }, `${results.right} of ${total} right on first try`)),
       h("p", {}, "Cards come back on a spaced schedule: the ones you missed return soon, the easy ones in days or weeks."),
       h("div", { class: "row gap" },
-        onDone ? h("button", { class: "btn primary", onclick: onDone }, "Mark session done") : null,
+        onDone ? h("button", { class: "btn primary", onclick: onDone }, doneLabel) : null,
         h("button", { class: onDone ? "btn" : "btn primary", onclick: start }, "Practice again"), more,
         h("a", { class: "btn ghost", href: "#/review" }, "All due reviews"))));
     loadLessons();
@@ -731,6 +857,8 @@ const PHASE_INFO = {
   exam: { label: "Practice exam", blurb: "Timed, at the real exam's length. No notes beyond what's allowed." },
   debrief: { label: "Debrief", blurb: "Go over what the practice exam showed and redo the weak spots." },
 };
+
+const UNIT_LEARN = { label: "Lecture", blurb: "Watch the lecture, work the guided problems, then answer the practice questions." };
 
 async function loadPlans() {
   try { state.plans = await api("/api/plans"); } catch { state.plans = []; }
@@ -774,10 +902,28 @@ async function viewPlan(id) {
   let plan;
   try { plan = await api(`/api/plans/${id}`); } catch (e) { return setMain(h("p", { class: "error" }, e.message)); }
   const pending = plan.lessons.filter((l) => l.status !== "ready");
-  const gen = pending.length ? h("button", { class: "btn small", onclick: async () => {
+  const unit = plan.kind === "unit";
+  const testSession = unit ? plan.sessions.find((s) => s.phase === "exam") : null;
+  if (plan.building) {
+    // lessons and the unit test are being made in the background; refresh until they're done
+    const timer = setTimeout(() => { if (location.hash === `#/plan/${id}`) { loadLessons(); viewPlan(id); } }, 5000);
+    cleanup = () => clearTimeout(timer);
+  }
+  const writeTest = unit && testSession && !testSession.exam_id && !plan.building ? h("button", { class: "btn small", onclick: async () => {
+    writeTest.disabled = true; writeTest.textContent = "Writing the unit test…";
+    try {
+      const { job } = await api(`/api/plans/${id}/exam`, { method: "POST" });
+      await waitJob(job, (t) => { writeTest.textContent = `Writing the unit test… ${t}s`; });
+      viewPlan(id);
+    } catch (e) { toast(e.message); writeTest.disabled = false; writeTest.textContent = "Retry writing the unit test"; }
+  } }, "Write the unit test") : null;
+  const progress = plan.building ? h("p", { class: "muted small" },
+    `Making ${pending.length} of ${plan.lessons.length} lessons${testSession && !testSession.exam_id ? " and the unit test" : ""}. Lessons open as soon as each is ready; this page refreshes on its own.`) : null;
+  const gen = pending.length && !plan.building ? h("button", { class: "btn small", onclick: async () => {
     gen.disabled = true; gen.textContent = "Generating lessons…";
     try {
       const { job } = await api(`/api/plans/${id}/generate`, { method: "POST" });
+      watchJobs();
       await waitJob(job, (t) => { gen.textContent = `Generating lessons… ${t}s`; });
       await Promise.all([loadLessons(), loadPlans()]);
       viewPlan(id);
@@ -795,7 +941,7 @@ async function viewPlan(id) {
   setMain(h("section", { class: "lesson plan-view" },
     h("header", { class: "lesson-head" },
       h("div", {},
-        h("div", { class: "eyebrow" }, [plan.course, plan.kind === "exam" ? "Study plan" : "Learning plan"].filter(Boolean).join(" · ")),
+        h("div", { class: "eyebrow" }, [plan.course, plan.kind === "exam" ? "Study plan" : unit ? "Unit" : "Learning plan"].filter(Boolean).join(" · ")),
         h("h1", { class: "display sm" }, plan.title),
         plan.exam ? h("p", { class: "muted" }, `${plan.exam.title}${plan.exam.date ? ` · ${fmtDay(plan.exam.date)} ${fmtTime(plan.exam.date)}` : ""}${plan.exam.format ? ` · ${plan.exam.format}` : ""}`) : null),
       h("button", { class: "btn ghost small", onclick: async () => {
@@ -808,10 +954,11 @@ async function viewPlan(id) {
       stat(`${plan.lessons.length - pending.length}/${plan.lessons.length}`, "lessons ready"),
       stat(c.accuracy == null ? "—" : `${Math.round(c.accuracy * 100)}%`, `review accuracy · ${c.due} due`)),
     plan.secretary ? h("p", { class: "muted small" }, "📅 Times follow your secretary calendar: move a block there and it moves here.") : null,
-    gen ? h("div", { class: "row" }, gen) : null,
+    progress,
+    gen || writeTest ? h("div", { class: "row gap" }, gen, writeTest) : null,
     h("div", { class: "timeline" }, [...byDay].map(([day, rows]) =>
       h("div", { class: "day" }, h("div", { class: "day-label" }, day), h("div", { class: "session-list" }, rows.map((s) => sessionRow(s, id)))))),
-    h("h2", { class: "sub" }, "Lessons in this plan"),
+    h("h2", { class: "sub" }, unit ? "Lectures in this unit" : "Lessons in this plan"),
     h("div", { class: "plan-lessons" }, plan.lessons.map((l) => planLessonRow(l)))));
 }
 
@@ -823,7 +970,8 @@ function planLessonRow(l) {
   const title = l.section || l.note;
   if (l.status !== "ready") {
     return h("div", { class: `plan-lesson st-${l.status}` }, h("span", { class: "truncate" }, title),
-      h("span", { class: "muted small" }, l.status === "error" ? `Error: ${l.error}` : l.status === "generating" ? "Generating…" : "Not generated yet"));
+      h("span", { class: "muted small" }, l.status === "error" ? `Error: ${l.error}` : l.status === "generating" ? `${l.stage || "Generating"}… ${l.progress || 0}%` : "Not generated yet"),
+      l.status === "generating" ? progressBar(l.progress || 0, !/paused/.test(l.stage || "")) : null);
   }
   return h("a", { class: "plan-lesson", href: `#/lesson/${l.lesson_id}` },
     h("span", { class: "truncate" }, title), h("span", { class: "muted small truncate" }, l.note),
@@ -835,7 +983,8 @@ async function viewSession(planId, sid) {
   try { plan = await api(`/api/plans/${planId}`); } catch (e) { return setMain(h("p", { class: "error" }, e.message)); }
   const s = plan.sessions.find((x) => x.id === sid);
   if (!s) return setMain(h("p", { class: "error" }, "Session not found."));
-  const info = PHASE_INFO[s.phase] || {};
+  const unit = plan.kind === "unit";
+  const info = unit && s.phase === "learn" ? UNIT_LEARN : PHASE_INFO[s.phase] || {};
   const markDoneBtn = h("button", { class: `btn ${s.status === "done" ? "ghost" : "primary"} small`, onclick: async () => {
     await api(`/api/plans/${planId}/sessions/${sid}/done`, { method: "POST", body: { done: s.status !== "done" } });
     await loadPlans();
@@ -860,15 +1009,18 @@ async function viewSession(planId, sid) {
       return h("div", { class: "learn-item" },
         h("span", { class: "learn-n" }, i + 1),
         h("div", { class: "learn-main" }, h("strong", {}, l.section || l.note), h("span", { class: "muted small" }, l.note)),
-        h("div", { class: "learn-actions" }, PHASES.slice(0, 2).map((p) =>
-          h("a", { class: `btn small ${p.key === next ? "primary" : "ghost"}${l.done.includes(p.key) ? " done" : ""}`, href: `#/lesson/${l.lesson_id}/${p.key}` }, l.done.includes(p.key) ? `✓ ${p.label}` : p.label))));
+        h("div", { class: "learn-actions" }, PHASES.slice(0, unit ? 3 : 2).map((p) =>
+          h("a", { class: `btn small ${p.key === next ? "primary" : "ghost"}${l.done.includes(p.key) ? " done" : ""}`, href: `#/lesson/${l.lesson_id}/${p.key}${unit ? `/in/${planId}/${sid}` : ""}` }, l.done.includes(p.key) ? `✓ ${p.label}` : p.label))));
     })));
   } else if (s.phase === "reps") {
     const cards = await api(`/api/review?plan=${planId}&session=${sid}`);
     if (!cards.length) body.replaceChildren(h("div", { class: "panel" }, h("p", {}, "Nothing is due for these lessons right now. That's a good sign."), h("div", { class: "row gap" }, markDoneBtn.cloneNode(true))));
     else cleanup = runPractice(body, { cards, title: `${cards.length} cards due`, onDone: () => markDoneBtn.click() });
   } else if (s.phase === "exam") {
-    if (!s.exam_id) body.replaceChildren(h("div", { class: "panel" }, h("p", {}, "No practice exam is attached to this session yet. Run /study-plan again (or `engram.sh exam import`) to add one.")));
+    if (!s.exam_id) body.replaceChildren(h("div", { class: "panel" }, h("p", {}, unit
+      ? (plan.building ? "The unit test is still being written. Check back in a few minutes." : "The unit test isn't written yet. Write it from the unit page.")
+      : "No practice exam is attached to this session yet. Run /study-plan again (or `engram.sh exam import`) to add one."),
+      unit ? h("a", { class: "btn", href: `#/plan/${planId}` }, "Back to the unit") : null));
     else return viewExam(s.exam_id, "", { planId, sid, root: body });
   } else if (s.phase === "debrief") {
     const examSession = plan.sessions.find((x) => x.phase === "exam" && x.exam_id);

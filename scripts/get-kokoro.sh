@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 DEST="${KOKORO_DIR:-data/models}"
-BASE="https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+BASE="https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1"
 mkdir -p "$DEST"
 uv sync --extra kokoro
 for f in kokoro-v1.0.onnx voices-v1.0.bin; do

@@ -11,6 +11,7 @@ export class Narrator {
     this.urls = new Map(); // `${provider}|${text}` -> Promise<url|null>
     this.provider = "browser";
     this.gender = "female";
+    this.timings = new Map(); // `${provider}|${gender}|${text}` -> {starts, duration} from the voice
     this.rate = 1;
     this.muted = false;
     this.token = 0;
@@ -23,11 +24,19 @@ export class Narrator {
       const p = this.provider === "browser"
         ? Promise.resolve(null)
         : api("/api/tts", { method: "POST", body: { text, provider: this.provider, gender: this.gender } })
-            .then((r) => r.url || null)
+            .then((r) => { if (r.timing) this.timings.set(key, r.timing); return r.url || null; })
             .catch((e) => { this.urls.delete(key); throw e; });
       this.urls.set(key, p);
     }
     return this.urls.get(key);
+  }
+
+  // Synthesize ahead and return the voice's word timings ({starts, duration}), or null when the
+  // provider doesn't report them (macOS say, browser voice, captions only).
+  async prepare(text) {
+    if (this.muted || this.provider === "browser") return null;
+    try { await this._fetch(text); } catch { return null; }
+    return this.timings.get(`${this.provider}|${this.gender}|${text}`) || null;
   }
 
   prefetch(texts) {
@@ -50,22 +59,25 @@ export class Narrator {
         toast(`Voice "${this.provider}" failed, using the browser voice. ${e.message}`);
         this.provider = "browser";
     this.gender = "female";
+    this.timings = new Map(); // `${provider}|${gender}|${text}` -> {starts, duration} from the voice
         document.dispatchEvent(new CustomEvent("voicechange", { detail: "browser" }));
       }
       if (!alive()) return;
     }
-    if (url) return this._playAudio(url, words, onWord, alive);
+    if (url) return this._playAudio(url, words, onWord, alive, this.timings.get(`${this.provider}|${this.gender}|${text}`));
     if ("speechSynthesis" in window) return this._browser(text, words, onWord, alive);
     return this._timed(words, onWord, alive);
   }
 
-  _playAudio(url, words, onWord, alive) {
+  _playAudio(url, words, onWord, alive, timing) {
     return new Promise((resolve) => {
       const a = this.audio;
       a.src = url;
       a.playbackRate = this.rate;
-      // Estimate when each word starts: longer words take longer, punctuation adds a pause.
-      const starts = wordStarts(words);
+      // Word starts as fractions of the clip: exact from the voice when it reports them,
+      // otherwise estimated (longer words take longer, punctuation adds a pause).
+      const starts = timing?.starts?.length === words.length && timing.duration
+        ? timing.starts.map((s) => s / timing.duration) : wordStarts(words);
       let raf = 0, last = -1;
       const tick = () => {
         if (!alive()) return;

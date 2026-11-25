@@ -105,3 +105,61 @@ def test_storyboard_rules():
         "narration": "First sentence here. Second sentence here.", "visual": None, "cues": []}))
     probs = storyboard_problems(lesson)
     assert len(probs) == 2 and "split" in probs[0] and "still" in probs[1]
+
+
+def test_limit_reset_parsing():
+    from datetime import datetime
+
+    from engram.llm import LIMIT, limit_reset
+
+    now = datetime(2026, 11, 24, 17, 30).astimezone()
+    assert limit_reset("You've hit your session limit · resets 6pm (America/New_York)", now).hour == 18
+    assert limit_reset("5-hour limit reached ∙ resets 3:30pm", now).day == 25  # already past today
+    assert (limit_reset("Weekly limit reached · resets Nov 27, 9am", now).day, limit_reset("resets Nov 27, 9am", now).hour) == (27, 9)
+    assert limit_reset("limit reached", now) is None
+    assert LIMIT.search("Claude AI usage limit reached|1795564800") and not LIMIT.search("the speed limit is 55")
+
+
+def test_generate_waits_out_the_limit_and_resumes(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+
+    from engram import lessons, llm
+
+    monkeypatch.setattr(lessons, "DRAFTS", tmp_path)
+    monkeypatch.setattr(lessons, "wait_until", lambda when: None)
+    calls, logs = [], []
+
+    def fake(vault, note, section, focus, context, log, draft):
+        calls.append(draft)
+        if len(calls) == 1:
+            draft.write_text("{}")  # the practice half got saved before the limit hit
+            log("Fixing the video (round 1)")
+            raise llm.LimitError("limit", datetime.now().astimezone() + timedelta(hours=1))
+        assert draft.exists()  # resumed from the same draft
+        return "lesson"
+
+    monkeypatch.setattr(lessons, "_generate", fake)
+    assert lessons.generate(None, "N", log=logs.append) == "lesson"
+    assert calls[0] == calls[1] and not calls[0].exists()  # draft cleaned up at the end
+    assert "paused for the usage limit, resumes" in logs[1] and logs[1].startswith("Fixing the video (round 1)")
+    assert lessons.stage_progress(logs[1]) == lessons.stage_progress("Fixing the video (round 1)")
+
+
+def test_wait_until_follows_the_wall_clock(monkeypatch):
+    """A nap that overshoots (the Mac slept) ends the wait as soon as the clock is past the time."""
+    from datetime import datetime, timedelta
+
+    from engram import lessons
+
+    target = datetime.now().astimezone() + timedelta(hours=2)
+    naps = []
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return target + timedelta(minutes=5) if naps else target - timedelta(hours=2)
+
+    monkeypatch.setattr(lessons, "datetime", Clock)
+    monkeypatch.setattr(lessons.time, "sleep", naps.append)
+    lessons.wait_until(target)
+    assert naps == [30.0]  # one short nap, then the clock (lid opened 2h later) says it's time

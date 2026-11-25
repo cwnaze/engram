@@ -7,7 +7,7 @@ Every lesson runs in three phases:
 
 | Phase | What happens |
 |---|---|
-| **1 · See it** | Narrated motion graphics. Short spoken beats, each paired with an animated visual: trees whose nodes glide when they swap, arrays with sliding pointers, equations, code with moving highlights, comparisons. Lessons are storyboarded one sentence at a time, and **every sentence moves the picture**. **Cues** time the motion to the words: the swap happens on "swap", a new node appears on "insert", whatever the narration names lights up while the rest dims, and lists fill in as they're spoken. Captions follow the voice word by word. Every scene ends with a **quick check** question; miss it and you can rewatch the scene. |
+| **1 · See it** | A narrated **motion-graphics video** played live on one continuous canvas: a hook, one scene per concept (setup → build → transform → payoff), and a recap. Objects persist and transform instead of being swapped out, scene changes are camera whip-pans across a dot-grid background, equations rearrange term by term, graphs morph as parameters change, and every visual event lands on the word that names it (the voice reports word timings). Whatever is being discussed is highlighted and the rest dims. Each concept ends with a **quick check**; miss it and you can rewatch. |
 | **2 · Do it with me** | Guided problems broken into the steps an expert would take. You do each step. Hints go from a nudge to nearly the answer, every step is checked, and the picture updates as you go. |
 | **3 · On your own** | Retrieval practice with no hints. Cards are graded and scheduled with spaced repetition (SM-2): misses come back in minutes, easy ones in days or weeks. **Review** mixes due cards from every lesson. |
 
@@ -21,6 +21,31 @@ cd ~/Desktop/engram
 Requires [uv](https://docs.astral.sh/uv/) (it installs Python 3.12 and the dependencies on first run).
 Pick a note in the sidebar, choose the whole note or one section, and press **Make lesson**.
 A built-in demo lesson on heap insertion is ready to play right away.
+
+## How the videos are made
+
+`engram/video.py` follows the production rules in order: Claude writes the narration script first
+(one idea per beat, ~150 words/min), then a motion plan per beat (what builds, transforms, and gets
+highlighted, on which word), then engine actions anchored to those words. The engine
+(`web/motion.js`, GSAP) bakes in the motion rules: firm ease-out entrances and moves (springs only for swaps and the payoff), 3-frame staggers,
+overlapping moves, arcs, anticipation on exits, no linear or plain ease-in-out, a plain dot-grid background
+that pans with the camera.
+
+Before a video ships it's **verified**: `web/film.html` renders it frame-exact in a headless browser,
+every 5th frame at 30fps, and the checker builds the beat-by-beat table (time · what is being
+taught · what moves · synced word) and fails on dead air over 3 s, frames that stop changing
+outside a post-reveal pause, on-screen sentences, missing hook/recap/payoffs, unsynced phrases,
+references to objects that don't exist, and off-safe-area placement. At each rest point it also
+measures the full-size frame (`web/layout.js`): text cut off by the frame, text colliding with
+another object, text under ~30px at 1080p, and text under 3:1 contrast. Claude then reviews contact
+sheets of the filmstrip for what pixels can't measure (clutter, a picture that doesn't match the
+words, a flat or repetitive rhythm), grading each issue blocking, major or minor. Failures go back
+for a revised storyboard, up to two rounds; the loop stops early once only minor issues remain. The report lands in
+`data/film/<lesson>/report.md` next to the contact sheets.
+
+```
+./engram.sh lesson video <lesson-id> [--rounds 2] [--no-review]   # (re)make a lesson's video
+```
 
 ## Study plans and practice exams
 
@@ -51,7 +76,7 @@ app opens the session. engram never writes to the calendar; the skills book bloc
 ```
 ./engram.sh status [--json]
 ./engram.sh plan create --file plan.json      # prints plan id + every session's deep link
-./engram.sh plan generate <plan> [--jobs 2]   # make the plan's lessons (re-runnable)
+./engram.sh plan generate <plan> [--jobs N]   # make the plan's lessons, ENGRAM_JOBS (3) at a time; re-runnable
 ./engram.sh plan attach <plan> <key> <lesson-id>
 ./engram.sh plan show|delete <plan>  ·  plan list
 ./engram.sh sessions [--from today] [--to +7d] [--json]
@@ -70,9 +95,10 @@ Lessons are written by Claude from the note's text. Two backends; `auto` picks t
 
 - **Anthropic API**: set `ANTHROPIC_API_KEY` in `.env`. Uses `claude-opus-5-5` with adaptive thinking.
 - **Claude Code**: if there's no key, engram runs `claude -p` and uses whatever subscription
-  Claude Code is logged into. No API key needed.
+  Claude Code is logged into, on `claude-opus-5-5` (`ENGRAM_CLI_MODEL` to change). No API key needed.
 
-A lesson takes about 1–3 minutes to generate. It's saved to `data/lessons/`, so you only generate it once.
+A lesson takes about 20–30 minutes to generate, most of it the storyboard → render → repair rounds
+for the video. A plan makes `ENGRAM_JOBS` lessons at once (default 3). It's saved to `data/lessons/`, so you only generate it once.
 
 ## Voices
 
@@ -83,7 +109,7 @@ voice in `data/audio/`.
 | Voice | Cost | Setup |
 |---|---|---|
 | **ElevenLabs** | paid | `ELEVENLABS_API_KEY=...` in `.env` (optional: `ELEVENLABS_VOICE_ID`) |
-| **Kokoro** | free, open source (Apache-2.0), runs locally | `./scripts/get-kokoro.sh` (about 350 MB). Female `af_heart`, male `am_michael` by default |
+| **Kokoro** | free, open source (Apache-2.0), runs locally | `./scripts/get-kokoro.sh` (about 350 MB). Female `af_heart`, male `am_michael` by default. Reports word timings, so motion lands on the spoken word |
 | **macOS voice** | free, built in | nothing; uses `say` |
 | **Browser voice** | free | nothing; uses the browser's speech engine |
 
@@ -120,9 +146,14 @@ engram/
   srs.py       SM-2 scheduling (exam-aware), progress, sessions, exam attempts in SQLite
   plans.py     study plans, session resolution against the calendar, practice exam grading
   secretary.py read-only bridge to the secretary's calendar
+  video.py     storyboard → filmstrip → verify → repair for the motion-graphics videos
   server.py    FastAPI: JSON API + static frontend
 web/
-  stage.js     the motion-graphics renderer (visual kinds + in-place updates via `ref`)
+  motion.js    the motion engine: one canvas, camera, objects, word-anchored actions (GSAP)
+  video.js     the phase 1 player (voice + timeline in sync, checks, seeking)
+  film.js      builds a whole video on one timeline (filmstrip renderer, seeking)
+  layout.js    text checks on a rendered frame (cut off, colliding, too small)
+  stage.js     the simpler renderer used for guided-practice step pictures
   narrator.js  voice playback + word-synced captions
   app.js       library, lesson player, guided coach, practice + review
 examples/      the demo lesson, also a reference for the lesson format

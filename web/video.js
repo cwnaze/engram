@@ -1,0 +1,200 @@
+// Phase 1 player for motion-graphics lessons: voice and GSAP timeline play together, each
+// action fires on its word (exact when the voice reports word timings), scenes end with a check.
+/* global gsap */
+import { Motion, estimateWords, actionTimes, POST_REVEAL } from "./motion.js";
+import { buildFilm } from "./film.js";
+
+export function runVideo(lesson, root, d) {
+  const { h, rich, shuffle, stripMd, narrator, onFinish, markDone, genderToggle, safeSet, VOICE_NAMES } = d;
+  const video = lesson.video;
+  const flat = [];
+  video.scenes.forEach((sc, si) => sc.beats.forEach((b, bi) => flat.push({ si, bi, b })));
+  const timings = {}; // "si.bi" -> voice timings, so seeking rebuilds with the real spacing
+
+  const stage = h("div", { class: "video-stage" });
+  const motion = new Motion(stage, video);
+  const caption = h("p", { class: "caption", "aria-live": "polite" });
+  const playBtn = h("button", { class: "ctl play", "aria-label": "Play", onclick: () => toggle() }, "▶");
+  const prevBtn = h("button", { class: "ctl", "aria-label": "Previous", onclick: () => jump(idx - 1) }, "⏮");
+  const nextBtn = h("button", { class: "ctl", "aria-label": "Next", onclick: () => jump(idx + 1) }, "⏭");
+  const rate = h("select", { class: "rate", "aria-label": "Speed", onchange: (e) => { narrator.rate = Number(e.target.value); safeSet("rate", e.target.value); tl?.timeScale(narrator.rate); } },
+    [0.8, 1, 1.15, 1.3, 1.5].map((r) => h("option", { value: r, selected: r === narrator.rate }, `${r}×`)));
+  const mute = h("button", { class: "ctl small", "aria-pressed": String(narrator.muted), onclick: () => { narrator.muted = !narrator.muted; mute.setAttribute("aria-pressed", String(narrator.muted)); mute.textContent = narrator.muted ? "Captions only" : "Voice on"; } }, narrator.muted ? "Captions only" : "Voice on");
+  const scrub = h("div", { class: "scrub" }, video.scenes.map((sc, si) =>
+    h("button", { class: "scrub-seg", style: `flex:${sc.beats.length}`, title: sc.heading, "aria-label": `Scene ${si + 1}: ${sc.heading}`, onclick: () => jump(flat.findIndex((x) => x.si === si)) }, h("i"))));
+  const overlay = h("button", { class: "stage-start", onclick: () => toggle() },
+    h("span", { class: "big-play" }, "▶"), h("span", {}, "Start the lesson"),
+    h("span", { class: "muted small" }, `${video.scenes.length} scenes · ${VOICE_NAMES[narrator.provider] || narrator.provider}`));
+  const checkScore = h("span", { class: "check-score" });
+  const finish = h("div", { class: "stage-finish", hidden: true },
+    h("strong", {}, "You've seen it. Now do it."), checkScore,
+    h("button", { class: "btn primary", onclick: onFinish }, "Continue to guided practice →"),
+    h("button", { class: "btn ghost", onclick: () => { finish.hidden = true; jump(0); play(); } }, "Watch again"));
+  stage.append(overlay, finish);
+  root.replaceChildren(h("div", { class: "player" }, stage, caption,
+    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, genderToggle(), rate, mute)));
+
+  let idx = 0, playing = false, finished = false, token = 0, tl = null, entered = -1, speaking = false, resumeAt = 0, closeCheck = null;
+  const checked = new Map();
+
+  function paintScrub() {
+    const cur = flat[idx];
+    [...scrub.children].forEach((seg, si) => {
+      const n = video.scenes[si].beats.length;
+      seg.firstChild.style.width = `${!cur ? 0 : si < cur.si ? 100 : si > cur.si ? 0 : ((cur.bi + 1) / n) * 100}%`;
+    });
+  }
+
+  function showCaption(text, upto) {
+    if (caption.dataset.text !== text) {
+      caption.dataset.text = text;
+      caption.replaceChildren(...text.split(/\s+/).filter(Boolean).flatMap((w) => [h("span", {}, w), " "]));
+    }
+    [...caption.querySelectorAll("span")].forEach((s, i) => s.classList.toggle("said", i <= upto));
+  }
+
+  const runTl = (t) => new Promise((resolve) => {
+    tl = t;
+    t.timeScale(narrator.rate);
+    t.eventCallback("onComplete", resolve);
+    t.play();
+  });
+
+  async function playFrom(i) {
+    if (i >= flat.length) return end();
+    const my = ++token;
+    idx = i; resumeAt = i;
+    const { si, bi, b } = flat[i];
+    paintScrub();
+    if (entered !== si) {
+      const t = gsap.timeline({ paused: true });
+      motion.enterScene(t, si, 0, { instant: si === 0 });
+      entered = si;
+      caption.replaceChildren(); caption.dataset.text = "";
+      await runTl(t);
+      if (my !== token || !playing) return;
+    }
+    const voiced = await narrator.prepare(b.narration);
+    if (my !== token) return;
+    const timing = voiced || estimateWords(b.narration);
+    timings[`${si}.${bi}`] = timing;
+    narrator.prefetch(flat.slice(i + 1, i + 5).map((x) => x.b.narration));
+    const t = gsap.timeline({ paused: true });
+    const { payoff } = motion.addActions(t, b, actionTimes(b, timing.starts), i, 0);
+    speaking = true;
+    const done = runTl(t);
+    await narrator.speak(b.narration, (w) => showCaption(b.narration, w));
+    if (my !== token) return;
+    await done;
+    speaking = false;
+    if (my !== token || !playing) { resumeAt = i + 1; return; }
+    resumeAt = i + 1;
+    await wait(payoff ? POST_REVEAL : 0.12);
+    if (my !== token || !playing) return;
+    const sceneEnds = flat[i + 1]?.si !== si;
+    const check = video.scenes[si].check;
+    if (sceneEnds && check && !checked.has(si)) {
+      const outcome = await askCheck(si, check);
+      if (outcome === "rewatch") return jump(flat.findIndex((x) => x.si === si), true);
+      if (outcome !== "continue" || !playing) return;
+    }
+    playFrom(i + 1);
+  }
+
+  const wait = (s) => new Promise((r) => setTimeout(r, (s * 1000) / narrator.rate));
+
+  function play() {
+    overlay.hidden = true; finish.hidden = true;
+    playing = true;
+    playBtn.textContent = "❚❚"; playBtn.setAttribute("aria-label", "Pause");
+    if (closeCheck) return;
+    if (speaking && tl && tl.paused()) { tl.resume(); narrator.resume(); }
+    else playFrom(resumeAt);
+  }
+  function pause() {
+    playing = false;
+    playBtn.textContent = "▶"; playBtn.setAttribute("aria-label", "Play");
+    tl?.pause(); narrator.pause();
+  }
+  function toggle() { playing ? pause() : finished ? (finished = false, jump(0), play()) : play(); }
+
+  // Seek: rebuild the canvas as it stands just before beat i, without animating.
+  function jump(i, keepPlaying = playing) {
+    i = Math.max(0, Math.min(flat.length - 1, i));
+    token++;
+    closeCheck?.();
+    narrator.stop();
+    tl?.kill();
+    motion.reset();
+    const target = flat[i];
+    const ff = buildFilm(motion, video, timings, { until: { scene: target.si, beat: target.bi } });
+    ff.tl.seek(ff.tl.duration(), false);
+    ff.tl.kill();
+    motion.sync();
+    entered = target.si;
+    idx = resumeAt = i; speaking = false; finished = false;
+    overlay.hidden = true; finish.hidden = true;
+    paintScrub();
+    showCaption(target.b.narration, -1);
+    playing = keepPlaying;
+    if (playing) playFrom(i);
+  }
+
+  function end() {
+    playing = false; finished = true;
+    playBtn.textContent = "↺"; playBtn.setAttribute("aria-label", "Replay");
+    finish.hidden = false;
+    checkScore.textContent = checked.size ? `Quick checks: ${[...checked.values()].filter(Boolean).length} of ${checked.size} right` : "";
+    markDone(lesson.id, "visualize");
+  }
+
+  function askCheck(si, check) {
+    return new Promise((resolve) => {
+      const choices = check._order || (check._order = shuffle(check.choices));
+      const feedback = h("div", { class: "feedback", "aria-live": "polite" });
+      const done = (outcome) => { box.remove(); closeCheck = null; document.removeEventListener("keydown", keys, true); narrator.stop(); resolve(outcome); };
+      const buttons = choices.map((c, k) => h("button", { class: "choice", "data-value": c, onclick: () => pick(c) }, h("span", { class: "key" }, String.fromCharCode(65 + k)), rich(c)));
+      const box = h("div", { class: "stage-check", role: "dialog", "aria-label": "Quick check" },
+        h("div", { class: "check-card" }, h("div", { class: "eyebrow" }, `Quick check · scene ${si + 1} of ${video.scenes.length}`),
+          h("p", { class: "question" }, rich(check.question)), h("div", { class: "choices" }, buttons), feedback));
+      stage.append(box);
+      caption.replaceChildren(); caption.dataset.text = "";
+      if (!narrator.muted) narrator.speak(stripMd(check.question));
+      setTimeout(() => buttons[0]?.focus({ preventScroll: true }), 60);
+      function pick(c) {
+        if (checked.has(si)) return;
+        const right = c === check.answer;
+        checked.set(si, right);
+        for (const b of buttons) { b.disabled = true; if (b.dataset.value === check.answer) b.classList.add("correct"); else if (b.dataset.value === c) b.classList.add("wrong"); }
+        const cont = h("button", { class: "btn primary", onclick: () => done("continue") }, si + 1 < video.scenes.length ? "Next scene →" : "Finish →");
+        feedback.replaceChildren(h("div", { class: `fb ${right ? "good" : "bad"}` }, h("strong", {}, right ? "Right. " : "Not quite. "), rich(check.explanation || "")),
+          h("div", { class: "row gap" }, right ? null : h("button", { class: "btn", onclick: () => { checked.delete(si); done("rewatch"); } }, "↺ Rewatch this scene"), cont));
+        if (!narrator.muted && check.explanation) narrator.speak(stripMd((right ? "Right. " : "Not quite. ") + check.explanation));
+        cont.focus({ preventScroll: true });
+        cont.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+      function keys(e) {
+        const k = "1234".indexOf(e.key) >= 0 ? "1234".indexOf(e.key) : "abcd".indexOf(e.key.toLowerCase());
+        if (!checked.has(si) && k >= 0 && buttons[k] && e.key.length === 1) { e.preventDefault(); e.stopPropagation(); pick(buttons[k].dataset.value); }
+        else if (e.code === "Space") e.stopPropagation();
+      }
+      document.addEventListener("keydown", keys, true);
+      closeCheck = () => done("closed");
+    });
+  }
+
+  const onKey = (e) => {
+    if (e.target.closest("input, textarea, select")) return;
+    if (e.code === "Space") { e.preventDefault(); toggle(); }
+    else if (e.key === "ArrowRight") jump(idx + 1);
+    else if (e.key === "ArrowLeft") jump(idx - 1);
+  };
+  document.addEventListener("keydown", onKey);
+  // first frame: the opening scene's camera, nothing built yet
+  const t0 = gsap.timeline({ paused: true });
+  motion.enterScene(t0, 0, 0, { instant: true });
+  t0.seek(t0.duration(), false);
+  entered = 0;
+  paintScrub();
+  return () => { token++; playing = false; closeCheck?.(); narrator.stop(); tl?.kill(); motion.destroy(); document.removeEventListener("keydown", onKey); };
+}

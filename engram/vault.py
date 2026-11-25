@@ -114,6 +114,7 @@ class Vault:
             "meta": _jsonable(meta),
             "body": body,
             "sections": sections(body),
+            "lectures": lectures(body),
             "links": sorted(set(WIKILINK.findall(body))),
         }
 
@@ -130,6 +131,61 @@ def sections(body: str) -> list[dict]:
             continue
         out.append({"title": title, "level": level, "lines": body[m.start() : end].count("\n")})
     return out
+
+
+LECTURE = re.compile(r"^(?:L|S|Lecture|Lesson|Section)\s*\d+\b", re.I)
+
+
+def lectures(body: str) -> list[str]:
+    """The ## headings that each hold one lecture of a unit note ("L3 — AVL Tree Insert",
+    "S7 — Service Scanning"). A note with fewer than two is a single lecture, not a unit."""
+    found = [s["title"] for s in sections(body) if s["level"] == 2 and LECTURE.match(s["title"])]
+    return found if len(found) >= 2 else []
+
+
+ANY_HEADING = re.compile(r"^(#{2,6})\s+(.+?)\s*$", re.M)
+UNIT_HEADING = re.compile(r"^(?:(?:Unit|Module|Chapter|Part|Week)\s*\d+|\d+\.\s)", re.I)
+
+
+def hub_units(vault: Vault, body: str) -> list[dict]:
+    """The units a hub lists, each as the lessons it splits into, in order.
+
+    A unit is a heading like "### Unit 1 — Kinematics" or "#### 2. Getting Started": every note
+    linked under it (sub-headings included) is a lecture. A hub without such headings (a list of
+    module notes) makes each linked note that holds several lectures (## L1, ## L2 …) a unit.
+    A note that holds several lectures splits into one lesson per lecture either way."""
+    files = {p.stem: p for p in vault._files()}
+
+    def note_lectures(name: str) -> list[str]:
+        _, text = split_frontmatter(files[name].read_text(errors="replace"))
+        return lectures(text)
+
+    def lessons_for(names: list[str]) -> list[dict]:
+        out = []
+        for name in names:
+            parts = note_lectures(name)
+            out += [{"note": name, "section": t} for t in parts] if parts else [{"note": name, "section": ""}]
+        return out
+
+    def linked(text: str) -> list[str]:
+        return [n for n in dict.fromkeys(l.strip() for l in WIKILINK.findall(text)) if n in files]
+
+    heads = list(ANY_HEADING.finditer(body))
+    units = []
+    for i, m in enumerate(heads):
+        if not UNIT_HEADING.match(m.group(2)):
+            continue
+        level = len(m.group(1))
+        end = next((n.start() for n in heads[i + 1 :] if len(n.group(1)) <= level), len(body))
+        names = linked(body[m.end() : end])
+        if names:
+            units.append({"title": m.group(2), "lessons": lessons_for(names)})
+    if not units:
+        for name in linked(body):
+            parts = note_lectures(name)
+            if parts:
+                units.append({"title": name, "lessons": [{"note": name, "section": t} for t in parts]})
+    return units
 
 
 def extract_section(body: str, title: str) -> str:

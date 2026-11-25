@@ -39,6 +39,7 @@ class Settings:
     model: str
     effort: str
     cli_model: str
+    jobs: int  # lessons generated at once when a plan is generated
     # TTS
     tts: str  # auto | elevenlabs | kokoro | say | browser
     elevenlabs_key: str
@@ -58,7 +59,8 @@ def load() -> Settings:
         llm=_env("ENGRAM_LLM", "auto"),
         model=_env("ENGRAM_MODEL", "claude-opus-5-5"),
         effort=_env("ENGRAM_EFFORT", "medium"),
-        cli_model=_env("ENGRAM_CLI_MODEL", ""),
+        cli_model=_env("ENGRAM_CLI_MODEL", "claude-opus-5-5"),
+        jobs=int(_env("ENGRAM_JOBS", "3")),
         tts=_env("ENGRAM_TTS", "auto"),
         elevenlabs_key=_env("ELEVENLABS_API_KEY"),
         elevenlabs_model=_env("ELEVENLABS_MODEL", "eleven_multilingual_v2"),

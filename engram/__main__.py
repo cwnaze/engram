@@ -3,7 +3,7 @@
     ./engram.sh                                  start the server and open the browser
     ./engram.sh status [--json]
     ./engram.sh plan create --file plan.json     prints the plan with session ids and deep links
-    ./engram.sh plan generate <plan> [--jobs 2]  make every lesson in the plan that isn't ready
+    ./engram.sh plan generate <plan> [--jobs N]  make every lesson in the plan that isn't ready
     ./engram.sh plan attach <plan> <key> <lesson-id>
     ./engram.sh plan show <plan> | plan list | plan delete <plan>
     ./engram.sh sessions [--from today] [--to +7d] [--json]
@@ -82,7 +82,7 @@ def main(argv: list[str] | None = None) -> None:
 
     plan = sub.add_parser("plan").add_subparsers(dest="action", required=True)
     pc = plan.add_parser("create"); pc.add_argument("--file", required=True)
-    pg = plan.add_parser("generate"); pg.add_argument("plan"); pg.add_argument("--jobs", type=int, default=2)
+    pg = plan.add_parser("generate"); pg.add_argument("plan"); pg.add_argument("--jobs", type=int, default=None)
     pa = plan.add_parser("attach"); pa.add_argument("plan"); pa.add_argument("key"); pa.add_argument("lesson")
     ps = plan.add_parser("show"); ps.add_argument("plan")
     plan.add_parser("list")
@@ -101,6 +101,11 @@ def main(argv: list[str] | None = None) -> None:
     lg.add_argument("--note", required=True); lg.add_argument("--section", default="")
     lg.add_argument("--focus", default=""); lg.add_argument("--context", default="")
     li = le.add_parser("import"); li.add_argument("--file", required=True)
+    lv = le.add_parser("video", help="(re)make the motion-graphics video for lessons, from their source notes")
+    lv.add_argument("lessons", nargs="+")
+    lv.add_argument("--rounds", type=int, default=2, help="repair rounds after verification")
+    lv.add_argument("--no-review", action="store_true", help="skip Claude's look at the contact sheets")
+    lv.add_argument("--resume", action="store_true", help="keep repairing the last saved storyboard instead of starting over")
     lc = le.add_parser("upgrade", help="add scene checks and re-storyboard lessons whose pictures sit still")
     lc.add_argument("lessons", nargs="*", help="lesson ids (default: every lesson missing checks)")
     lc.add_argument("--overwrite", action="store_true")
@@ -143,7 +148,7 @@ def main(argv: list[str] | None = None) -> None:
             if args.action == "generate":
                 if plans.get(args.plan) is None:
                     raise KeyError(args.plan)
-                result = plans.generate_pending(args.plan, jobs=args.jobs, log=lambda m: print(m, file=sys.stderr, flush=True))
+                result = plans.build(args.plan, jobs=args.jobs or settings.jobs, log=lambda m: print(m, file=sys.stderr, flush=True))
                 return _out(result)
             if args.action == "attach":
                 plans.attach_lesson(args.plan, args.key, args.lesson)
@@ -172,6 +177,34 @@ def main(argv: list[str] | None = None) -> None:
             n = sum(len(s.questions) for s in exam.sections)
             pts = sum(q.points for s in exam.sections for q in s.questions)
             return _out({"id": exam.id, "questions": n, "points": pts, "minutes": exam.minutes, "url": f"{plans.BASE_URL}/#/exam/{exam.id}"})
+
+        if args.cmd == "lesson" and args.action == "video":
+            from . import video as video_mod
+            from .vault import extract_section, strip_for_prompt
+
+            vault = Vault(settings.vault)
+            out = []
+            for lid in args.lessons:
+                lesson = lessons.store.get(lid)
+                if lesson is None:
+                    raise KeyError(lid)
+                note = vault.read(lesson.source_note) if lesson.source_note else None
+                if note:
+                    body = strip_for_prompt(note["body"])
+                    if lesson.source_section:
+                        body = extract_section(body, lesson.source_section)
+                else:  # no source note: teach from the lesson's own script and practice
+                    body = "\n".join(b.narration for sc in lesson.visualize for b in sc.beats)
+                log = lambda m, lid=lid: print(f"{lid[:32]}  {m}", file=sys.stderr, flush=True)
+                vid, report = video_mod.make_video(lesson, lesson.source_note or lesson.title, body,
+                                                   rounds=args.rounds, log=log, visual_review=not args.no_review, resume=args.resume)
+                lesson = lessons.store.get(lid)  # reread: practice may have changed meanwhile
+                lesson.video = vid
+                lessons.store.save(lesson)
+                out.append({"id": lid, "scenes": len(vid.scenes), "beats": sum(len(s.beats) for s in vid.scenes),
+                            "duration_s": report.get("duration"), "failures_left": len(report.get("failures", [])),
+                            "report": str(video_mod.FILM / lid / "report.md")})
+            return _out(out)
 
         if args.cmd == "lesson" and args.action == "upgrade":
             ids = args.lessons or [l["id"] for l in lessons.store.list()]

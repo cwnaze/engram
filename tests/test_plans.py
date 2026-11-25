@@ -91,3 +91,102 @@ def test_deadline_caps_interval(env):
     for _ in range(4):
         r = db.review("c", "easy")
     assert r["interval_days"] <= 2.01
+
+
+UNIT_NOTE = """---
+type: note
+course: COP3530
+---
+## L1 — Priority Queues
+A priority queue serves the smallest key first.
+### Operations
+insert, extractMin
+## L2 — Binary Heap Properties
+Complete tree, parent <= children.
+## Check Yourself
+1. What is a heap?
+## Related
+- [[COP3530]]
+"""
+
+
+@pytest.fixture
+def unit_vault(env):
+    from engram.vault import Vault
+
+    root = env / "vault"
+    (root / "M5 — Heaps.md").write_text(UNIT_NOTE)
+    (root / "One Lecture.md").write_text("## Example 1\nx\n## Summary\ny\n")
+    return Vault(root)
+
+
+def test_lectures_only_on_unit_notes(unit_vault):
+    assert unit_vault.read("M5 — Heaps")["lectures"] == ["L1 — Priority Queues", "L2 — Binary Heap Properties"]
+    assert unit_vault.read("One Lecture")["lectures"] == []
+
+
+def test_create_unit(unit_vault):
+    plan = plans.create_unit(unit_vault, "M5 — Heaps")
+    assert plan.kind == "unit" and plan.course == "COP3530"
+    assert [l.section for l in plan.lessons] == ["L1 — Priority Queues", "L2 — Binary Heap Properties"]
+    assert [(s.phase, s.lessons) for s in plan.sessions] == [
+        ("learn", ["l1"]), ("learn", ["l2"]), ("exam", ["l1", "l2"]), ("debrief", ["l1", "l2"])]
+    assert "L2 — Binary Heap Properties" in plan.context
+    with pytest.raises(ValueError):
+        plans.create_unit(unit_vault, "One Lecture")
+
+
+def test_unit_exam_covers_every_lecture(unit_vault, monkeypatch):
+    plan = plans.create_unit(unit_vault, "M5 — Heaps")
+    monkeypatch.setattr(plans, "Vault", lambda root: unit_vault)
+    q = lambda lesson, **kw: {"type": "mcq", "prompt": "?", "choices": ["a", "b"], "answer": "a", "lesson": lesson, **kw}
+    replies = iter([
+        # first try: misses l2 (its only question has an answer that isn't a choice), cites an unknown lecture
+        {"title": "T", "sections": [{"title": "A", "questions": [q("l1"), q("l2", answer="c"), q("l9")]}]},
+        {"title": "T", "sections": [{"title": "A", "questions": [q("l1"), q("l2")]}]},
+    ])
+    prompts = []
+
+    def fake(system, prompt, model_cls=None, **kw):
+        prompts.append(prompt)
+        return model_cls.model_validate(next(replies))
+
+    monkeypatch.setattr(plans.lessons_mod, "_ask_json", fake)
+    exam = plans.write_unit_exam(plan.id)
+    assert "cover every one: l2" in prompts[1]
+    qs = [x for s in exam.sections for x in s.questions]
+    assert [x.lesson for x in qs] == ["l1", "l2"]
+    assert qs[1].topic == "L2 — Binary Heap Properties"
+    assert next(s for s in plans.get(plan.id).sessions if s.phase == "exam").exam_id == exam.id
+
+
+def test_hub_units(unit_vault):
+    from engram.vault import hub_units
+
+    root = unit_vault.root
+    for n in (1, 2, 3):
+        (root / f"PHY L{n}.md").write_text(f"## Example 1\nlecture {n}\n## Chapter 8 — review topic\nx\n## Chapter 9 — another\ny\n")
+    hub = """## Lectures
+### Unit 1 — Kinematics
+1. [[PHY L1]]
+2. [[PHY L2]]
+### Unit 2 — Energy
+3. [[PHY L3]]
+4. [[M5 — Heaps]]
+5. [[Not Written Yet]]
+## Reference
+- [[PHY L1]]
+"""
+    (root / "PHY.md").write_text("---\ntype: hub\n---\n" + hub)
+    units = hub_units(unit_vault, hub)
+    assert [u["title"] for u in units] == ["Unit 1 — Kinematics", "Unit 2 — Energy"]
+    # lecture notes stay whole (Chapter headings aren't lectures); a module note splits by lecture
+    assert units[0]["lessons"] == [{"note": "PHY L1", "section": ""}, {"note": "PHY L2", "section": ""}]
+    assert units[1]["lessons"][1:] == [{"note": "M5 — Heaps", "section": "L1 — Priority Queues"},
+                                       {"note": "M5 — Heaps", "section": "L2 — Binary Heap Properties"}]
+    # a hub with no unit headings: each linked module note is a unit
+    assert [u["title"] for u in hub_units(unit_vault, "## Modules\n1. [[M5 — Heaps]]\n2. [[PHY L1]]\n")] == ["M5 — Heaps"]
+
+    plan = plans.create_unit(unit_vault, "PHY", "Unit 1 — Kinematics")
+    assert plan.title == "PHY · Unit 1 — Kinematics" and plan.course == "PHY"
+    assert [s.title for s in plan.sessions] == ["PHY L1", "PHY L2", "Unit test", "Debrief"]

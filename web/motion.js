@@ -1,0 +1,972 @@
+// engram motion engine: one continuous canvas, GSAP timelines, word-synced actions.
+//
+// A lesson video is a list of scenes; each scene owns a region of one big world canvas, and
+// scene changes are camera moves (whip pans over the dot grid), never cuts or crossfades. Objects
+// persist across beats and scenes and change role through actions (move, morph, swap, relayout,
+// rearrange). Every action is anchored to a word in its beat's narration.
+//
+// Motion rules baked in (so a storyboard can't break them): firm ease-out entrances and moves
+// (quick start, clean landing), springs only where weight is the point (a swap, the payoff),
+// 3-frame staggers, anticipation on exits, arcs for travel, no linear or plain ease-in-out on
+// spatial motion, dimming of everything not in focus, and a plain dot grid behind it all.
+
+/* global gsap */
+const W = 1920, H = 1080, FPS = 30;
+const FR = 1 / FPS;
+const DUR = { small: 12 * FR, standard: 20 * FR, big: 34 * FR };
+const STAGGER = 3 * FR;
+// Overshoot on everything reads as generated and makes nothing feel heavier than anything else, so
+// the default is a hard ease-out; `spring` is for things that trade places and `snap` for the payoff.
+const EASE = { enter: "expo.out", move: "power4.out", arc: "power3.out", exit: "power3.in", cam: "expo.inOut", spring: "back.out(1.4)", snap: "elastic.out(1, 0.45)" };
+const TEXT = { S: 44, M: 58, L: 86, XL: 132 };
+const NS = "http://www.w3.org/2000/svg";
+const COLOR_KEYS = ["c1", "c2", "c3", "c4", "ink", "muted"];
+
+const el = (tag, attrs = {}, parent) => {
+  const n = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) if (v != null) n.setAttribute(k, v);
+  if (parent) parent.append(n);
+  return n;
+};
+const color = (c) => `var(--m-${COLOR_KEYS.includes(c) ? c : "ink"})`;
+const tint = (c) => (c && c !== "ink" && COLOR_KEYS.includes(c) ? `var(--m-${c}-soft)` : "var(--m-card)");
+// GSAP can't interpolate var(--x) strings (it passes through black), so tweens get real colors.
+const real = (v) => {
+  const m = /^var\((--[\w-]+)\)$/.exec(v || "");
+  return m ? getComputedStyle(document.documentElement).getPropertyValue(m[1]).trim() || v : v;
+};
+const realAttr = (attrs) => Object.fromEntries(Object.entries(attrs).map(([k, v]) => [k, typeof v === "string" ? real(v) : v]));
+
+const GLOW = 0.32; // focus glow strength
+const DOT_GAP = 48; // background dot grid spacing, in canvas px
+
+// Math as native SVG (MathJax). KaTeX is HTML, which needs a foreignObject, and Safari draws
+// foreignObject content ignoring the transforms and opacity around it: every equation landed huge
+// in the top-left corner. KaTeX in a foreignObject stays only as the fallback when MathJax is absent.
+const texCache = new Map();
+function texSvg(tex, size) {
+  const MJ = window.MathJax;
+  if (!MJ?.tex2svg) return null;
+  let hit = texCache.get(tex);
+  if (!hit) {
+    try {
+      const svg = MJ.tex2svg(tex, { display: false }).querySelector("svg");
+      const vb = (svg.getAttribute("viewBox") || "").split(/[\s,]+/).map(Number);
+      if (vb.length !== 4 || !vb[2]) return null;
+      svg.removeAttribute("style"); svg.removeAttribute("width"); svg.removeAttribute("height");
+      hit = { markup: svg.outerHTML, w: vb[2] / 1000, h: vb[3] / 1000 };
+      texCache.set(tex, hit);
+    } catch { return null; }
+  }
+  const holder = document.createElementNS(NS, "g");
+  holder.innerHTML = hit.markup;
+  const svg = holder.firstElementChild;
+  const w = hit.w * size, h = hit.h * size;
+  svg.setAttribute("width", w); svg.setAttribute("height", h);
+  svg.setAttribute("x", -w / 2); svg.setAttribute("y", -h / 2);
+  svg.setAttribute("overflow", "visible");
+  svg.classList.add("m-math");
+  svg.dataset.tex = tex;
+  return { svg, w, h };
+}
+
+// Resolves once MathJax can typeset (or after a short wait, so a failed load falls back to KaTeX).
+export function mathReady() {
+  const p = window.MathJax?.startup?.promise;
+  return p ? Promise.race([p, new Promise((r) => setTimeout(r, 4000))]) : Promise.resolve();
+}
+
+export function region(si) {
+  return { x: si * 2400, y: (si % 2) * 520 };
+}
+
+// ---------------------------------------------------------------- expression for plots
+
+const FN_OK = /^[\d\s.+\-*/^(),a-z_]*$/i;
+const FN_NAMES = new Set(["x", "sin", "cos", "tan", "exp", "log", "sqrt", "abs", "pi", "e", "pow", "min", "max", "floor", "ceil"]);
+function compileFn(src, params) {
+  const s = String(src || "x");
+  if (!FN_OK.test(s)) return () => NaN;
+  for (const id of s.match(/[a-z_][a-z_0-9]*/gi) || []) if (!FN_NAMES.has(id) && !(id in params)) return () => NaN;
+  const body = s.replace(/\^/g, "**").replace(/\bpi\b/g, "Math.PI").replace(/\be\b/g, "Math.E")
+    .replace(/\b(sin|cos|tan|exp|log|sqrt|abs|pow|min|max|floor|ceil)\(/g, "Math.$1(");
+  try {
+    // eslint-disable-next-line no-new-func
+    const f = new Function("x", "p", `with (p) { return (${body}); }`);
+    return (x, p) => { try { return f(x, p); } catch { return NaN; } };
+  } catch { return () => NaN; }
+}
+
+// ---------------------------------------------------------------- the engine
+
+export class Motion {
+  constructor(host, video) {
+    this.video = video;
+    this.host = host;
+    this.svg = el("svg", { class: "motion", viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "xMidYMid meet" });
+    host.append(this.svg);
+    const defs = el("defs", {}, this.svg);
+    const grad = el("linearGradient", { id: "m-bg", x1: "0", y1: "0", x2: "1", y2: "1" }, defs);
+    el("stop", { offset: "0", "stop-color": "var(--m-bg-a)" }, grad);
+    el("stop", { offset: "1", "stop-color": "var(--m-bg-b)" }, grad);
+    this.arrowId = `m-arrow-${Math.random().toString(36).slice(2, 8)}`;
+    this.dotsId = `m-dots-${this.arrowId.slice(8)}`;
+    // focus glow: a soft blur behind the object instead of an outline around it
+    this.glowId = `m-glow-${this.arrowId.slice(8)}`;
+    const glow = el("filter", { id: this.glowId, x: "-50%", y: "-50%", width: "200%", height: "200%" }, defs);
+    el("feGaussianBlur", { stdDeviation: 24 }, glow);
+    const dots = el("pattern", { id: this.dotsId, width: DOT_GAP, height: DOT_GAP, patternUnits: "userSpaceOnUse" }, defs);
+    el("circle", { cx: DOT_GAP / 2, cy: DOT_GAP / 2, r: 2.4, fill: "var(--m-dot)" }, dots);
+    const marker = el("marker", { id: this.arrowId, viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" }, defs);
+    el("path", { d: "M0,0 L10,5 L0,10 z", fill: "context-stroke" }, marker);
+    this.measure = document.createElement("div");
+    Object.assign(this.measure.style, { position: "absolute", left: "-99999px", top: "0", whiteSpace: "nowrap", visibility: "hidden" });
+    document.body.append(this.measure);
+
+    this.bg = el("rect", { x: -W, y: -H, width: W * 3, height: H * 3, fill: "url(#m-bg)" }, this.svg);
+    // the dot grid lives on the world plane (it pans and zooms with the camera, so scene changes
+    // read as travel) but outside this.world, which the layout check treats as content
+    this.ground = el("g", { class: "m-ground" }, this.svg);
+    const span = ((this.video?.scenes?.length || 1) + 2) * 2400;
+    el("rect", { x: -W * 2, y: -H * 2, width: span + W * 4, height: H * 5, fill: `url(#${this.dotsId})` }, this.ground);
+    this.world = el("g", { class: "m-world" }, this.svg);
+    this.edgesLayer = el("g", {}, this.world);
+    this.objLayer = el("g", {}, this.world);
+    this.fxLayer = el("g", {}, this.world);
+    this.overlay = el("g", { class: "m-overlay" }, this.svg);
+    this.cam = { x: W / 2, y: H / 2, s: 1 };
+    // how far unfocused objects fade: on a dark ground 30% of a color turns to mud, so dark mode fades less
+    this.dim = parseFloat(real("var(--m-dim)")) || 0.3;
+    this.objs = new Map();
+    this.focused = new Set();
+    this.events = [];
+    this.scene = 0;
+    this.applyCam();
+    this._tick = () => this.sync();
+    gsap.ticker.add(this._tick);
+  }
+
+  destroy() {
+    gsap.ticker.remove(this._tick);
+    this.measure.remove();
+    this.svg.remove();
+  }
+
+  applyCam() {
+    const { x, y, s } = this.cam;
+    const view = `translate(${W / 2 - x * s} ${H / 2 - y * s}) scale(${s})`;
+    this.world.setAttribute("transform", view);
+    this.ground.setAttribute("transform", view);
+  }
+
+  reset() {
+    for (const layer of [this.edgesLayer, this.objLayer, this.fxLayer, this.overlay]) layer.replaceChildren();
+    this.objs.clear();
+    this.focused.clear();
+    this.events = [];
+    this.scene = 0;
+    Object.assign(this.cam, { x: W / 2, y: H / 2, s: 1 });
+    this.applyCam();
+  }
+
+  // ------------------------------------------------------------ positions
+
+  pos(id) {
+    const o = this.objs.get(id);
+    if (!o) return null;
+    return { x: gsap.getProperty(o.g, "x"), y: gsap.getProperty(o.g, "y") };
+  }
+
+  toWorld(x, y) {
+    const r = region(this.scene);
+    return { x: r.x + Number(x ?? W / 2), y: r.y + Number(y ?? H / 2) };
+  }
+
+  // Keep edges and pointers attached to whatever they connect.
+  sync() {
+    for (const o of this.objs.values()) {
+      if (o.type === "edge") this._syncEdge(o);
+      else if (o.type === "pointer") this._syncPointer(o);
+    }
+  }
+
+  _radius(o, dx, dy) {
+    if (!o) return 0;
+    if (o.type === "node") return o.r;
+    const hw = (o.w || 100) / 2, hh = (o.h || 60) / 2;
+    const k = Math.min(hw / Math.abs(dx || 1e-6), hh / Math.abs(dy || 1e-6));
+    return Math.hypot(dx * k, dy * k);
+  }
+
+  _syncEdge(e) {
+    const a = this.pos(e.from), b = this.pos(e.to);
+    if (!a || !b) return;
+    const A = this.objs.get(e.from), B = this.objs.get(e.to);
+    const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len, uy = dy / len;
+    const ra = this._radius(A, dx, dy), rb = this._radius(B, dx, dy) + (e.directed ? 6 : 0);
+    const bend = e.bend || 0, nx = -uy, ny = ux;
+    const sx = a.x + ux * ra, sy = a.y + uy * ra, ex = b.x - ux * rb, ey = b.y - uy * rb;
+    const cx = (sx + ex) / 2 + nx * bend, cy = (sy + ey) / 2 + ny * bend;
+    e.path.setAttribute("d", `M${sx},${sy} Q${cx},${cy} ${ex},${ey}`);
+    if (e.label) { e.label.setAttribute("x", cx + nx * 26); e.label.setAttribute("y", cy + ny * 26 + 14); }
+  }
+
+  _syncPointer(p) {
+    const a = this.pos(p.prev || p.target), b = this.pos(p.target);
+    // a pointer at something that doesn't exist would sit unplaced at the world origin (the
+    // top-left corner of the first scene): keep it hidden instead
+    p.g.style.visibility = a && b ? "" : "hidden";
+    if (!a || !b) return;
+    const k = p.k ?? 1;
+    const T = this.objs.get(p.target);
+    const off = ((T?.h || T?.r * 2 || 100) / 2 + 30) * (p.side === "bottom" ? 1 : -1);
+    gsap.set(p.g, { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k + off });
+  }
+
+  // ------------------------------------------------------------ object construction
+
+  _base(spec, { x, y }) {
+    const g = el("g", { class: `m-obj m-${spec.type}`, "data-id": spec.id }, this.objLayer);
+    const inner = el("g", { class: "m-inner" }, g);
+    gsap.set(g, { x, y });
+    gsap.set(inner, { scale: 0, opacity: 0, transformOrigin: "50% 50%" });
+    const o = { id: spec.id, type: spec.type, spec, g, inner, scene: this.scene };
+    this.objs.set(spec.id, o);
+    return o;
+  }
+
+  _label(parent, text, size, fill = "var(--m-ink)", weight = 650, font = "var(--m-font)") {
+    const t = el("text", { "text-anchor": "middle", "dominant-baseline": "central", fill, style: `font: ${weight} ${size}px ${font}` }, parent);
+    t.textContent = text ?? "";
+    return t;
+  }
+
+  _tag(o, text) {
+    if (!text) return;
+    const below = (o.h || o.r * 2 || 80) / 2 + 34;
+    o.tagEl = this._label(o.inner, text, TEXT.S * 0.82, "var(--m-muted)", 600);
+    o.tagEl.setAttribute("y", below);
+  }
+
+  // The focus mark: a soft glow behind the object (shown at GLOW opacity), not a ring around it.
+  _halo(o, shape) {
+    const pad = 10, look = { fill: "var(--m-glow)", filter: `url(#${this.glowId})`, opacity: 0, class: "m-halo" };
+    o.halo = shape === "circle"
+      ? el("circle", { r: o.r + pad, ...look }, o.inner)
+      : el("rect", { x: -o.w / 2 - pad, y: -o.h / 2 - pad, width: o.w + 2 * pad, height: o.h + 2 * pad, rx: 22, ...look }, o.inner);
+    o.inner.prepend(o.halo);
+  }
+
+  create(spec) {
+    if (!spec || !spec.id || !spec.type) return [];
+    const existing = this.objs.get(spec.id);
+    if (existing && !existing.removed) return [existing];
+    if (existing) this.objs.set(`${spec.id}~${Math.random().toString(36).slice(2, 7)}`, existing); // keep syncing the ghost
+    const p = this.toWorld(spec.x, spec.y);
+    const c = spec.color;
+    switch (spec.type) {
+      case "node": {
+        const o = this._base(spec, p);
+        o.r = spec.r || 58;
+        o.shape = el("circle", { r: o.r, fill: tint(c), stroke: color(c || "ink"), "stroke-width": 5 }, o.inner);
+        this._halo(o, "circle");
+        o.text = this._label(o.inner, spec.label, Math.round(o.r * 0.8));
+        this._tag(o, spec.tag);
+        return [o];
+      }
+      case "box": {
+        const o = this._base(spec, p);
+        o.w = spec.w || 170; o.h = spec.h || 120;
+        o.shape = el("rect", { x: -o.w / 2, y: -o.h / 2, width: o.w, height: o.h, rx: 18, fill: tint(c), stroke: color(c || "ink"), "stroke-width": 5 }, o.inner);
+        this._halo(o, "rect");
+        o.text = this._label(o.inner, spec.label, Math.min(TEXT.M, o.h * 0.5));
+        this._tag(o, spec.tag);
+        return [o];
+      }
+      case "text":
+      case "title": {
+        const o = this._base(spec, p);
+        const size = TEXT[spec.size] || (spec.type === "title" ? TEXT.XL : TEXT.M);
+        const words = String(spec.text || "").split(/\s+/).filter(Boolean);
+        o.words = [];
+        // kinetic titles animate word by word; labels as a single unit
+        const group = el("g", {}, o.inner);
+        let cursor = 0;
+        const widths = words.map((w) => this._textWidth(w, size, spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)"));
+        const space = size * 0.3, total = widths.reduce((a, b) => a + b, 0) + space * (words.length - 1);
+        words.forEach((w, i) => {
+          const t = this._label(group, w, size, color(c || "ink"), spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)");
+          t.setAttribute("x", -total / 2 + cursor + widths[i] / 2);
+          cursor += widths[i] + space;
+          o.words.push(t);
+        });
+        o.w = total + 30; o.h = size * 1.3;
+        this._halo(o, "rect");
+        return [o];
+      }
+      case "math": {
+        const o = this._base(spec, p);
+        o.c = { ...p };
+        o.size = TEXT[spec.size] || TEXT.L;
+        o.terms = new Map();
+        this._mathLayout(o, spec.terms || [], true);
+        this._halo(o, "rect");
+        return [o, ...o.terms.values()];
+      }
+      case "array": {
+        const o = this._base(spec, p);
+        o.c = { ...p };
+        const n = (spec.values || []).length, cell = spec.cell || 124, gap = 14;
+        o.w = n * cell + (n - 1) * gap; o.h = cell; o.slots = []; o.vals = [];
+        o.cell = cell;
+        this._halo(o, "rect");
+        const made = [o];
+        (spec.values || []).forEach((v, i) => {
+          const sx = spec.x - o.w / 2 + cell / 2 + i * (cell + gap);
+          const slot = this.create({ type: "box", id: `${spec.id}[${i}]`, x: sx, y: spec.y, w: cell, h: cell, label: "", color: spec.color, tag: spec.indices === false ? "" : String(i) })[0];
+          const val = this.create({ type: "text", id: `${spec.id}#${i}`, x: sx, y: spec.y, text: String(v), size: "M" })[0];
+          o.slots.push(slot.id); o.vals.push(val.id);
+          made.push(slot, val);
+        });
+        o.inner.style.display = "none"; // the array is its slots; its own group only holds the halo
+        return made;
+      }
+      case "tree": {
+        const L = this._treeLayout(spec);
+        const made = [];
+        for (const n of L.nodes) made.push(...this.create({ type: "node", id: n.id, x: n.x, y: n.y, label: n.label, color: n.color || spec.color, r: spec.r }));
+        for (const e of L.edges) made.push(...this.create({ type: "edge", id: `${e.from}-${e.to}`, from: e.from, to: e.to }));
+        this.objs.set(spec.id, { id: spec.id, type: "treeref", spec, scene: this.scene, members: made.map((m) => m.id), g: made[0]?.g, inner: made[0]?.inner, c: this.toWorld(spec.x, spec.y) });
+        return made;
+      }
+      case "edge": {
+        const g = el("g", { class: "m-edge", "data-id": spec.id }, this.edgesLayer);
+        const path = el("path", { fill: "none", stroke: color(c || "muted"), "stroke-width": 5, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0, "marker-end": spec.directed ? `url(#${this.arrowId})` : null }, g);
+        const o = { id: spec.id, type: "edge", spec, g, inner: g, path, from: spec.from, to: spec.to, directed: spec.directed, bend: spec.bend || 0, scene: this.scene };
+        if (spec.label != null && spec.label !== "") o.label = this._label(g, spec.label, TEXT.S * 0.85, "var(--m-muted)", 700);
+        if (o.label) gsap.set(o.label, { opacity: 0 });
+        this.objs.set(spec.id, o);
+        this._syncEdge(o);
+        return [o];
+      }
+      case "arrow": {
+        const a = this.toWorld(spec.x1, spec.y1), b = this.toWorld(spec.x2, spec.y2);
+        const g = el("g", { class: "m-edge", "data-id": spec.id }, this.edgesLayer);
+        const path = el("path", { d: `M${a.x},${a.y} L${b.x},${b.y}`, fill: "none", stroke: color(c || "ink"), "stroke-width": 6, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0, "marker-end": `url(#${this.arrowId})` }, g);
+        const o = { id: spec.id, type: "arrow", spec, g, inner: g, path, scene: this.scene };
+        this.objs.set(spec.id, o);
+        return [o];
+      }
+      case "pointer": {
+        const g = el("g", { class: "m-obj m-pointer", "data-id": spec.id }, this.objLayer);
+        const inner = el("g", { class: "m-inner" }, g);
+        const up = spec.side !== "bottom";
+        el("path", { d: up ? "M-16,-6 L16,-6 L0,14 z" : "M-16,6 L16,6 L0,-14 z", fill: color(c || "c2") }, inner);
+        const t = this._label(inner, spec.label || spec.id, TEXT.S * 0.85, color(c || "c2"), 750);
+        t.setAttribute("y", up ? -34 : 34);
+        gsap.set(inner, { scale: 0, opacity: 0, transformOrigin: "50% 50%" });
+        const o = { id: spec.id, type: "pointer", spec, g, inner, target: spec.target, side: spec.side, k: 1, w: 60, h: 60, scene: this.scene };
+        this.objs.set(spec.id, o);
+        this._syncPointer(o);
+        return [o];
+      }
+      case "plot": {
+        const o = this._base(spec, p);
+        o.w = spec.w || 900; o.h = spec.h || 520;
+        o.params = { ...(spec.params || {}) };
+        o.fn = compileFn(spec.fn, o.params);
+        const [x0, x1] = spec.x_range || [-5, 5], [y0, y1] = spec.y_range || [-5, 5];
+        o.map = (x, y) => [(-o.w / 2) + ((x - x0) / (x1 - x0)) * o.w, (o.h / 2) - ((y - y0) / (y1 - y0)) * o.h];
+        const [ax0, ay] = o.map(x0, Math.min(Math.max(0, y0), y1)), [ax1] = o.map(x1, 0);
+        const [axx, ay0] = o.map(Math.min(Math.max(0, x0), x1), y0), [, ay1] = o.map(0, y1);
+        el("line", { x1: ax0, y1: ay, x2: ax1, y2: ay, stroke: "var(--m-muted)", "stroke-width": 4 }, o.inner);
+        el("line", { x1: axx, y1: ay0, x2: axx, y2: ay1, stroke: "var(--m-muted)", "stroke-width": 4 }, o.inner);
+        o.curve = el("path", { fill: "none", stroke: color(c || "c1"), "stroke-width": 7, "stroke-linecap": "round", "stroke-linejoin": "round" }, o.inner);
+        this._halo(o, "rect");
+        this._drawPlot(o);
+        return [o];
+      }
+      case "code": {
+        const o = this._base(spec, p);
+        o.c = { ...p };
+        o.lines = [];
+        const size = TEXT[spec.size] || TEXT.S;
+        const lines = spec.lines || [];
+        o.w = Math.max(...lines.map((l) => this._textWidth(l, size, 500, "var(--m-mono)")), 200) + 60;
+        o.h = lines.length * size * 1.45 + 40;
+        el("rect", { x: -o.w / 2, y: -o.h / 2, width: o.w, height: o.h, rx: 18, fill: "var(--m-code-bg)" }, o.inner);
+        this._halo(o, "rect");
+        const made = [o];
+        lines.forEach((line, i) => {
+          const ly = -o.h / 2 + 20 + size * 1.45 * (i + 0.5);
+          const lo = this._base({ id: `${spec.id}:${i + 1}`, type: "line" }, { x: p.x, y: p.y + ly });
+          lo.w = o.w - 20; lo.h = size * 1.4;
+          this._halo(lo, "rect");
+          const t = el("text", { x: -o.w / 2 + 30 - 0, y: 0, "dominant-baseline": "central", fill: "var(--m-code-ink)", style: `font: 500 ${size}px var(--m-mono); white-space: pre` }, lo.inner);
+          t.textContent = line;
+          t.setAttribute("x", -lo.w / 2 + 20);
+          lo.text = t;
+          lo.isLine = true;
+          made.push(lo);
+          o.lines.push(lo.id);
+        });
+        return made;
+      }
+      default:
+        return [];
+    }
+  }
+
+  _textWidth(text, size, weight = 650, font = "var(--m-font)") {
+    this.measure.style.font = `${weight} ${size}px ${getComputedStyle(this.host).getPropertyValue(font.slice(4, -1)) || "sans-serif"}`;
+    this.measure.textContent = text;
+    return this.measure.getBoundingClientRect().width || text.length * size * 0.55;
+  }
+
+  _mathWidth(tex, size) {
+    const m = texSvg(tex, size);
+    if (m) return { w: m.w, h: m.h };
+    this.measure.style.font = `${size}px serif`;
+    if (window.katex) {
+      try { window.katex.render(tex, this.measure, { throwOnError: false }); } catch { this.measure.textContent = tex; }
+    } else this.measure.textContent = tex;
+    const r = this.measure.getBoundingClientRect();
+    return { w: r.width || tex.length * size * 0.5, h: r.height || size * 1.3 };
+  }
+
+  // Lay math terms out left to right around the equation's center. Existing terms keep their
+  // element and glide to their new slot; new terms are created hidden and enter on the action.
+  _mathLayout(o, terms, initial) {
+    const gap = o.size * 0.22;
+    const sizes = terms.map((t) => this._mathWidth(t.tex, o.size));
+    const total = sizes.reduce((a, s) => a + s.w, 0) + gap * Math.max(0, terms.length - 1);
+    const base = this.pos(o.id) || { x: 0, y: 0 };
+    let cx = -total / 2;
+    const plan = [];
+    terms.forEach((t, i) => {
+      const tid = `${o.id}.${t.id}`;
+      const dx = cx + sizes[i].w / 2;
+      const x = base.x + dx, y = base.y;
+      cx += sizes[i].w + gap;
+      let term = this.objs.get(tid);
+      if (term && term.removed) term = null;
+      const fresh = !term;
+      if (!fresh && term.tex !== t.tex) plan.retex = (plan.retex || []).concat([{ term, tex: t.tex, color: t.color, size: sizes[i] }]);
+      if (fresh) {
+        term = this._base({ id: tid, type: "term" }, { x, y });
+        term.tex = t.tex;
+        term.w = sizes[i].w; term.h = sizes[i].h;
+        const m = texSvg(t.tex, o.size);
+        if (m) {
+          term.svg = m.svg;
+          m.svg.style.color = color(t.color || "ink");
+          term.inner.append(m.svg);
+          term.size = o.size;
+          this._halo(term, "rect");
+          o.terms.set(tid, term);
+          plan.push({ term, x, y, fresh, fx: () => (this.pos(o.id)?.x ?? x - dx) + dx, fy: () => this.pos(o.id)?.y ?? y });
+          return;
+        }
+        const fo = el("foreignObject", { x: -sizes[i].w / 2 - 10, y: -sizes[i].h / 2 - 6, width: sizes[i].w + 20, height: sizes[i].h + 12 }, term.inner);
+        const div = document.createElement("div");
+        div.className = "m-math";
+        div.style.cssText = `font-size:${o.size}px; color:${color(t.color || "ink")}; text-align:center; line-height:${sizes[i].h + 12}px`;
+        if (window.katex) { try { window.katex.render(t.tex, div, { throwOnError: false }); } catch { div.textContent = t.tex; } }
+        else div.textContent = t.tex;
+        fo.append(div);
+        term.w = sizes[i].w; term.h = sizes[i].h;
+        term.tex = t.tex; term.fo = fo; term.div = div;
+        this._halo(term, "rect");
+        o.terms.set(tid, term);
+      }
+      plan.push({ term, x, y, fresh, fx: () => (this.pos(o.id)?.x ?? x - dx) + dx, fy: () => this.pos(o.id)?.y ?? y });
+    });
+    o.w = total + 40; o.h = Math.max(...sizes.map((s) => s.h), o.size) + 20;
+    return plan;
+  }
+
+  _drawPlot(o) {
+    const [x0, x1] = o.spec.x_range || [-5, 5], [y0, y1] = o.spec.y_range || [-5, 5];
+    let d = "", pen = false;
+    for (let i = 0; i <= 240; i++) {
+      const x = x0 + ((x1 - x0) * i) / 240, y = o.fn(x, o.params);
+      if (!Number.isFinite(y) || y < y0 - (y1 - y0) || y > y1 + (y1 - y0)) { pen = false; continue; }
+      const [px, py] = o.map(x, Math.max(y0 - 0.02 * (y1 - y0), Math.min(y1 + 0.02 * (y1 - y0), y)));
+      d += `${pen ? "L" : "M"}${px.toFixed(1)},${py.toFixed(1)}`;
+      pen = true;
+    }
+    o.curve.setAttribute("d", d);
+  }
+
+  _treeLayout(spec) {
+    const nodes = [], edges = [];
+    let leaf = 0, depthMax = 0;
+    const walk = (n, depth, parent) => {
+      if (!n) return null;
+      const node = { id: String(n.id ?? n.label), label: String(n.label ?? n.id), depth, color: n.color };
+      nodes.push(node);
+      depthMax = Math.max(depthMax, depth);
+      if (parent) edges.push({ from: parent.id, to: node.id });
+      const kids = (n.children || []).filter(Boolean);
+      if (!kids.length) node.lx = leaf++;
+      else {
+        const placed = kids.map((k) => walk(k, depth + 1, node));
+        node.lx = placed.reduce((a, m) => a + m.lx, 0) / placed.length;
+      }
+      return node;
+    };
+    walk(spec.root, 0, null);
+    const w = spec.w || 1200, h = spec.h || 640;
+    for (const n of nodes) {
+      n.x = (spec.x ?? W / 2) + (leaf <= 1 ? 0 : (n.lx / (leaf - 1) - 0.5) * w);
+      n.y = (spec.y ?? H / 2) + (depthMax === 0 ? 0 : (n.depth / depthMax - 0.5) * h);
+    }
+    return { nodes, edges };
+  }
+
+  // ------------------------------------------------------------ tweens
+
+  _enter(tl, objs, t, big = false) {
+    objs = objs.filter((o) => o && o.type !== "treeref");
+    let k = 0;
+    for (const o of objs) {
+      const at = t + k * STAGGER;
+      if (o.type === "edge" || o.type === "arrow") {
+        // the arrowhead is a marker, which the dash doesn't hide: the path stays invisible until it draws
+        tl.fromTo(o.path, { opacity: 0 }, { opacity: 1, duration: FR, immediateRender: false }, at + STAGGER);
+        tl.fromTo(o.path, { attr: { "stroke-dashoffset": 1 } }, { attr: { "stroke-dashoffset": 0 }, duration: DUR.standard, ease: "power2.out", immediateRender: false }, at + STAGGER);
+        if (o.label) tl.fromTo(o.label, { opacity: 0 }, { opacity: 1, duration: DUR.small, immediateRender: false }, at + DUR.standard * 0.6);
+      } else if (o.words?.length > 1 || o.type === "title") {
+        tl.set(o.inner, { opacity: 1, scale: 1 }, at);
+        o.words.forEach((w, i) => tl.fromTo(w, { opacity: 0, y: 44, transformOrigin: "50% 50%" },
+          { opacity: 1, y: 0, duration: big ? DUR.big * 0.8 : DUR.standard, ease: EASE.enter, immediateRender: false }, at + i * STAGGER * 1.4));
+      } else {
+        tl.fromTo(o.inner, { scale: 0.6, opacity: 0 }, { scale: 1, opacity: 1, duration: big ? DUR.big * 0.7 : DUR.standard, ease: EASE.enter, immediateRender: false }, at);
+      }
+      k++;
+    }
+    return t + k * STAGGER + DUR.standard;
+  }
+
+  // Travel along an arc and land (a spring for swaps). The start is read when the tween starts.
+  // x, y may be functions: they're read when the move starts, so targets that depend on where
+  // things are at that moment (an equation's current spot) stay correct when a whole stretch
+  // is built ahead of playback.
+  _arcMove(tl, o, x0, y0, t, dur, lift = 0.22, ease = EASE.move) {
+    const st = { k: 0 };
+    let from = null, x = 0, y = 0;
+    const begin = () => {
+      from = { x: gsap.getProperty(o.g, "x"), y: gsap.getProperty(o.g, "y") };
+      x = typeof x0 === "function" ? x0() : x0; y = typeof y0 === "function" ? y0() : y0;
+    };
+    tl.fromTo(st, { k: 0 }, {
+      k: 1, duration: dur, ease, immediateRender: false,
+      onStart: begin,
+      onUpdate: () => {
+        if (!from) begin();
+        const k = st.k, dx = x - from.x, dy = y - from.y, len = Math.hypot(dx, dy);
+        const cx = (from.x + x) / 2 + (-dy / (len || 1)) * len * lift, cy = (from.y + y) / 2 + (dx / (len || 1)) * len * lift - len * 0.05;
+        const u = 1 - k;
+        gsap.set(o.g, { x: u * u * from.x + 2 * u * k * cx + k * k * x, y: u * u * from.y + 2 * u * k * cy + k * k * y });
+      },
+    }, t);
+    return t + dur;
+  }
+
+  _squashLabel(tl, textEl, text, t) {
+    if (!textEl) return;
+    tl.to(textEl, { scaleY: 0, transformOrigin: "50% 50%", duration: 5 * FR, ease: "power2.in" }, t);
+    tl.call(() => { textEl.textContent = text; }, null, t + 5 * FR);
+    tl.to(textEl, { scaleY: 1, duration: 10 * FR, ease: EASE.enter }, t + 5 * FR);
+  }
+
+  _pulse(tl, o, t, k = 1.1) {
+    tl.to(o.inner, { scale: k, duration: 6 * FR, ease: "power2.out", transformOrigin: "50% 50%" }, t);
+    tl.to(o.inner, { scale: 1, duration: 14 * FR, ease: "power2.out" }, t + 6 * FR);
+  }
+
+  // A composite object's parts and center (build-time bookkeeping for group moves).
+  _group(id) {
+    const o = this.objs.get(id);
+    if (!o || o.removed) return null;
+    const live = (ids) => ids.map((m) => this.objs.get(m)).filter((m) => m && !m.removed && m.type !== "edge");
+    if (o.type === "treeref") return {
+      parts: live(o.members), c: o.c,
+      set: (x, y, lx, ly) => { o.c = { x, y }; o.spec = { ...o.spec, x: lx, y: ly }; },
+    };
+    if (o.type === "array") return { parts: [o, ...live(o.slots), ...live(o.vals)], c: o.c, set: (x, y) => { o.c = { x, y }; } };
+    if (o.type === "math") return { parts: [o, ...o.terms.values()], c: o.c, set: (x, y) => { o.c = { x, y }; } };
+    if (o.type === "code") return { parts: [o, ...live(o.lines || [])], c: o.c, set: (x, y) => { o.c = { x, y }; } };
+    return null;
+  }
+
+  _resolve(id) {
+    const direct = this.objs.get(id);
+    if (direct && !direct.removed) return [direct];
+    const o = this.objs.get(String(id).split(/[[#:.]/)[0]);
+    if (o?.type === "treeref") return o.members.map((m) => this.objs.get(m)).filter((m) => m && !m.removed);
+    return [];
+  }
+
+  // Dim everything in view except the targets (~30%), ring the targets.
+  _focus(tl, ids, t) {
+    const targets = new Set(), quiet = new Set(); // quiet: lit but no ring of their own
+    for (const id of ids || []) for (const o of this._resolve(id)) {
+      targets.add(o);
+      if (o.type === "array") o.slots.concat(o.vals).forEach((s) => targets.add(this.objs.get(s)));
+      if (o.type === "math") o.terms.forEach((m) => { targets.add(m); quiet.add(m); });
+      if (o.type === "edge") { targets.add(this.objs.get(o.from)); targets.add(this.objs.get(o.to)); }
+    }
+    // a focused code line keeps its block's dark ground at full strength, or its text loses contrast
+    for (const o of [...targets]) if (o?.isLine) { const block = this.objs.get(o.id.replace(/:\d+$/, "")); if (block) { targets.add(block); quiet.add(block); } }
+    // array slots light up their value too, and the other way round
+    for (const o of [...targets]) {
+      const m = /^(.*)\[(\d+)\]$/.exec(o?.id || "");
+      if (m) { const arr = this.objs.get(m[1]); const v = arr?.vals?.[Number(m[2])]; if (v) targets.add(this.objs.get(v)); }
+    }
+    for (const o of this.objs.values()) {
+      if (!o.g || o.type === "treeref" || o.type === "array" || o.removed) continue;
+      const on = targets.has(o);
+      const edgeOn = (o.type === "edge") && targets.has(this.objs.get(o.from)) && targets.has(this.objs.get(o.to));
+      tl.to(o.g, { opacity: !targets.size || on || edgeOn ? 1 : this.dim, duration: 9 * FR, ease: "power2.out" }, t);
+      if (o.halo) tl.to(o.halo, { opacity: on && !quiet.has(o) ? GLOW : 0, duration: 9 * FR, ease: "power2.out" }, t);
+      if (o.type === "edge") tl.to(o.path, { attr: { "stroke-width": edgeOn ? 8 : 5 }, duration: 9 * FR }, t);
+    }
+    let k = 0;
+    for (const o of targets) if (o?.inner && o.type !== "edge" && o.type !== "array" && !quiet.has(o) && k < 8) this._pulse(tl, o, t + STAGGER * k++, 1.08);
+    this.focused = targets;
+    return t + 20 * FR;
+  }
+
+  _camTo(tl, x, y, s, t, dur = DUR.big, ease = EASE.cam) {
+    // function values are evaluated when the move starts (GSAP's lazy init)
+    tl.to(this.cam, { x, y, s, duration: dur, ease, onUpdate: () => this.applyCam() }, t);
+    return t + dur;
+  }
+
+  _bbox(ids) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const id of ids) for (const o of this._resolve(id)) {
+      const p = this.pos(o.id);
+      if (!p) continue;
+      const w = (o.w || o.r * 2 || 120) / 2, h = (o.h || o.r * 2 || 120) / 2;
+      x0 = Math.min(x0, p.x - w); x1 = Math.max(x1, p.x + w); y0 = Math.min(y0, p.y - h); y1 = Math.max(y1, p.y + h);
+    }
+    return Number.isFinite(x0) ? { x0, y0, x1, y1 } : null;
+  }
+
+  _burst(tl, o, t) {
+    const r = (o.r || Math.max(o.w || 100, o.h || 100) / 2) + 10;
+    for (let i = 0; i < 2; i++) {
+      const ring = el("circle", { r, fill: "none", stroke: "var(--m-focus)", "stroke-width": 10, opacity: 0 }, this.fxLayer);
+      tl.fromTo(ring, { attr: { r }, opacity: 0.95 }, {
+        attr: { r: r * 2.1 }, opacity: 0, duration: 22 * FR, ease: "expo.out", immediateRender: false,
+        onStart: () => { const p = this.pos(o.id); if (p) { ring.setAttribute("cx", p.x); ring.setAttribute("cy", p.y); } },
+      }, t + i * 5 * FR);
+    }
+  }
+
+  // ------------------------------------------------------------ actions
+
+  // Build one beat's actions into `tl`. `times[i]` is when action i fires (seconds, beat-relative).
+  // `offset` places the beat on a longer timeline (the filmstrip); live playback uses 0.
+  addActions(tl, beat, times, beatIndex = 0, offset = 0) {
+    let t = offset, end = offset, payoff = false;
+    (beat.actions || []).forEach((a, i) => {
+      t = Number.isFinite(times[i]) ? offset + times[i] : t;
+      const done = this.act(tl, a, t);
+      const ids = a.ids || (a.objs || []).map((o) => o.id).concat([a.id, a.obj?.id, a.a, a.b, a.array].filter(Boolean));
+      this.events.push({ at: t, end: done, beat: beatIndex, do: a.do, ids, word: a.at || "" });
+      if (a.do === "payoff") payoff = true;
+      end = Math.max(end, done);
+      t = Math.max(t, done - (done - t) * 0.3); // the next unanchored move starts before this one finishes
+    });
+    return { payoff, end };
+  }
+
+  act(tl, a, t) {
+    const size = DUR[a.size] || DUR.standard;
+    switch (a.do) {
+      case "add": {
+        const specs = a.objs || (a.obj ? [a.obj] : []);
+        const made = specs.flatMap((s) => this.create(s));
+        return this._enter(tl, made, t, this.video?.scenes?.[this.scene]?.kind === "hook");
+      }
+      case "move": {
+        const group = this._group(a.id);
+        const p = this.toWorld(a.x, a.y);
+        if (group) {
+          // the whole tree / array / equation / code block travels, keeping its layout
+          const dx = p.x - group.c.x, dy = p.y - group.c.y;
+          group.parts.forEach((m, k) => this._arcMove(tl, m, () => this.pos(m.id).x + dx, () => this.pos(m.id).y + dy, t + Math.min(k, 6) * FR, DUR.big * 0.9, a.arc ?? 0.15));
+          group.set(p.x, p.y, a.x, a.y);
+          return t + DUR.big;
+        }
+        const o = this._resolve(a.id)[0];
+        if (!o) return t;
+        return this._arcMove(tl, o, p.x, p.y, t, size, a.arc ?? 0.22);
+      }
+      case "swap": {
+        if (a.array != null) {
+          const arr = this.objs.get(a.array);
+          if (!arr) return t;
+          const i = Number(a.i), j = Number(a.j);
+          const vi = this.objs.get(arr.vals[i]), vj = this.objs.get(arr.vals[j]);
+          const si = arr.slots[i], sj = arr.slots[j];
+          if (!vi || !vj || !this.pos(si) || !this.pos(sj)) return t;
+          this._arcMove(tl, vi, () => this.pos(sj).x, () => this.pos(sj).y, t, DUR.big * 0.8, 0.35, EASE.spring);
+          this._arcMove(tl, vj, () => this.pos(si).x, () => this.pos(si).y, t + 2 * FR, DUR.big * 0.8, 0.35, EASE.spring);
+          [arr.vals[i], arr.vals[j]] = [arr.vals[j], arr.vals[i]];
+          return t + DUR.big;
+        }
+        const A = this._resolve(a.a)[0], B = this._resolve(a.b)[0];
+        if (!A || !B) return t;
+        let pa = null, pb = null;
+        tl.call(() => { pa = this.pos(A.id); pb = this.pos(B.id); }, null, t);
+        const st = { k: 0 };
+        tl.fromTo(st, { k: 0 }, {
+          k: 1, duration: DUR.big * 0.8, ease: EASE.spring, immediateRender: false,
+          onUpdate: () => {
+            if (!pa) { pa = this.pos(A.id); pb = this.pos(B.id); }
+            const k = st.k, u = 1 - k, mx = (pa.x + pb.x) / 2, my = (pa.y + pb.y) / 2, lift = Math.hypot(pb.x - pa.x, pb.y - pa.y) * 0.35;
+            gsap.set(A.g, { x: u * u * pa.x + 2 * u * k * mx + k * k * pb.x, y: u * u * pa.y + 2 * u * k * (my - lift) + k * k * pb.y });
+            gsap.set(B.g, { x: u * u * pb.x + 2 * u * k * mx + k * k * pa.x, y: u * u * pb.y + 2 * u * k * (my + lift) + k * k * pa.y });
+          },
+        }, t);
+        return t + DUR.big;
+      }
+      case "set": {
+        const arr = this.objs.get(a.array);
+        const v = arr && this.objs.get(arr.vals[Number(a.i)]);
+        if (!v) return t;
+        this._squashLabel(tl, v.words[0], String(a.value), t);
+        this._pulse(tl, this.objs.get(arr.slots[Number(a.i)]), t, 1.12);
+        return t + DUR.standard;
+      }
+      case "morph": {
+        const o = this._resolve(a.id)[0];
+        if (!o) return t;
+        if (a.label != null && !o.text && (o.type === "node" || o.type === "box")) o.text = this._label(o.inner, "", Math.round((o.r || o.h / 2 || 50) * 0.8));
+        if (a.label != null && o.text) this._squashLabel(tl, o.text, String(a.label), t);
+        if (a.text != null && o.words?.[0]) { this._squashLabel(tl, o.words[0], String(a.text), t); o.words.slice(1).forEach((w) => tl.to(w, { opacity: 0, duration: 6 * FR }, t)); }
+        if (a.color && o.shape) {
+          tl.fromTo(o.shape, { attr: realAttr({ fill: o.shape.getAttribute("fill"), stroke: o.shape.getAttribute("stroke") }) }, { attr: realAttr({ fill: tint(a.color), stroke: color(a.color) }), duration: DUR.standard, ease: "power2.out", immediateRender: false }, t);
+          o.shape.dataset.fill = tint(a.color);
+        }
+        if (a.color && o.isLine) {
+          // a code line lights up in the concept color: a translucent band of it slides in behind the
+          // line, and the text stays the block's light ink so it reads on the dark ground. "ink" or
+          // "muted" turns the highlight off.
+          if (!o.band) { o.band = el("rect", { x: -o.w / 2, y: -o.h / 2, width: o.w, height: o.h, rx: 8, opacity: 0 }, o.inner); o.inner.prepend(o.band); }
+          if (a.color === "ink" || a.color === "muted") tl.to(o.band, { opacity: 0, duration: DUR.small }, t);
+          else {
+            tl.set(o.band, { attr: { fill: real(color(a.color)) } }, t);
+            tl.fromTo(o.band, { attr: { width: 0 }, opacity: 0.38 }, { attr: { width: o.w }, opacity: 0.38, duration: DUR.standard, ease: "power3.out", immediateRender: false }, t);
+          }
+        }
+        if (a.color && o.words) o.words.forEach((w) => tl.to(w, { attr: { fill: real(color(a.color)) }, duration: DUR.standard }, t));
+        if (a.tag != null && o.tagEl) this._squashLabel(tl, o.tagEl, String(a.tag), t);
+        if ((a.w || a.h) && o.type === "box") {
+          o.w = a.w || o.w; o.h = a.h || o.h;
+          tl.to(o.shape, { attr: { x: -o.w / 2, y: -o.h / 2, width: o.w, height: o.h }, duration: DUR.standard, ease: EASE.move }, t);
+        }
+        if (a.r && o.type === "node") { o.r = a.r; tl.to(o.shape, { attr: { r: a.r }, duration: DUR.standard, ease: EASE.move }, t); }
+        if (a.x != null || a.y != null) { const p = this.toWorld(a.x ?? (this.pos(o.id).x - region(this.scene).x), a.y ?? (this.pos(o.id).y - region(this.scene).y)); this._arcMove(tl, o, p.x, p.y, t, size); }
+        return t + DUR.standard;
+      }
+      case "focus":
+        return this._focus(tl, a.ids || [a.id], t);
+      case "unfocus":
+        return this._focus(tl, [], t);
+      case "camera": {
+        if (a.reset || a.scene != null) {
+          // "scene" is the 1-based scene number, as storyboards count them
+          const r = region(a.scene != null ? Math.max(0, Number(a.scene) - 1) : this.scene);
+          return this._camTo(tl, r.x + W / 2, r.y + H / 2, 1, t, a.scene != null ? DUR.big : DUR.big * 0.8);
+        }
+        const ids = a.focus || a.ids || [];
+        if (!ids.some((id) => this._resolve(id).length)) return t;
+        let b = null;
+        const box = () => (b = this._bbox(ids) || b || { x0: this.cam.x - 200, x1: this.cam.x + 200, y0: this.cam.y - 200, y1: this.cam.y + 200 });
+        return this._camTo(tl,
+          () => { box(); return (b.x0 + b.x1) / 2; },
+          () => (b.y0 + b.y1) / 2,
+          () => Math.max(1, Math.min(a.zoom || 2.2, W / (b.x1 - b.x0 + 160), H / (b.y1 - b.y0 + 160))),
+          t, DUR.big * 0.9);
+      }
+      case "math": {
+        const o = this.objs.get(a.id);
+        if (!o || o.type !== "math") return t;
+        const keep = new Set((a.terms || []).map((x) => `${o.id}.${x.id}`));
+        const plan = this._mathLayout(o, a.terms || [], false);
+        for (const [tid, term] of o.terms) if (!keep.has(tid)) { this._exit(tl, term, t); term.removed = true; o.terms.delete(tid); }
+        let k = 0;
+        for (const p of plan) {
+          if (p.fresh) this._enter(tl, [p.term], t + DUR.small + STAGGER * k++);
+          else this._arcMove(tl, p.term, p.fx, p.fy, t + STAGGER * k++, DUR.big * 0.8, 0.3);
+        }
+        for (const r of plan.retex || []) {
+          // same term, new content (c becomes 13): squash, swap the glyphs, spring back
+          const { term, tex, size } = r;
+          term.tex = tex;
+          tl.to(term.inner, { scaleY: 0, duration: 5 * FR, ease: "power2.in", transformOrigin: "50% 50%" }, t);
+          tl.call(() => {
+            if (term.svg) {
+              const m = texSvg(tex, term.size);
+              if (m) { m.svg.style.color = r.color ? color(r.color) : term.svg.style.color; term.svg.replaceWith(m.svg); term.svg = m.svg; }
+              return;
+            }
+            if (window.katex) { try { window.katex.render(tex, term.div, { throwOnError: false }); } catch { term.div.textContent = tex; } }
+            else term.div.textContent = tex;
+            if (r.color) term.div.style.color = color(r.color);
+            term.fo.setAttribute("x", -size.w / 2 - 10); term.fo.setAttribute("y", -size.h / 2 - 6);
+            term.fo.setAttribute("width", size.w + 20); term.fo.setAttribute("height", size.h + 12);
+            term.div.style.lineHeight = `${size.h + 12}px`;
+          }, null, t + 5 * FR);
+          tl.to(term.inner, { scaleY: 1, duration: 12 * FR, ease: EASE.enter }, t + 5 * FR);
+          term.w = size.w; term.h = size.h;
+        }
+        return t + DUR.big;
+      }
+      case "param": {
+        const o = this.objs.get(a.id);
+        if (!o || o.type !== "plot") return t;
+        tl.to(o.params, { ...a.params, duration: a.duration || DUR.big * 1.4, ease: "power2.inOut", onUpdate: () => this._drawPlot(o) }, t);
+        return t + (a.duration || DUR.big * 1.4);
+      }
+      case "relayout": {
+        const ref = this.objs.get(a.id);
+        if (!ref) return t;
+        const spec = { ...ref.spec, root: a.root };
+        const L = this._treeLayout(spec);
+        const want = new Set(L.nodes.map((n) => n.id));
+        const wantEdges = new Set(L.edges.map((e) => `${e.from}-${e.to}`));
+        let k = 0;
+        for (const n of L.nodes) {
+          const ex = this.objs.get(n.id);
+          if (ex && !ex.removed) {
+            const p = this.toWorld(n.x, n.y);
+            this._arcMove(tl, ex, p.x, p.y, t + STAGGER * k++, DUR.big * 0.85, 0.25);
+            if (ex.text && ex.text.textContent !== n.label) this._squashLabel(tl, ex.text, n.label, t);
+          } else this._enter(tl, this.create({ type: "node", id: n.id, x: n.x, y: n.y, label: n.label, color: n.color || spec.color }), t + DUR.small);
+        }
+        for (const m of ref.members) {
+          const o = this.objs.get(m);
+          if (!o) continue;
+          if (!o.removed && ((o.type === "node" && !want.has(m)) || (o.type === "edge" && !wantEdges.has(m)))) { this._exit(tl, o, t); o.removed = true; }
+        }
+        const made = [];
+        for (const e of L.edges) { const id = `${e.from}-${e.to}`; const ex = this.objs.get(id); if (!ex || ex.removed) made.push(...this.create({ type: "edge", id, from: e.from, to: e.to })); }
+        this._enter(tl, made, t + DUR.big * 0.6);
+        ref.spec = spec;
+        ref.c = this.toWorld(spec.x, spec.y);
+        ref.members = [...want, ...wantEdges];
+        return t + DUR.big;
+      }
+      case "pointer": {
+        const p = this.objs.get(a.id);
+        if (!p || p.type !== "pointer") return t;
+        const st = p;
+        tl.call(() => { st.prev = st.target; st.target = a.target; st.k = 0; }, null, t);
+        tl.to(st, { k: 1, duration: DUR.standard, ease: EASE.move }, t);
+        return t + DUR.standard;
+      }
+      case "payoff": {
+        const o = this._resolve(a.id)[0];
+        if (!o) return t;
+        tl.to(o.inner, { scale: 1.32, duration: 7 * FR, ease: "power3.out", transformOrigin: "50% 50%" }, t);
+        tl.to(o.inner, { scale: 1, duration: 28 * FR, ease: EASE.snap }, t + 7 * FR);
+        if (o.shape) tl.to(o.shape, { attr: { fill: real(`var(--m-${COLOR_KEYS.includes(a.color) ? a.color : "c3"}-soft)`) }, duration: 8 * FR }, t);
+        if (o.halo) tl.to(o.halo, { opacity: GLOW, duration: 6 * FR }, t);
+        this._burst(tl, o, t + 4 * FR);
+        return t + 35 * FR;
+      }
+      case "exit": {
+        const o = this._resolve(a.id)[0];
+        if (!o) return t;
+        this._exit(tl, o, t);
+        o.removed = true;
+        return t + DUR.standard;
+      }
+      default:
+        return t;
+    }
+  }
+
+  _exit(tl, o, t) {
+    const target = o.type === "edge" || o.type === "arrow" ? o.g : o.inner;
+    tl.to(target, { scale: 1.06, duration: 4 * FR, ease: "power1.out", transformOrigin: "50% 50%" }, t); // anticipation
+    tl.to(target, { scale: 0, opacity: 0, duration: 10 * FR, ease: EASE.exit }, t + 4 * FR);
+  }
+
+  // ------------------------------------------------------------ scenes
+
+  // The camera moves to the scene's region. With a heading, it's a section break: the heading
+  // whips through in kinetic type while parallax layers slide. Returns the timeline end time.
+  enterScene(tl, si, t = 0, { instant = false } = {}) {
+    const prev = this.scene;
+    this.scene = si;
+    const r = region(si);
+    // the focus state belongs to the scene that's ending
+    for (const o of this.objs.values()) if (o.g && o.type !== "treeref") tl.set(o.g, { opacity: 1 }, t);
+    for (const o of this.objs.values()) if (o.halo) tl.set(o.halo, { opacity: 0 }, t);
+    this.focused.clear();
+    if (instant || si === 0 && prev === 0) {
+      tl.set(this.cam, { x: r.x + W / 2, y: r.y + H / 2, s: 1, onComplete: () => this.applyCam() }, t);
+      tl.call(() => this.applyCam(), null, t);
+      return t;
+    }
+    const heading = this.video?.scenes?.[si]?.heading || "";
+    const card = el("g", { opacity: 0 }, this.overlay);
+    const band = el("rect", { x: -W, y: H / 2 - 110, width: W * 3, height: 220, fill: "var(--m-band)" }, card);
+    const label = this._label(card, heading, TEXT.L, "var(--m-band-ink)", 750, "var(--m-display)");
+    label.setAttribute("x", W / 2); label.setAttribute("y", H / 2);
+    tl.set(card, { opacity: 1 }, t);
+    tl.fromTo(band, { x: W * 1.2, skewX: -18 }, { x: 0, skewX: 0, duration: 12 * FR, ease: "expo.out", immediateRender: false }, t);
+    tl.fromTo(label, { x: W * 0.6, opacity: 0 }, { x: 0, opacity: 1, duration: 14 * FR, ease: EASE.enter, immediateRender: false }, t + 3 * FR);
+    // camera whip with a little zoom-out at the midpoint, parallax follows the camera
+    tl.to(this.cam, { s: 0.82, duration: 12 * FR, ease: "power2.in", onUpdate: () => this.applyCam() }, t);
+    tl.to(this.cam, { x: r.x + W / 2, y: r.y + H / 2, duration: 26 * FR, ease: EASE.cam, onUpdate: () => this.applyCam() }, t + 4 * FR);
+    tl.to(this.cam, { s: 1, duration: 16 * FR, ease: "expo.out", onUpdate: () => this.applyCam() }, t + 24 * FR);
+    tl.to(label, { x: -W * 0.5, opacity: 0, duration: 12 * FR, ease: "expo.in" }, t + 30 * FR);
+    tl.to(band, { x: -W * 1.4, skewX: 18, duration: 12 * FR, ease: "expo.in" }, t + 32 * FR);
+    tl.set(card, { opacity: 0 }, t + 44 * FR);
+    tl.call(() => card.remove(), null, t + 45 * FR);
+    this.events.push({ at: t, beat: -1, do: "section", ids: [], word: heading });
+    return t + 46 * FR;
+  }
+}
+
+// ---------------------------------------------------------------- timing helpers
+
+const norm = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+
+// Word start times (s) for a narration when the voice gave none: ~150 words/min, longer words
+// and punctuation take longer.
+export function estimateWords(narration, wpm = 150) {
+  const words = narration.split(/\s+/).filter(Boolean);
+  const weight = (w) => 1 + w.length * 0.35 + (/[.!?]["')]?$/.test(w) ? 2.2 : /[,;:—]$/.test(w) ? 1.1 : 0);
+  const total = words.reduce((a, w) => a + weight(w), 0) || 1;
+  const duration = (words.length / wpm) * 60 + 0.25;
+  let acc = 0;
+  const starts = words.map((w) => { const s = (acc / total) * duration; acc += weight(w); return s; });
+  return { starts, duration };
+}
+
+// When each action fires: the first word of its `at` phrase, plus an optional offset.
+export function actionTimes(beat, starts) {
+  const words = beat.narration.split(/\s+/).filter(Boolean).map(norm);
+  return (beat.actions || []).map((a) => {
+    if (!a.at) return NaN;
+    const phrase = String(a.at).split(/\s+/).map(norm).filter(Boolean);
+    let at = -1;
+    for (let i = 0; phrase.length && i + phrase.length <= words.length && at < 0; i++) if (phrase.every((p, k) => words[i + k] === p)) at = i;
+    if (at < 0 && phrase.length) at = words.indexOf(phrase[0]);
+    if (at < 0) return NaN;
+    return Math.max(0, (starts[at] ?? 0) + Number(a.offset || 0));
+  });
+}
+
+export const POST_REVEAL = 0.8;
+export const SCENE_GAP = 0.25;

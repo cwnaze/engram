@@ -7,10 +7,13 @@
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='13' fill='%23e4572e'/><circle cx='16' cy='16' r='5' fill='%23fbf7ef'/></svg>">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400..700;1,9..144,400..600&family=Manrope:wght@400..700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400..800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css">
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js"></script>
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/contrib/auto-render.min.js"></script>
+  <script>window.MathJax = { svg: { fontCache: "none" }, startup: { typeset: false }, options: { enableMenu: false } };</script>
+  <script src="vendor/mathjax-tex-svg-full.js"></script>
+  <script src="vendor/gsap.min.js"></script>
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -20,6 +23,10 @@
     <div class="side-section" id="plans-section" hidden>
       <div class="side-label">Study plans</div>
       <nav id="plan-list" class="lesson-list"></nav>
+    </div>
+    <div class="side-section" id="jobs-section" hidden>
+      <div class="side-label">Generating</div>
+      <nav id="job-list" class="lesson-list" aria-live="polite"></nav>
     </div>
     <div class="side-section">
       <div class="side-label">Lessons</div>

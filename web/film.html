@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>engram film</title>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400..800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js"></script>
+  <script>window.MathJax = { svg: { fontCache: "none" }, startup: { typeset: false }, options: { enableMenu: false } };</script>
+  <script src="vendor/mathjax-tex-svg-full.js"></script>
+  <script src="vendor/gsap.min.js"></script>
+  <link rel="stylesheet" href="app.css">
+  <style>html, body { margin: 0; background: #000; display: block; } #film { width: 100vw; height: 56.25vw; }</style>
+</head>
+<body>
+  <div id="film"></div>
+  <script type="module">import { mountFilm } from "./film.js"; mountFilm().catch((e) => { window.__filmError = String(e && e.stack || e); });</script>
+</body>
+</html>

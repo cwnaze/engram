@@ -185,7 +185,9 @@ def resolve(plan: Plan) -> dict:
     sessions.sort(key=lambda x: (x["start"] is None, x["start"] or ""))
     lessons = []
     for l in plan.lessons:
-        lessons.append({**l.model_dump(), "done": progress.get(l.lesson_id, []) if l.lesson_id else []})
+        lessons.append({**l.model_dump(), "done": progress.get(l.lesson_id, []) if l.lesson_id else [],
+                        "stage": STAGES.get((plan.id, l.key), ""),
+                        "progress": lessons_mod.stage_progress(STAGES.get((plan.id, l.key), "")) if l.status == "generating" else 0})
     exam_date = parse_time(plan.exam.date) if plan.exam and plan.exam.date else None
     return {
         **plan.model_dump(),
@@ -194,6 +196,7 @@ def resolve(plan: Plan) -> dict:
         "exam_days": (exam_date.date() - today).days if exam_date else None,
         "cards": srs.plan_card_stats(plan.id),
         "secretary": bool(events) or secretary.status().get("connected", False),
+        "building": plan.id in BUILDING,
         "lesson_index": {k: v.lesson_id for k, v in lesson_by_key.items()},
     }
 
@@ -257,7 +260,8 @@ def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool 
         spec = next(l for l in plan.lessons if l.key == key)
         t0 = time.time()
         try:
-            lesson = lessons_mod.generate(vault, spec.note, spec.section, spec.focus, context)
+            stage = lambda m: STAGES.__setitem__((plan_id, key), m)
+            lesson = lessons_mod.generate(vault, spec.note, spec.section, spec.focus, context, log=stage)
             lessons_mod.store.save(lesson)
             due, deadline = _card_schedule(plan, key)
             srs.add_cards(lesson.id, [c.model_dump() for c in lesson.practice], due=due, deadline=deadline, plan_id=plan_id)
@@ -270,11 +274,152 @@ def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool 
                 entry = next(l for l in p.lessons if l.key == key)
                 entry.status, entry.error = "error", str(e)[:500]
             log(f"error  {key}  {spec.note} › {spec.section}: {e}")
+        finally:
+            STAGES.pop((plan_id, key), None)
 
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         list(pool.map(one, todo))
     plan = get(plan_id)
     return {"ready": sum(l.status == "ready" for l in plan.lessons), "errors": sum(l.status == "error" for l in plan.lessons), "total": len(plan.lessons)}
+
+
+# ---------------------------------------------------------------- units
+
+# Plans with a build running in this process, so the UI can tell live work from a stale
+# "generating" status left by a restart.
+BUILDING: set[str] = set()
+# (plan id, lesson key) -> the step a lesson being generated is on
+STAGES: dict[tuple[str, str], str] = {}
+
+
+def create_unit(vault: Vault, note_name: str, unit: str = "", focus: str = "") -> Plan:
+    """A plan for a whole unit: one learn session per lecture (watch, guided, practice), then a
+    unit test covering every lecture and a debrief. The unit is either `unit`, a unit heading of
+    the hub `note_name`, or (with no `unit`) the note itself split by its lecture headings."""
+    from .schema import PlanLesson, Session
+    from .vault import hub_units
+
+    note = vault.read(note_name)
+    if note is None:
+        raise KeyError(note_name)
+    if unit:
+        found = next((u for u in hub_units(vault, note["body"]) if u["title"] == unit), None)
+        if found is None:
+            raise ValueError(f"no unit {unit!r} in {note_name}")
+        title, specs = f"{note_name} · {unit}", found["lessons"]
+    else:
+        if not note["lectures"]:
+            raise ValueError(f"{note_name} has no lecture headings (## L1 …) to split by")
+        title, specs = note_name, [{"note": note_name, "section": t} for t in note["lectures"]]
+    names = [sp["section"] or sp["note"] for sp in specs]
+    outline = "\n".join(f"{i}. {t}" for i, t in enumerate(names, 1))
+    meta = note["meta"]
+    plan = Plan(
+        title=title,
+        course=str(meta.get("course") or meta.get("certification") or (note_name if meta.get("type") == "hub" else "")),
+        kind="unit",
+        context=f"This lesson is one lecture of the unit \"{title}\". The unit's lectures, in order:\n{outline}\n"
+                "Teach this lecture's material fully; the learner has seen the lectures before it.",
+        lessons=[PlanLesson(note=sp["note"], section=sp["section"], focus=focus) for sp in specs],
+    )
+    keys = [f"l{i}" for i in range(1, len(specs) + 1)]
+    plan.sessions = [Session(phase="learn", title=t, minutes=30, lessons=[k]) for k, t in zip(keys, names)]
+    plan.sessions += [
+        Session(phase="exam", title="Unit test", minutes=max(20, 4 * len(specs)), lessons=keys),
+        Session(phase="debrief", title="Debrief", minutes=20, lessons=keys),
+    ]
+    return create(plan)
+
+
+UNIT_EXAM_SYSTEM = """\
+You write the unit test a student takes after studying every lecture of a unit. You get each
+lecture's notes, tagged with its key. Cover EVERY lecture with 2-4 questions (more for the
+lectures with more material) that test understanding and application, not wording: trace an
+algorithm on a new input, compute a result, pick the right structure, explain why a step works,
+spot the bug or the false claim. Mix types: mostly mcq and numeric, some select, a few short and
+long written answers with a rubric. Questions must be answerable from the note's material.
+Group them into 2-4 sections by type or theme. Use American English.
+
+Fields per question: "type" mcq|select|numeric|short|long, "prompt", "choices" (mcq/select:
+3-5 plausible options with real misconceptions as distractors), "answer" (mcq: the exact text of
+the right choice; select: a list of every right choice; numeric: just the number; short/long: a
+model answer), "points" (1 for objective questions, 2-5 for written ones), "rubric" (written
+questions: how partial credit is earned), "explanation" (one or two sentences), "topic" (the
+lecture's title), and "lesson" (the lecture's key, e.g. "l3").
+Reply with one JSON object and nothing else:
+{"title": str, "minutes": int, "instructions": str, "sections": [{"title": str, "questions": [question]}]}"""
+
+
+def _usable(q) -> bool:
+    if q.type == "mcq":
+        return isinstance(q.answer, str) and q.answer in q.choices
+    if q.type == "select":
+        return isinstance(q.answer, list) and bool(q.answer) and all(a in q.choices for a in q.answer)
+    return isinstance(q.answer, str) and bool(q.answer.strip())
+
+
+LECTURE_CHARS = 16000  # per lecture in the unit-test prompt, so a 15-lecture unit still fits
+
+
+def write_unit_exam(plan_id: str) -> Exam:
+    """Write the unit test from the unit's notes and attach it to the plan's exam session."""
+    from .vault import extract_section, strip_for_prompt
+
+    plan = get(plan_id)
+    if plan is None:
+        raise KeyError(plan_id)
+    vault = Vault(settings.vault)
+    bodies: dict[str, str] = {}
+    keys, parts = {}, []
+    for l in plan.lessons:
+        if l.note not in bodies:
+            note = vault.read(l.note)
+            if note is None:
+                raise KeyError(l.note)
+            bodies[l.note] = strip_for_prompt(note["body"])
+        text = extract_section(bodies[l.note], l.section) if l.section else bodies[l.note]
+        keys[l.key] = l.section or l.note
+        parts.append(f'<lecture key="{l.key}" title="{keys[l.key]}">\n{text[:LECTURE_CHARS]}\n</lecture>')
+    prompt = f"Unit: {plan.title}\n\n" + "\n\n".join(parts) + "\n\nWrite the unit test."
+    missing: list[str] = []
+    for _ in range(2):
+        p = prompt if not missing else f"{prompt}\n\nYour last test left out these lectures; cover every one: {', '.join(missing)}"
+        exam = lessons_mod._ask_json(UNIT_EXAM_SYSTEM, p, Exam, effort="medium")
+        for section in exam.sections:
+            section.questions = [q for q in section.questions if _usable(q) and q.lesson in keys]
+            for q in section.questions:
+                q.topic = keys[q.lesson]
+        exam.sections = [s for s in exam.sections if s.questions]
+        covered = {q.lesson for s in exam.sections for q in s.questions}
+        missing = [k for k in keys if k not in covered]
+        if exam.sections and not missing:
+            break
+    if not exam.sections:
+        raise lessons_mod.llm.LLMError("the unit test came back with no usable questions")
+    exam.id, exam.course = "", plan.course
+    exam.title = exam.title or f"{plan.title} · Unit test"
+    return import_exam(exam, plan_id)
+
+
+def build(plan_id: str, jobs: int = 2, log=print) -> dict:
+    """Generate the plan's lessons and, for a unit without one yet, write its unit test
+    alongside them (the test is written from the note, so it doesn't wait for the lessons)."""
+    BUILDING.add(plan_id)
+    try:
+        plan = get(plan_id)
+        needs_exam = plan.kind == "unit" and any(s.phase == "exam" and not s.exam_id for s in plan.sessions)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            exam = pool.submit(write_unit_exam, plan_id) if needs_exam else None
+            result = generate_pending(plan_id, jobs=jobs, log=log)
+            if exam:
+                try:
+                    result["exam"] = exam.result().id
+                except Exception as e:  # the lessons still count; the plan page offers a retry
+                    log(f"error  unit test: {e}")
+                    result["exam_error"] = str(e)[:500]
+        return result
+    finally:
+        BUILDING.discard(plan_id)
 
 
 def attach_lesson(plan_id: str, key: str, lesson_id: str) -> None:

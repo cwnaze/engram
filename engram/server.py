@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import re
 import threading
+import time
 import traceback
 import uuid
 from pathlib import Path
@@ -15,12 +18,22 @@ from pydantic import BaseModel
 
 from . import llm, plans, secretary, tts
 from .config import ROOT, settings
-from .lessons import generate, grade, more_practice, store
+from .lessons import generate, grade, more_practice, stage_progress, store
 from .schema import Lesson
 from .srs import GRADES, srs
-from .vault import Vault
+from .vault import Vault, hub_units
 
 app = FastAPI(title="engram")
+
+
+@app.middleware("http")
+async def revalidate(request, call_next):
+    """Make the browser re-check the UI files on every load (cheap: unchanged files come back
+    304), so an update shows up on a normal reload instead of running stale JavaScript."""
+    response = await call_next(request)
+    if not request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 vault = Vault(settings.vault)
 jobs: dict[str, dict] = {}
 
@@ -41,16 +54,18 @@ _seed_examples()
 tts.warm()
 
 
-def _run_job(fn, *args) -> str:
+def _run_job(fn, *args, meta: dict | None = None) -> str:
+    """Run fn in the background. `meta` (kind, title, note, plan) puts the job in the list the
+    UI polls, so it can show what's being made from any page."""
     job_id = uuid.uuid4().hex[:12]
-    jobs[job_id] = {"status": "running"}
+    jobs[job_id] = {"status": "running", "meta": meta, "started": time.time(), "stage": ""}
 
     def work():
         try:
-            jobs[job_id] = {"status": "done", "result": fn(*args)}
+            jobs[job_id].update(status="done", result=fn(*args), ended=time.time())
         except Exception as e:  # surfaced to the UI as the job's error
             traceback.print_exc()
-            jobs[job_id] = {"status": "error", "error": str(e) or e.__class__.__name__}
+            jobs[job_id].update(status="error", error=str(e) or e.__class__.__name__, ended=time.time())
 
     threading.Thread(target=work, daemon=True).start()
     return job_id
@@ -83,6 +98,8 @@ def vault_note(name: str):
     note = vault.read(name)
     if note is None:
         raise HTTPException(404, "note not found")
+    if note["meta"].get("type") == "hub":
+        note["units"] = hub_units(vault, note["body"])
     note["obsidian_url"] = f"obsidian://open?vault={quote(settings.vault.name)}&file={quote(name)}"
     return note
 
@@ -95,12 +112,76 @@ class NewLesson(BaseModel):
 
 @app.post("/api/lessons")
 def create_lesson(req: NewLesson):
-    def work():
-        lesson = store.save(generate(vault, req.note, req.section, req.focus))
-        _register(lesson)
-        return {"id": lesson.id}
+    job_id = ""
 
-    return {"job": _run_job(work)}
+    def work():
+        stage = lambda m: jobs[job_id].__setitem__("stage", m)
+        lesson = store.save(generate(vault, req.note, req.section, req.focus, log=stage))
+        _register(lesson)
+        return {"id": lesson.id, "title": lesson.title}
+
+    job_id = _run_job(work, meta={"kind": "lesson", "title": req.section or req.note, "note": req.note})
+    return {"job": job_id}
+
+
+@app.get("/api/jobs")
+def active_jobs():
+    """Jobs the UI shows: everything running, plus what finished in the last ten minutes (so a
+    page that was elsewhere can still tell the learner it's ready)."""
+    cutoff = time.time() - 600
+    out = []
+    for jid, j in list(jobs.items()):
+        if not j.get("meta") or (j["status"] != "running" and j.get("ended", 0) < cutoff):
+            continue
+        unit = _unit_counts(j)
+        out.append({"id": jid, **j["meta"], "status": j["status"], "stage": j.get("stage", ""),
+                    "progress": _job_progress(j), "elapsed": round(time.time() - j["started"]), "result": j.get("result"), "error": j.get("error"), **unit})
+    return out
+
+
+def _unit_counts(j: dict) -> dict:
+    """For a unit build: how many lessons are ready, and whether any is paused for the limit."""
+    if not j["meta"].get("plan") or j["status"] != "running":
+        return {}
+    try:
+        ls = plans.resolve(plans.get(j["meta"]["plan"]))["lessons"]
+    except Exception:
+        return {}
+    paused = any("paused" in (l.get("stage") or "") for l in ls)
+    return {"lessons_ready": sum(l["status"] == "ready" for l in ls), "lessons_total": len(ls),
+            "stage": "paused" if paused else ""}
+
+
+def _job_progress(j: dict) -> int:
+    if j["status"] != "running":
+        return 100
+    if j["meta"].get("plan"):  # a unit: its lessons' average
+        try:
+            ls = plans.resolve(plans.get(j["meta"]["plan"]))["lessons"]
+        except Exception:
+            return 0
+        return round(sum(100 if l["status"] == "ready" else l.get("progress", 0) for l in ls) / max(1, len(ls)))
+    return stage_progress(j.get("stage", ""))
+
+
+class NewUnit(BaseModel):
+    note: str  # a hub (with `unit`) or a note split by its lecture headings
+    unit: str = ""
+    focus: str = ""
+
+
+@app.post("/api/units")
+def create_unit(req: NewUnit):
+    """A whole unit note: a plan with a lesson per lecture and a unit test, built in the background."""
+    try:
+        plan = plans.create_unit(vault, req.note, req.unit, req.focus)
+    except KeyError:
+        raise HTTPException(404, "note not found")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    plans.BUILDING.add(plan.id)  # before the thread starts, so the plan page opens already polling
+    _run_job(plans.build, plan.id, settings.jobs, lambda m: None, meta={"kind": "unit", "title": plan.title, "note": req.note, "plan": plan.id})
+    return {"plan": plan.id}
 
 
 @app.get("/api/jobs/{job_id}")
@@ -129,6 +210,17 @@ def _lesson(lesson_id: str) -> Lesson:
 @app.get("/api/lessons/{lesson_id}")
 def get_lesson(lesson_id: str):
     return _lesson(lesson_id)
+
+
+@app.get("/api/drafts/{token}")
+def get_draft(token: str):
+    """Storyboards being verified (the filmstrip renderer loads them)."""
+    from .video import DRAFTS
+
+    path = DRAFTS / f"{token}.json"
+    if not re.fullmatch(r"[a-f0-9]{12}", token) or not path.exists():
+        raise HTTPException(404, "no such draft")
+    return json.loads(path.read_text())
 
 
 @app.delete("/api/lessons/{lesson_id}")
@@ -222,10 +314,10 @@ def speak(req: Speak):
     if provider == "browser":
         return {"provider": "browser"}
     try:
-        path = tts.synthesize(req.text, provider, "male" if req.gender == "male" else "female")
+        path, timing = tts.synthesize(req.text, provider, "male" if req.gender == "male" else "female")
     except tts.TTSError as e:
         raise HTTPException(503, str(e))
-    return {"provider": provider, "url": f"/api/audio/{path.name}"}
+    return {"provider": provider, "url": f"/api/audio/{path.name}", "timing": timing}
 
 
 @app.get("/api/audio/{name}")
@@ -268,8 +360,16 @@ def delete_plan(plan_id: str):
 
 @app.post("/api/plans/{plan_id}/generate")
 def generate_plan(plan_id: str):
-    _plan(plan_id)
-    return {"job": _run_job(lambda: plans.generate_pending(plan_id, jobs=2, log=lambda m: None))}
+    p = _plan(plan_id)
+    return {"job": _run_job(lambda: plans.build(plan_id, jobs=settings.jobs, log=lambda m: None),
+                            meta={"kind": "unit" if p.kind == "unit" else "plan", "title": p.title, "plan": plan_id})}
+
+
+@app.post("/api/plans/{plan_id}/exam")
+def write_exam(plan_id: str):
+    if _plan(plan_id).kind != "unit":
+        raise HTTPException(400, "only unit plans write their own test")
+    return {"job": _run_job(plans.write_unit_exam, plan_id, meta={"kind": "test", "title": f"Unit test · {_plan(plan_id).title}", "plan": plan_id})}
 
 
 class Done(BaseModel):
