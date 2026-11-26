@@ -21,6 +21,7 @@ from .config import ROOT, settings
 from .lessons import generate, grade, more_practice, stage_progress, store
 from .schema import Lesson
 from .srs import GRADES, srs
+from . import profile as vault_profile
 from .vault import Vault, hub_units
 
 app = FastAPI(title="engram")
@@ -34,7 +35,14 @@ async def revalidate(request, call_next):
     if not request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-cache"
     return response
-vault = Vault(settings.vault)
+
+
+def _vault() -> Vault:
+    """The vault the profile points at (None-safe: an unconfigured install has an empty root)."""
+    p = vault_profile.current()
+    if p is None:
+        raise HTTPException(409, "No vault set up yet")
+    return Vault(profile=p)
 jobs: dict[str, dict] = {}
 
 
@@ -74,9 +82,11 @@ def _run_job(fn, *args, meta: dict | None = None) -> str:
 @app.get("/api/status")
 def status():
     return {
-        "vault": str(settings.vault),
-        "vault_ok": vault.exists(),
-        "vault_name": settings.vault.name,
+        "vault": str(vault_profile.vault_path() or ""),
+        "vault_ok": bool(vault_profile.vault_path() and vault_profile.vault_path().is_dir()),
+        "vault_name": vault_profile.vault_path().name if vault_profile.vault_path() else "",
+        "setup": vault_profile.current() is None,
+        "profile_source": (vault_profile.current().source if vault_profile.current() else ""),
         "llm": llm.backend_name(),
         "model": settings.model if llm.backend_name() == "api" else (settings.cli_model or "claude code default"),
         "tts": tts.available(),
@@ -86,21 +96,81 @@ def status():
     }
 
 
+# ---------------------------------------------------------------- setup (vault profile)
+
+
+class SetupPath(BaseModel):
+    path: str
+
+
+@app.get("/api/setup")
+def setup_info():
+    from . import analyze
+
+    p = vault_profile.current()
+    return {"profile": p.model_dump() if p else None, "saved": vault_profile.PATH.exists(), "known": analyze.known_vaults()}
+
+
+@app.post("/api/setup/analyze")
+def setup_analyze(req: SetupPath):
+    """Scan a vault's structure and propose a profile, with a preview of what it would show."""
+    from . import analyze
+
+    root = Path(req.path.strip()).expanduser()
+    if not root.is_dir():
+        raise HTTPException(400, f"No folder at {root}")
+    if not any(root.rglob("*.md")):
+        raise HTTPException(400, f"{root} has no Markdown notes")
+
+    def work():
+        p, scan = analyze.infer(root)
+        return {"profile": p.model_dump(), "preview": analyze.preview(p), "scanned": scan["notes"]}
+
+    return {"job": _run_job(work, meta={"kind": "setup", "title": f"Analyzing {root.name}", "note": ""})}
+
+
+@app.post("/api/setup/preview")
+def setup_preview(req: dict):
+    from . import analyze
+
+    try:
+        p = vault_profile.Profile.model_validate(req.get("profile") or {})
+    except ValueError as e:
+        raise HTTPException(400, f"Those rules aren't valid: {str(e)[:300]}")
+    if not p.root.is_dir():
+        raise HTTPException(400, f"No folder at {p.root}")
+    return {"profile": p.model_dump(), "preview": analyze.preview(p)}
+
+
+@app.post("/api/setup/save")
+def setup_save(req: dict):
+    try:
+        p = vault_profile.Profile.model_validate(req.get("profile") or {})
+    except ValueError as e:
+        raise HTTPException(400, f"Those rules aren't valid: {str(e)[:300]}")
+    if not p.root.is_dir():
+        raise HTTPException(400, f"No folder at {p.root}")
+    vault_profile.save(p)
+    return {"ok": True}
+
+
 @app.get("/api/vault/tree")
 def vault_tree():
+    vault = _vault()
     if not vault.exists():
-        raise HTTPException(404, f"Vault not found at {settings.vault}")
+        raise HTTPException(404, f"Vault not found at {vault.root}")
     return vault.tree()
 
 
 @app.get("/api/vault/note")
 def vault_note(name: str):
+    vault = _vault()
     note = vault.read(name)
     if note is None:
         raise HTTPException(404, "note not found")
-    if note["meta"].get("type") == "hub":
-        note["units"] = hub_units(vault, note["body"])
-    note["obsidian_url"] = f"obsidian://open?vault={quote(settings.vault.name)}&file={quote(name)}"
+    if note["hub"]:
+        note["units"] = hub_units(vault, note["body"], name)
+    note["obsidian_url"] = f"obsidian://open?vault={quote(vault.root.name)}&file={quote(name)}"
     return note
 
 
@@ -116,7 +186,7 @@ def create_lesson(req: NewLesson):
 
     def work():
         stage = lambda m: jobs[job_id].__setitem__("stage", m)
-        lesson = store.save(generate(vault, req.note, req.section, req.focus, log=stage))
+        lesson = store.save(generate(_vault(), req.note, req.section, req.focus, log=stage))
         _register(lesson)
         return {"id": lesson.id, "title": lesson.title}
 
@@ -174,7 +244,7 @@ class NewUnit(BaseModel):
 def create_unit(req: NewUnit):
     """A whole unit note: a plan with a lesson per lecture and a unit test, built in the background."""
     try:
-        plan = plans.create_unit(vault, req.note, req.unit, req.focus)
+        plan = plans.create_unit(_vault(), req.note, req.unit, req.focus)
     except KeyError:
         raise HTTPException(404, "note not found")
     except ValueError as e:

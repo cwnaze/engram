@@ -91,6 +91,9 @@ class MotionBeat(BaseModel):
     (see web/motion.js); they stay loosely typed so the verifier, not the parser, judges them."""
     model_config = ConfigDict(extra="allow")
     narration: str
+    # what the voice reads when it differs from the caption ("Ay reflects…" for "A reflects…");
+    # always the same word count as narration, so word timings line up with the caption
+    say: str = ""
     teach: str = ""  # what is being taught during this beat (the verification table's column)
     plan: str = ""  # the motion plan: what builds, transforms, highlights, and on which word
     actions: list[dict] = []

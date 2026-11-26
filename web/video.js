@@ -74,16 +74,16 @@ export function runVideo(lesson, root, d) {
       await runTl(t);
       if (my !== token || !playing) return;
     }
-    const voiced = await narrator.prepare(b.narration);
+    const voiced = await narrator.prepare(spoken(b));
     if (my !== token) return;
     const timing = voiced || estimateWords(b.narration);
     timings[`${si}.${bi}`] = timing;
-    narrator.prefetch(flat.slice(i + 1, i + 5).map((x) => x.b.narration));
+    narrator.prefetch(flat.slice(i + 1, i + 5).map((x) => spoken(x.b)));
     const t = gsap.timeline({ paused: true });
     const { payoff } = motion.addActions(t, b, actionTimes(b, timing.starts), i, 0);
     speaking = true;
     const done = runTl(t);
-    await narrator.speak(b.narration, (w) => showCaption(b.narration, w));
+    await narrator.speak(spoken(b), (w) => showCaption(b.narration, w));
     if (my !== token) return;
     await done;
     speaking = false;
@@ -100,6 +100,9 @@ export function runVideo(lesson, root, d) {
     }
     playFrom(i + 1);
   }
+
+  // the voice reads `say` (pronunciation-fixed, same word count) and the caption shows narration
+  const spoken = (b) => (b.say && b.say.split(/\s+/).length === b.narration.split(/\s+/).length ? b.say : b.narration);
 
   const wait = (s) => new Promise((r) => setTimeout(r, (s * 1000) / narrator.rate));
 

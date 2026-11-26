@@ -117,8 +117,8 @@ export class Motion {
     el("feGaussianBlur", { stdDeviation: 24 }, glow);
     const dots = el("pattern", { id: this.dotsId, width: DOT_GAP, height: DOT_GAP, patternUnits: "userSpaceOnUse" }, defs);
     el("circle", { cx: DOT_GAP / 2, cy: DOT_GAP / 2, r: 2.4, fill: "var(--m-dot)" }, dots);
-    const marker = el("marker", { id: this.arrowId, viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" }, defs);
-    el("path", { d: "M0,0 L10,5 L0,10 z", fill: "context-stroke" }, marker);
+    this.defs = defs;
+    this.markers = new Map();
     this.measure = document.createElement("div");
     Object.assign(this.measure.style, { position: "absolute", left: "-99999px", top: "0", whiteSpace: "nowrap", visibility: "hidden" });
     document.body.append(this.measure);
@@ -249,6 +249,19 @@ export class Motion {
     o.tagEl.setAttribute("y", below);
   }
 
+  // An arrowhead in one color. Each color gets its own marker filled with that color: Safari
+  // doesn't support fill="context-stroke", and draws those arrowheads black on the dark ground.
+  _marker(c) {
+    const key = COLOR_KEYS.includes(c) ? c : "ink";
+    if (!this.markers.has(key)) {
+      const id = `${this.arrowId}-${key}`;
+      const marker = el("marker", { id, viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" }, this.defs);
+      el("path", { d: "M0,0 L10,5 L0,10 z", fill: color(key) }, marker);
+      this.markers.set(key, id);
+    }
+    return this.markers.get(key);
+  }
+
   // The focus mark: a soft glow behind the object (shown at GLOW opacity), not a ring around it.
   _halo(o, shape) {
     const pad = 10, look = { fill: "var(--m-glow)", filter: `url(#${this.glowId})`, opacity: 0, class: "m-halo" };
@@ -269,7 +282,9 @@ export class Motion {
       case "node": {
         const o = this._base(spec, p);
         o.r = spec.r || 58;
-        o.shape = el("circle", { r: o.r, fill: tint(c), stroke: color(c || "ink"), "stroke-width": 5 }, o.inner);
+        // a point-sized node is a solid dot in its color; a ring that small reads as a hole
+        const dot = o.dot = o.r <= 18 && !spec.label;
+        o.shape = el("circle", { r: o.r, fill: dot ? color(c || "ink") : tint(c), stroke: color(c || "ink"), "stroke-width": dot ? 0 : 5 }, o.inner);
         this._halo(o, "circle");
         o.text = this._label(o.inner, spec.label, Math.round(o.r * 0.8));
         this._tag(o, spec.tag);
@@ -342,7 +357,7 @@ export class Motion {
       }
       case "edge": {
         const g = el("g", { class: "m-edge", "data-id": spec.id }, this.edgesLayer);
-        const path = el("path", { fill: "none", stroke: color(c || "muted"), "stroke-width": 5, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0, "marker-end": spec.directed ? `url(#${this.arrowId})` : null }, g);
+        const path = el("path", { fill: "none", stroke: color(c || "muted"), "stroke-width": 5, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0, "marker-end": spec.directed ? `url(#${this._marker(c || "muted")})` : null }, g);
         const o = { id: spec.id, type: "edge", spec, g, inner: g, path, from: spec.from, to: spec.to, directed: spec.directed, bend: spec.bend || 0, scene: this.scene };
         if (spec.label != null && spec.label !== "") o.label = this._label(g, spec.label, TEXT.S * 0.85, "var(--m-muted)", 700);
         if (o.label) gsap.set(o.label, { opacity: 0 });
@@ -353,7 +368,7 @@ export class Motion {
       case "arrow": {
         const a = this.toWorld(spec.x1, spec.y1), b = this.toWorld(spec.x2, spec.y2);
         const g = el("g", { class: "m-edge", "data-id": spec.id }, this.edgesLayer);
-        const path = el("path", { d: `M${a.x},${a.y} L${b.x},${b.y}`, fill: "none", stroke: color(c || "ink"), "stroke-width": 6, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0, "marker-end": `url(#${this.arrowId})` }, g);
+        const path = el("path", { d: `M${a.x},${a.y} L${b.x},${b.y}`, fill: "none", stroke: color(c || "ink"), "stroke-width": 6, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0, "marker-end": `url(#${this._marker(c || "ink")})` }, g);
         const o = { id: spec.id, type: "arrow", spec, g, inner: g, path, scene: this.scene };
         this.objs.set(spec.id, o);
         return [o];
@@ -751,8 +766,9 @@ export class Motion {
         if (a.label != null && o.text) this._squashLabel(tl, o.text, String(a.label), t);
         if (a.text != null && o.words?.[0]) { this._squashLabel(tl, o.words[0], String(a.text), t); o.words.slice(1).forEach((w) => tl.to(w, { opacity: 0, duration: 6 * FR }, t)); }
         if (a.color && o.shape) {
-          tl.fromTo(o.shape, { attr: realAttr({ fill: o.shape.getAttribute("fill"), stroke: o.shape.getAttribute("stroke") }) }, { attr: realAttr({ fill: tint(a.color), stroke: color(a.color) }), duration: DUR.standard, ease: "power2.out", immediateRender: false }, t);
-          o.shape.dataset.fill = tint(a.color);
+          const fill = o.dot ? color(a.color) : tint(a.color); // a dot is its color; a card gets the soft tint
+          tl.fromTo(o.shape, { attr: realAttr({ fill: o.shape.getAttribute("fill"), stroke: o.shape.getAttribute("stroke") }) }, { attr: realAttr({ fill, stroke: color(a.color) }), duration: DUR.standard, ease: "power2.out", immediateRender: false }, t);
+          o.shape.dataset.fill = fill;
         }
         if (a.color && o.isLine) {
           // a code line lights up in the concept color: a translucent band of it slides in behind the
@@ -877,7 +893,8 @@ export class Motion {
         if (!o) return t;
         tl.to(o.inner, { scale: 1.32, duration: 7 * FR, ease: "power3.out", transformOrigin: "50% 50%" }, t);
         tl.to(o.inner, { scale: 1, duration: 28 * FR, ease: EASE.snap }, t + 7 * FR);
-        if (o.shape) tl.to(o.shape, { attr: { fill: real(`var(--m-${COLOR_KEYS.includes(a.color) ? a.color : "c3"}-soft)`) }, duration: 8 * FR }, t);
+        const pc = COLOR_KEYS.includes(a.color) ? a.color : "c3";
+        if (o.shape) tl.to(o.shape, { attr: { fill: real(o.dot ? color(pc) : `var(--m-${pc}-soft)`) }, duration: 8 * FR }, t);
         if (o.halo) tl.to(o.halo, { opacity: GLOW, duration: 6 * FR }, t);
         this._burst(tl, o, t + 4 * FR);
         return t + 35 * FR;

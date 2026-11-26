@@ -249,6 +249,43 @@ def repair(video: Video, failures: list[str]) -> Video:
     raise llm.LLMError(f"the repair couldn't be applied: {err[:300]}")
 
 
+SAY_SYSTEM = """\
+You prepare a lesson's narration for a text-to-speech voice. The captions keep the original text;
+the voice reads your version. Change ONLY words the voice would say wrong, mostly math:
+- a capital letter naming a matrix, set, or point: "A" -> "Ay" (the voice says the article "uh"
+  for a bare "A"), "B" -> "Bee", "C" -> "See", "U" -> "You", "W" -> "Double-you", "I" -> "Eye"
+  when it's the identity matrix (leave the pronoun "I" alone)
+- a lowercase variable letter: "x" -> "ex", "u" -> "you", "v" -> "vee", "y" -> "why", "a" -> "ay"
+  only when it's a variable (never the article "a")
+- a letter-digit name: "R2" -> "R-two", "R4" -> "R-four", "x1" -> "ex-one", "v2" -> "vee-two"
+- leave already-spoken forms ("x one", "lambda", "A transpose") and ordinary words as they are
+A sentence-initial "A" is the matrix when a verb follows ("A reflects", "A has", "A times"), and
+the article when a noun follows ("A matrix", "A vector").
+Every replacement is ONE word (join with hyphens), so the line keeps exactly as many
+space-separated words as the original; keep all punctuation attached as it was.
+Reply with one JSON object and nothing else: {"say": {"<line number>": "<spoken line>", ...}}
+listing only the lines you changed (an empty object if none need it)."""
+
+
+def add_pronunciation(video: Video) -> int:
+    """Fill each beat's `say` where the voice would mispronounce the caption. Returns how many
+    lines changed. A spoken line that doesn't keep the caption's word count is dropped."""
+    beats = [b for s in video.scenes for b in s.beats]
+    lines = "\n".join(f"{i}: {b.narration}" for i, b in enumerate(beats, 1))
+    data = _ask_json(SAY_SYSTEM, f"Narration, one numbered line per sentence:\n{lines}", effort="low")
+    changed = 0
+    for k, spoken in (data.get("say") or {}).items():
+        try:
+            b = beats[int(k) - 1]
+        except (ValueError, IndexError):
+            continue
+        spoken = str(spoken).strip()
+        if spoken and spoken != b.narration and len(spoken.split()) == len(b.narration.split()):
+            b.say = spoken
+            changed += 1
+    return changed
+
+
 def apply_patch(video: Video, patch: dict) -> Video:
     """Merge a repair reply: scenes by 1-based index replace the originals. A reply that is a whole
     storyboard (every scene, no indexes) replaces it."""
@@ -746,4 +783,11 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
         except (llm.LLMError, ValidationError) as e:
             log(f"repair failed: {e}")
             break
+    log("Fixing pronunciation for the voice")
+    try:
+        add_pronunciation(video)
+    except llm.LimitError:
+        raise
+    except (llm.LLMError, ValidationError) as e:  # captions still read right; only the voice suffers
+        log(f"pronunciation pass skipped: {e}")
     return video, report

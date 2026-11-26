@@ -524,7 +524,7 @@ h2.sub { font: 600 20px var(--display); margin: 28px 0 12px; }
 :root {
   --m-bg-a: #f6f7f8; --m-bg-b: #e9ecef; --m-card: #ffffff; --m-ink: #15171a; --m-muted: #5e6570; --m-dot: #c9ced5; --m-dim: 0.3; --m-glow: #8a93a3;
   --m-c1: #2d5be3; --m-c1-soft: #dce5fc; --m-c2: #0f8a62; --m-c2-soft: #d6f0e5;
-  --m-c3: #b86400; --m-c3-soft: #fcebd0; --m-c4: #b0367e; --m-c4-soft: #f6ddeb;
+  --m-c3: #b86400; --m-c3-soft: #fcebd0; --m-c4: #b0367e; --m-c4-soft: #f6ddeb; --m-ink-soft: #e9ebee; --m-muted-soft: #e3e6ea;
   --m-focus: #15171a; --m-band: #15171a; --m-band-ink: #f6f7f8; --m-code-bg: #15171a; --m-code-ink: #e8ebef;
   --m-font: "Manrope", system-ui, sans-serif; --m-display: "Manrope", system-ui, sans-serif; --m-mono: "JetBrains Mono", ui-monospace, monospace;
 }
@@ -532,13 +532,13 @@ h2.sub { font: 600 20px var(--display); margin: 28px 0 12px; }
   :root:not([data-theme="light"]) {
     --m-bg-a: #15181b; --m-bg-b: #0f1113; --m-card: #1e2126; --m-ink: #eceef1; --m-muted: #9aa1ab; --m-dot: #2a2f35; --m-dim: 0.55; --m-glow: #c7d2ff;
     --m-c1: #7c9bf7; --m-c1-soft: #1e2a4d; --m-c2: #3fc795; --m-c2-soft: #10322a; --m-c3: #f2a93b; --m-c3-soft: #3a2a10;
-    --m-c4: #e77ab8; --m-c4-soft: #3d1a30; --m-focus: #eceef1; --m-band: #eceef1; --m-band-ink: #15181b; --m-code-bg: #0b0c0e;
+    --m-c4: #e77ab8; --m-c4-soft: #3d1a30; --m-ink-soft: #2a2e34; --m-muted-soft: #2b3038; --m-focus: #eceef1; --m-band: #eceef1; --m-band-ink: #15181b; --m-code-bg: #0b0c0e;
   }
 }
 :root[data-theme="dark"] {
   --m-bg-a: #15181b; --m-bg-b: #0f1113; --m-card: #1e2126; --m-ink: #eceef1; --m-muted: #9aa1ab; --m-dot: #2a2f35; --m-dim: 0.55; --m-glow: #c7d2ff;
   --m-c1: #7c9bf7; --m-c1-soft: #1e2a4d; --m-c2: #3fc795; --m-c2-soft: #10322a; --m-c3: #f2a93b; --m-c3-soft: #3a2a10;
-  --m-c4: #e77ab8; --m-c4-soft: #3d1a30; --m-focus: #eceef1; --m-band: #eceef1; --m-band-ink: #15181b; --m-code-bg: #0b0c0e;
+  --m-c4: #e77ab8; --m-c4-soft: #3d1a30; --m-ink-soft: #2a2e34; --m-muted-soft: #2b3038; --m-focus: #eceef1; --m-band: #eceef1; --m-band-ink: #15181b; --m-code-bg: #0b0c0e;
 }
 .video-stage { position: relative; aspect-ratio: 16 / 9; width: 100%; max-height: max(380px, calc(100vh - 300px)); border-radius: 20px; overflow: hidden; box-shadow: var(--shadow); background: var(--m-bg-a); }
 .video-stage svg.motion { width: 100%; height: 100%; display: block; }
@@ -556,3 +556,18 @@ h2.sub { font: 600 20px var(--display); margin: 28px 0 12px; }
 .job-link.st-error .job-stage { color: var(--warn, #c0392b); }
 .gen-progress .progress { max-width: 360px; margin-top: 6px; }
 .plan-lesson .progress { grid-column: 1 / -1; }
+
+/* vault setup */
+.setup-view .panel { display: flex; flex-direction: column; gap: 10px; max-width: 760px; }
+.setup-view .row.wrap { flex-wrap: wrap; align-items: center; }
+.setup-result { display: flex; flex-direction: column; gap: 14px; max-width: 900px; margin-top: 18px; }
+.setup-explain { font-size: 16px; line-height: 1.55; max-width: 720px; }
+.setup-groups { display: flex; flex-direction: column; gap: 6px; }
+.setup-group { background: var(--card); border-radius: 10px; padding: 8px 14px; box-shadow: var(--shadow); }
+.setup-group summary { cursor: pointer; }
+.setup-group ul { margin: 8px 0 4px; padding-left: 20px; font-size: 14px; }
+.setup-rules textarea { width: 100%; margin: 8px 0; font-size: 13px; }
+.input.mono { font-family: "JetBrains Mono", ui-monospace, monospace; }
+.field-label { font-weight: 650; font-size: 14px; }
+a.status-row { text-decoration: none; color: inherit; border-radius: 6px; }
+a.status-row:hover { background: var(--card); }

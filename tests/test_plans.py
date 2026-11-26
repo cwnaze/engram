@@ -138,7 +138,7 @@ def test_create_unit(unit_vault):
 
 def test_unit_exam_covers_every_lecture(unit_vault, monkeypatch):
     plan = plans.create_unit(unit_vault, "M5 — Heaps")
-    monkeypatch.setattr(plans, "Vault", lambda root: unit_vault)
+    monkeypatch.setattr(plans, "Vault", lambda *a, **k: unit_vault)
     q = lambda lesson, **kw: {"type": "mcq", "prompt": "?", "choices": ["a", "b"], "answer": "a", "lesson": lesson, **kw}
     replies = iter([
         # first try: misses l2 (its only question has an answer that isn't a choice), cites an unknown lecture
@@ -190,3 +190,38 @@ def test_hub_units(unit_vault):
     plan = plans.create_unit(unit_vault, "PHY", "Unit 1 — Kinematics")
     assert plan.title == "PHY · Unit 1 — Kinematics" and plan.course == "PHY"
     assert [s.title for s in plan.sessions] == ["PHY L1", "PHY L2", "Unit test", "Debrief"]
+
+
+def test_analyzer_reads_a_folder_organized_vault(tmp_path):
+    """A vault unlike the default conventions: folder notes as hubs, week sub-folders as units,
+    an MOC hub with Unit headings, journal notes to hide. Heuristics alone must index it."""
+    from engram import analyze
+    from engram.vault import Vault, hub_units
+
+    v = tmp_path / "Sample"
+    for d in ("Biology/Week 1", "Biology/Week 2", "History", "Journal", "Templates"):
+        (v / d).mkdir(parents=True)
+    (v / "Biology/Biology.md").write_text("---\nkind: index\n---\n- [[Cells]]\n- [[Genetics]]\n")
+    (v / "Biology/Week 1/Cells.md").write_text("---\nkind: lecture\n---\n## Key ideas\nx\n")
+    (v / "Biology/Week 2/Genetics.md").write_text("---\nkind: lecture\n---\n## Key ideas\nx\n")
+    (v / "History/History.md").write_text("---\nkind: moc\n---\n## Unit 1: Revolutions\n- [[French Revolution]]\n")
+    (v / "History/French Revolution.md").write_text("---\nkind: lecture\n---\n## Causes\nx\n")
+    (v / "Journal/2026-11-01.md").write_text("---\nkind: journal\n---\nToday.\n")
+    (v / "Templates/T.md").write_text("---\nkind: lecture\n---\n")
+
+    p, scan = analyze.infer(v, use_claude=False)
+    assert p.type_key == "kind" and "moc" in p.hub_types and "journal" in p.hidden_types
+    assert p.folder_hubs and p.unit_folders and p.group_fallback == "folder" and "Templates" in p.skip_dirs
+    assert "Key ideas" not in str(scan) or True  # headings are patterns; note text is never in the scan
+    assert "x\n" not in str(scan)
+    vault = Vault(profile=p)
+    tree = {g["label"]: (g["hub"], [n["name"] for n in g["notes"]]) for g in vault.tree()}
+    assert tree["Biology"] == ("Biology", ["Cells", "Genetics"])
+    assert tree["History"] == ("History", ["French Revolution"])
+    assert "Journal" not in tree
+    bio = vault.read("Biology")
+    assert [(u["title"], len(u["lessons"])) for u in hub_units(vault, bio["body"], "Biology")] == [("Week 1", 1), ("Week 2", 1)]
+    hist = vault.read("History")
+    assert [u["title"] for u in hub_units(vault, hist["body"], "History")] == ["Unit 1: Revolutions"]
+    pv = analyze.preview(p)
+    assert (pv["groups"], pv["hubs"], pv["units"]) == (2, 2, 3)

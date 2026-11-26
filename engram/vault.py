@@ -1,4 +1,7 @@
-"""Read-only access to the Obsidian vault: notes, frontmatter, sections, and wikilinks."""
+"""Read-only access to the Obsidian vault: notes, frontmatter, sections, and wikilinks.
+
+How notes group, which are hubs, and which headings mark units and lectures come from the vault
+profile (engram/profile.py), which setup infers from the vault's structure."""
 
 from __future__ import annotations
 
@@ -8,7 +11,9 @@ from pathlib import Path
 
 import yaml
 
-SKIP_DIRS = {".obsidian", ".trash", ".git", "Attachments", "Templates", "Daily"}
+from . import profile as profile_mod
+from .profile import Profile
+
 WIKILINK = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]")
 HEADING = re.compile(r"^(#{2,3})\s+(.+?)\s*$", re.M)
 
@@ -18,18 +23,35 @@ class Note:
     name: str
     path: Path
     meta: dict = field(default_factory=dict)
+    profile: Profile | None = None
+    folder: str = ""  # top-level folder inside the vault ("" at the root)
 
     @property
     def type(self) -> str:
-        return str(self.meta.get("type", ""))
+        return str(self.meta.get(self.profile.type_key if self.profile else "type", "") or "")
+
+    @property
+    def is_hub(self) -> bool:
+        p = self.profile
+        if p is None:
+            return self.type == "hub"
+        return self.type in p.hub_types or (p.folder_hubs and self.path.parent.name == self.name)
 
     @property
     def group(self) -> str:
-        """The hub this note belongs under: course, certification, project, or area."""
-        for key in ("course", "certification", "topic", "project", "client"):
+        """The group (course, project, …) this note belongs under."""
+        return self._group()[0]
+
+    def _group(self) -> tuple[str, str]:
+        """(key, label): the first group key the note has in its frontmatter, else the fallback."""
+        p = self.profile or Profile(vault="")
+        for key in p.group_keys:
             if self.meta.get(key):
-                return _key(self.meta[key])
-        return _key(self.meta.get("area") or "other")
+                return _key(self.meta[key]), _key(self.meta[key]).upper()
+        if p.group_fallback == "folder":
+            return (_key(self.folder), self.folder) if self.folder else ("other", "OTHER")
+        v = self.meta.get(p.group_fallback) or "other"
+        return _key(v), _key(v).upper()
 
 
 def _key(value) -> str:
@@ -56,18 +78,24 @@ def natural_key(s: str) -> list:
 
 
 class Vault:
-    def __init__(self, root: Path):
-        self.root = root
+    def __init__(self, root: Path | None = None, profile: Profile | None = None):
+        self.profile = profile or profile_mod.current() or Profile(vault=str(root or ""))
+        self.root = Path(root) if root else self.profile.root
 
     def exists(self) -> bool:
         return self.root.is_dir()
 
     def _files(self):
+        skip = set(self.profile.skip_dirs)
         for path in self.root.rglob("*.md"):
             rel = path.relative_to(self.root)
-            if any(part in SKIP_DIRS or part.startswith(".") for part in rel.parts[:-1]):
+            if any(part in skip or part.startswith(".") for part in rel.parts[:-1]):
                 continue
             yield path
+
+    def _note(self, path: Path, meta: dict) -> Note:
+        rel = path.relative_to(self.root)
+        return Note(name=path.stem, path=path, meta=meta, profile=self.profile, folder=rel.parts[0] if len(rel.parts) > 1 else "")
 
     def notes(self) -> list[Note]:
         out = []
@@ -77,25 +105,26 @@ class Vault:
             except OSError:
                 continue
             meta, _ = split_frontmatter(head)
-            out.append(Note(name=path.stem, path=path, meta=meta))
+            out.append(self._note(path, meta))
         return out
 
     def find(self, name: str) -> Note | None:
         for path in self._files():
             if path.stem == name:
                 meta, _ = split_frontmatter(path.read_text(errors="replace"))
-                return Note(name=path.stem, path=path, meta=meta)
+                return self._note(path, meta)
         return None
 
     def tree(self) -> list[dict]:
         """Notes grouped under their hub, hubs first, study notes in module order."""
         groups: dict[str, dict] = {}
         for note in self.notes():
-            if note.type in ("daily", "credentials"):
+            if note.type and note.type in self.profile.hidden_types:
                 continue
-            g = groups.setdefault(note.group, {"key": note.group, "label": note.group.upper(), "hub": None, "notes": []})
+            key, label = note._group()
+            g = groups.setdefault(key, {"key": key, "label": label, "hub": None, "notes": []})
             entry = {"name": note.name, "type": note.type or "note"}
-            if note.type == "hub":
+            if note.is_hub:
                 g["hub"] = note.name
                 g["label"] = note.name
             else:
@@ -113,52 +142,58 @@ class Vault:
             "name": note.name,
             "meta": _jsonable(meta),
             "body": body,
-            "sections": sections(body),
-            "lectures": lectures(body),
+            "sections": sections(body, self.profile),
+            "lectures": lectures(body, self.profile),
             "links": sorted(set(WIKILINK.findall(body))),
+            "hub": note.is_hub,
         }
 
 
-def sections(body: str) -> list[dict]:
+def _profile(p: Profile | None) -> Profile:
+    return p or profile_mod.current() or Profile(vault="")
+
+
+def sections(body: str, profile: Profile | None = None) -> list[dict]:
     """Top-level (##) and second-level (###) headings, with line counts so the UI can show size."""
+    ignore = {s.lower() for s in _profile(profile).ignore_sections}
     out = []
     matches = list(HEADING.finditer(body))
     for i, m in enumerate(matches):
         level = len(m.group(1))
         end = next((n.start() for n in matches[i + 1 :] if len(n.group(1)) <= level), len(body))
         title = m.group(2)
-        if title.lower() in ("related", "attachment", "formulas"):
+        if title.lower() in ignore:
             continue
         out.append({"title": title, "level": level, "lines": body[m.start() : end].count("\n")})
     return out
 
 
-LECTURE = re.compile(r"^(?:L|S|Lecture|Lesson|Section)\s*\d+\b", re.I)
-
-
-def lectures(body: str) -> list[str]:
+def lectures(body: str, profile: Profile | None = None) -> list[str]:
     """The ## headings that each hold one lecture of a unit note ("L3 — AVL Tree Insert",
     "S7 — Service Scanning"). A note with fewer than two is a single lecture, not a unit."""
-    found = [s["title"] for s in sections(body) if s["level"] == 2 and LECTURE.match(s["title"])]
+    p = _profile(profile)
+    rx = p.lecture_re()
+    found = [s["title"] for s in sections(body, p) if s["level"] == 2 and rx.match(s["title"])]
     return found if len(found) >= 2 else []
 
 
 ANY_HEADING = re.compile(r"^(#{2,6})\s+(.+?)\s*$", re.M)
-UNIT_HEADING = re.compile(r"^(?:(?:Unit|Module|Chapter|Part|Week)\s*\d+|\d+\.\s)", re.I)
 
 
-def hub_units(vault: Vault, body: str) -> list[dict]:
+def hub_units(vault: Vault, body: str, hub: str = "") -> list[dict]:
     """The units a hub lists, each as the lessons it splits into, in order.
 
     A unit is a heading like "### Unit 1 — Kinematics" or "#### 2. Getting Started": every note
     linked under it (sub-headings included) is a lecture. A hub without such headings (a list of
-    module notes) makes each linked note that holds several lectures (## L1, ## L2 …) a unit.
-    A note that holds several lectures splits into one lesson per lecture either way."""
+    module notes) makes each linked note that holds several lectures (## L1, ## L2 …) a unit. With
+    the profile's unit_folders, a hub's sub-folders are its units. A note that holds several
+    lectures splits into one lesson per lecture either way. (The patterns come from the profile.)"""
     files = {p.stem: p for p in vault._files()}
+    unit_rx = vault.profile.unit_re()
 
     def note_lectures(name: str) -> list[str]:
         _, text = split_frontmatter(files[name].read_text(errors="replace"))
-        return lectures(text)
+        return lectures(text, vault.profile)
 
     def lessons_for(names: list[str]) -> list[dict]:
         out = []
@@ -173,13 +208,19 @@ def hub_units(vault: Vault, body: str) -> list[dict]:
     heads = list(ANY_HEADING.finditer(body))
     units = []
     for i, m in enumerate(heads):
-        if not UNIT_HEADING.match(m.group(2)):
+        if not unit_rx.match(m.group(2)):
             continue
         level = len(m.group(1))
         end = next((n.start() for n in heads[i + 1 :] if len(n.group(1)) <= level), len(body))
         names = linked(body[m.end() : end])
         if names:
             units.append({"title": m.group(2), "lessons": lessons_for(names)})
+    if not units and vault.profile.unit_folders and hub in files:
+        home = files[hub].parent
+        for sub in sorted((d for d in home.iterdir() if d.is_dir() and not d.name.startswith(".")), key=lambda d: natural_key(d.name)):
+            names = sorted((n for n, f in files.items() if f.parent == sub and n != hub), key=natural_key)
+            if names:
+                units.append({"title": sub.name, "lessons": lessons_for(names)})
     if not units:
         for name in linked(body):
             parts = note_lectures(name)
@@ -204,9 +245,11 @@ def extract_section(body: str, title: str) -> str:
     return body
 
 
-def strip_for_prompt(body: str) -> str:
-    """Drop the parts of a note that only matter inside Obsidian."""
-    body = re.sub(r"^## Attachment[\s\S]*$", "", body, flags=re.M)
+def strip_for_prompt(body: str, profile: Profile | None = None) -> str:
+    """Drop the parts of a note that only matter inside Obsidian: embeds, and everything from a
+    strip heading (e.g. "## Attachment") on."""
+    for name in _profile(profile).strip_sections:
+        body = re.sub(rf"^## {re.escape(name)}\b[\s\S]*$", "", body, flags=re.M)
     body = re.sub(r"!\[\[[^\]]+\]\]", "", body)
     return body.strip()
 

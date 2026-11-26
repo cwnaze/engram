@@ -91,3 +91,16 @@ def test_repair_patch_replaces_only_named_scenes():
     from engram import llm
     with pytest.raises(llm.LLMError):
         apply_patch(v, {"scenes": [{"index": 9, **scene("nope")}]})
+
+
+def test_pronunciation_keeps_word_count(monkeypatch):
+    from engram import video as V
+
+    beat = lambda n: {"narration": n, "actions": []}
+    v = Video.model_validate({"scenes": [{"heading": "h", "beats": [beat("A reflects every point."), beat("A matrix is a grid."), beat("Here x1 moves.")]}]})
+    monkeypatch.setattr(V, "_ask_json", lambda *a, **k: {"say": {"1": "Ay reflects every point.", "2": "Ay matrix is a grid, really.", "3": "Here ex-one moves."}})
+    assert V.add_pronunciation(v) == 2
+    beats = v.scenes[0].beats
+    assert beats[0].say == "Ay reflects every point." and beats[0].narration == "A reflects every point."
+    assert beats[1].say == ""  # a different word count would break caption timing: dropped
+    assert beats[2].say == "Here ex-one moves."

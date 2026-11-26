@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# where an install that predates setup finds its vault (ENGRAM_VAULT overrides)
 DEFAULT_VAULT = Path.home() / "Library/Mobile Documents/iCloud~md~obsidian/Documents/Notes"
 
 
@@ -30,8 +31,7 @@ def _env(key: str, default: str = "") -> str:
 
 @dataclass(frozen=True)
 class Settings:
-    vault: Path
-    data: Path
+    data: Path  # the vault itself is in the vault profile (engram/profile.py)
     host: str
     port: int
     # LLM
@@ -52,7 +52,6 @@ class Settings:
 def load() -> Settings:
     data = Path(_env("ENGRAM_DATA") or ROOT / "data").expanduser()
     return Settings(
-        vault=Path(_env("ENGRAM_VAULT") or DEFAULT_VAULT).expanduser(),
         data=data,
         host=_env("ENGRAM_HOST", "127.0.0.1"),
         port=int(_env("ENGRAM_PORT", "8765")),

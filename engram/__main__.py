@@ -64,7 +64,9 @@ def serve(args) -> None:
     import uvicorn
 
     url = f"http://{settings.host}:{args.port}"
-    print(f"engram: vault {settings.vault}\nengram: {url}")
+    from . import profile
+
+    print(f"engram: vault {profile.vault_path() or '(not set up yet: open the app to choose one)'}\nengram: {url}")
     if not args.no_browser:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     uvicorn.run("engram.server:app", host=settings.host, port=args.port, log_level="warning")
@@ -122,9 +124,12 @@ def main(argv: list[str] | None = None) -> None:
 
     try:
         if args.cmd == "status":
+            from .profile import vault_path as _vp
+
+            vault_path = _vp()
             info = {
                 "home": str(ROOT), "url": f"http://{settings.host}:{settings.port}",
-                "vault": str(settings.vault), "vault_ok": settings.vault.is_dir(),
+                "vault": str(vault_path or ""), "vault_ok": bool(vault_path and vault_path.is_dir()),
                 "llm": llm.backend_name(), "tts": tts.available(),
                 "secretary": secretary.status(),
                 "plans": [plans.summary(pl) for pl in plans.all_plans()],
@@ -182,7 +187,7 @@ def main(argv: list[str] | None = None) -> None:
             from . import video as video_mod
             from .vault import extract_section, strip_for_prompt
 
-            vault = Vault(settings.vault)
+            vault = Vault()
             out = []
             for lid in args.lessons:
                 lesson = lessons.store.get(lid)
@@ -230,7 +235,7 @@ def main(argv: list[str] | None = None) -> None:
 
         if args.cmd == "lesson":
             if args.action == "generate":
-                lesson = lessons.store.save(lessons.generate(Vault(settings.vault), args.note, args.section, args.focus, args.context))
+                lesson = lessons.store.save(lessons.generate(Vault(), args.note, args.section, args.focus, args.context))
                 srs.add_cards(lesson.id, [c.model_dump() for c in lesson.practice])
             else:
                 lesson = Lesson.model_validate_json(Path(args.file).read_text())

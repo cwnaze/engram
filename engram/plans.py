@@ -247,7 +247,7 @@ def _card_schedule(plan: Plan, key: str) -> tuple[datetime | None, datetime | No
 
 def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool = True) -> dict:
     """Generate every lesson in the plan that isn't ready yet. Safe to re-run."""
-    vault = Vault(settings.vault)
+    vault = Vault()
     with editing(plan_id) as plan:
         todo = [l.key for l in plan.lessons if l.status in ("pending", "generating") or (retry_errors and l.status == "error")]
         for l in plan.lessons:
@@ -303,7 +303,7 @@ def create_unit(vault: Vault, note_name: str, unit: str = "", focus: str = "") -
     if note is None:
         raise KeyError(note_name)
     if unit:
-        found = next((u for u in hub_units(vault, note["body"]) if u["title"] == unit), None)
+        found = next((u for u in hub_units(vault, note["body"], note_name) if u["title"] == unit), None)
         if found is None:
             raise ValueError(f"no unit {unit!r} in {note_name}")
         title, specs = f"{note_name} · {unit}", found["lessons"]
@@ -316,7 +316,7 @@ def create_unit(vault: Vault, note_name: str, unit: str = "", focus: str = "") -
     meta = note["meta"]
     plan = Plan(
         title=title,
-        course=str(meta.get("course") or meta.get("certification") or (note_name if meta.get("type") == "hub" else "")),
+        course=str(meta.get("course") or meta.get("certification") or (note_name if note["hub"] else "")),
         kind="unit",
         context=f"This lesson is one lecture of the unit \"{title}\". The unit's lectures, in order:\n{outline}\n"
                 "Teach this lecture's material fully; the learner has seen the lectures before it.",
@@ -368,7 +368,7 @@ def write_unit_exam(plan_id: str) -> Exam:
     plan = get(plan_id)
     if plan is None:
         raise KeyError(plan_id)
-    vault = Vault(settings.vault)
+    vault = Vault()
     bodies: dict[str, str] = {}
     keys, parts = {}, []
     for l in plan.lessons:

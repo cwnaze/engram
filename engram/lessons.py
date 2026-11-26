@@ -259,6 +259,8 @@ def stage_progress(stage: str) -> int:
         return 10
     if stage.startswith("Storyboarding"):
         return 25
+    if stage.startswith("Fixing pronunciation"):
+        return 97
     m = re.search(r"round (\d+)", stage)
     n = int(m.group(1)) if m else 1
     return min(95, (45 if stage.startswith("Rendering") else 60) + 20 * (n - 1))

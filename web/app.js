@@ -36,6 +36,7 @@ async function boot() {
 }
 
 async function loadTree() {
+  if (state.status?.setup) { state.tree = []; document.getElementById("tree").replaceChildren(h("p", { class: "muted small pad" }, "Set up your vault to see your notes.")); return; }
   try { state.tree = await api("/api/vault/tree"); }
   catch (e) { state.tree = []; document.getElementById("tree").replaceChildren(h("p", { class: "muted small" }, e.message)); return; }
   renderTree();
@@ -52,7 +53,8 @@ function renderStatus() {
   const select = h("select", { id: "voice", "aria-label": "Narration voice", onchange: (e) => { narrator.provider = e.target.value; safeSet("voice.provider", e.target.value); renderStatus(); } },
     s.tts.map((p) => h("option", { value: p, selected: p === narrator.provider }, VOICE_NAMES[p] || p)));
   el.replaceChildren(
-    h("div", { class: "status-row" }, h("span", { class: `dot ${s.vault_ok ? "ok" : "bad"}` }), h("span", { class: "truncate", title: s.vault }, s.vault_ok ? s.vault_name : "Vault not found")),
+    h("a", { class: "status-row", href: "#/setup", title: `${s.vault || "No vault yet"} · change how engram reads it` },
+      h("span", { class: `dot ${s.vault_ok ? "ok" : "bad"}` }), h("span", { class: "truncate" }, s.setup ? "Set up your vault" : s.vault_ok ? s.vault_name : "Vault not found")),
     s.secretary?.connected ? h("div", { class: "status-row" }, h("span", { class: "dot ok" }), h("span", {}, "Secretary calendar")) : null,
     h("div", { class: "status-row" }, h("span", { class: `dot ${s.llm !== "none" ? "ok" : "bad"}` }), h("span", {}, s.llm === "api" ? `Claude API · ${s.model}` : s.llm === "cli" ? "Claude Code (subscription)" : "No Claude backend")),
     h("label", { class: "status-row voice" }, h("span", {}, "Voice"), select),
@@ -176,6 +178,75 @@ function renderJobs() {
       h("span", { class: "muted small truncate job-stage" }, jobStage(j)))));
 }
 
+// ---------------------------------------------------------------- vault setup
+
+// First run (and "change vault"): point engram at a vault, let it work out how the vault is
+// organized from its structure, check the preview, save. Nothing about the notes' text is sent.
+async function viewSetup() {
+  let info;
+  try { info = await api("/api/setup"); } catch (e) { return setMain(h("p", { class: "error" }, e.message)); }
+  const path = h("input", { class: "input", type: "text", placeholder: "/Users/you/Documents/My Vault", value: info.profile?.vault || info.known[0] || "", "aria-label": "Vault folder" });
+  const known = info.known.length ? h("div", { class: "row gap wrap" }, h("span", { class: "muted small" }, "Obsidian vaults on this Mac:"),
+    info.known.map((k) => h("button", { class: "btn small ghost", onclick: () => { path.value = k; } }, k.split("/").pop()))) : null;
+  const out = h("div", { class: "setup-result" });
+  const go = h("button", { class: "btn primary", onclick: analyze }, info.saved ? "Analyze again" : "Analyze my vault");
+
+  async function analyze() {
+    go.disabled = true;
+    out.replaceChildren(h("div", { class: "gen-progress" },
+      h("div", { class: "orbit", "aria-hidden": "true" }, h("i"), h("i"), h("i")),
+      h("strong", {}, "Reading how your vault is organized…"),
+      h("span", { class: "muted elapsed" }, "engram looks at folders, frontmatter, headings and links, not what your notes say.")));
+    try {
+      const { job } = await api("/api/setup/analyze", { method: "POST", body: { path: path.value } });
+      const r = await waitJob(job, (t) => { const e = out.querySelector(".elapsed"); if (e) e.textContent = `${t}s. engram looks at folders, frontmatter, headings and links, not what your notes say.`; });
+      showResult(r.profile, r.preview);
+    } catch (e) { out.replaceChildren(h("p", { class: "error" }, e.message)); }
+    go.disabled = false;
+  }
+
+  function showResult(profile, pv) {
+    const rules = h("textarea", { class: "input mono", rows: 18, spellcheck: "false", "aria-label": "Vault rules (JSON)" });
+    rules.value = JSON.stringify(Object.fromEntries(Object.entries(profile).filter(([k]) => !["explanation", "source"].includes(k))), null, 2);
+    const read = () => ({ ...JSON.parse(rules.value), source: profile.source, explanation: profile.explanation });
+    const again = h("button", { class: "btn small", onclick: async () => {
+      try { const r = await api("/api/setup/preview", { method: "POST", body: { profile: read() } }); showResult(r.profile, r.preview); }
+      catch (e) { toast(e.message); }
+    } }, "Preview again");
+    const save = h("button", { class: "btn primary", onclick: async () => {
+      save.disabled = true;
+      try {
+        await api("/api/setup/save", { method: "POST", body: { profile: read() } });
+        state.status = await api("/api/status"); renderStatus();
+        await loadTree();
+        toast("Vault set up.");
+        location.hash = "#/";
+      } catch (e) { toast(e.message); save.disabled = false; }
+    } }, "Use this vault");
+    out.replaceChildren(
+      profile.explanation ? h("p", { class: "setup-explain" }, profile.explanation) : null,
+      h("div", { class: "stats" }, stat(pv.notes, "notes"), stat(pv.groups, "groups"), stat(pv.hubs, "hubs"), stat(pv.units, "units"),
+        pv.lecture_notes != null ? stat(pv.lecture_notes, "notes split by lecture") : null),
+      h("div", { class: "setup-groups" }, pv.list.map((g) => h("details", { class: "setup-group" },
+        h("summary", {}, h("strong", {}, g.label), h("span", { class: "muted small" }, ` · ${g.notes} notes${g.hub ? ` · hub: ${g.hub}` : ""}${g.units.length ? ` · ${g.units.length} units` : ""}`)),
+        g.units.length ? h("ul", {}, g.units.map((u) => h("li", {}, `${u.title}: ${u.lessons} lesson${u.lessons === 1 ? "" : "s"}`)))
+          : h("p", { class: "muted small" }, g.hub ? "The hub doesn't list units engram recognizes." : "No hub note: lessons are made note by note.")))),
+      h("details", { class: "setup-rules" }, h("summary", {}, "Rules engram will use (editable)"), rules, h("div", { class: "row gap" }, again)),
+      h("div", { class: "row gap" }, save, h("span", { class: "muted small" }, profile.source === "claude" ? "Worked out by Claude from your vault's structure." : "Worked out from your vault's structure.")));
+  }
+
+  setMain(h("section", { class: "lesson setup-view" },
+    h("header", { class: "lesson-head" }, h("div", {},
+      h("div", { class: "eyebrow" }, info.saved ? "Vault" : "Welcome to engram"),
+      h("h1", { class: "display sm" }, info.saved ? "Your vault" : "Set up your vault"),
+      h("p", { class: "muted" }, "engram reads your Obsidian vault the way you organized it: your courses or projects, the hub notes that list their units, and the lectures inside them. Point it at your vault and check what it found."))),
+    h("div", { class: "panel" }, h("label", { class: "field-label" }, "Vault folder"), path, known, h("div", { class: "row" }, go)),
+    out));
+  if (info.saved && info.profile) {
+    try { const r = await api("/api/setup/preview", { method: "POST", body: { profile: info.profile } }); showResult(r.profile, r.preview); } catch {}
+  }
+}
+
 // ---------------------------------------------------------------- routing
 
 function route() {
@@ -186,6 +257,7 @@ function route() {
   if (parts[0] === "note" && parts[1]) return viewNote(parts.slice(1).join("/"));
   if (parts[0] === "lesson" && parts[1]) return viewLesson(parts[1], parts[2] || "visualize", parts[3] === "in" ? { planId: parts[4], sid: parts[5] } : null);
   if (parts[0] === "review") return viewReview();
+  if (parts[0] === "setup" || state.status?.setup) return viewSetup();
   if (parts[0] === "plan" && parts[1]) return viewPlan(parts[1]);
   if (parts[0] === "session" && parts[1] && parts[2]) return viewSession(parts[1], parts[2]);
   if (parts[0] === "exam" && parts[1]) return viewExam(parts[1], parts[2]);
