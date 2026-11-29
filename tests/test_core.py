@@ -163,3 +163,10 @@ def test_wait_until_follows_the_wall_clock(monkeypatch):
     monkeypatch.setattr(lessons.time, "sleep", naps.append)
     lessons.wait_until(target)
     assert naps == [30.0]  # one short nap, then the clock (lid opened 2h later) says it's time
+
+
+def test_group_key_unwraps_wikilinks():
+    from engram.vault import _key
+    assert _key("[[MAC2313 — Calculus III]]") == _key("MAC2313 — Calculus III") == "mac2313-—-calculus-iii"
+    assert _key("[[Course Hub|alias]]") == "course-hub"
+    assert _key(["[[A B]]", "C"]) == "a-b"

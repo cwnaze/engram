@@ -56,7 +56,12 @@ class Note:
 
 def _key(value) -> str:
     v = value[0] if isinstance(value, list) and value else value
-    return re.sub(r"[\s_]+", "-", str(v).strip().lower())
+    v = str(v).strip()
+    # Obsidian frontmatter often links the group note (`course: "[[MAC2313 — Calculus III]]"`):
+    # group by the linked note's name, so it matches notes that name it as plain text.
+    if m := WIKILINK.fullmatch(v):
+        v = m.group(1).strip()
+    return re.sub(r"[\s_]+", "-", v.lower())
 
 
 def split_frontmatter(text: str) -> tuple[dict, str]:
