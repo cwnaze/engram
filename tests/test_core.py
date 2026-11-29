@@ -163,3 +163,14 @@ def test_wait_until_follows_the_wall_clock(monkeypatch):
     monkeypatch.setattr(lessons.time, "sleep", naps.append)
     lessons.wait_until(target)
     assert naps == [30.0]  # one short nap, then the clock (lid opened 2h later) says it's time
+
+
+def test_kokoro_spelling_of_letter_a():
+    """espeak reads "Ay" as "eye"; Kokoro gets "Eigh" (said "ay"), one word for one word."""
+    from engram.tts import speakable
+
+    line = "So Ay ex equals lambda, ay is Ay's scalar. Say Ay-transpose; Maybe Away."
+    out = speakable(line, "kokoro")
+    assert out == "So Eigh ex equals lambda, eigh is Eigh's scalar. Say Eigh-transpose; Maybe Away."
+    assert len(out.split()) == len(line.split())
+    assert speakable(line, "say") == line

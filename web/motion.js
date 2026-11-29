@@ -188,6 +188,43 @@ export class Motion {
       if (o.type === "edge") this._syncEdge(o);
       else if (o.type === "pointer") this._syncPointer(o);
     }
+    this._placeTags();
+  }
+
+  // A node's or box's tag goes on the side no line touches. Below is the default; when an edge or
+  // arrow arrives from below (a vector ending at a labeled point), the tag moves to whichever of
+  // below / right / above / left points furthest from every line at that object.
+  _placeTags() {
+    const lines = [...this.objs.values()].filter((l) => !l.removed && (l.type === "edge" || l.type === "arrow"));
+    for (const o of this.objs.values()) {
+      if (!o.tagEl || o.removed) continue;
+      const c = this.pos(o.id);
+      if (!c) continue;
+      const reach = (o.r || Math.max(o.w || 0, o.h || 0) / 2 || 40) + 30;
+      const dirs = [];
+      for (const l of lines) {
+        let ends;
+        if (l.type === "edge") {
+          const other = l.from === o.id ? l.to : l.to === o.id ? l.from : null;
+          const p = other && this.pos(other);
+          if (p) dirs.push([p.x - c.x, p.y - c.y]);
+          continue;
+        }
+        const dx = gsap.getProperty(l.g, "x") || 0, dy = gsap.getProperty(l.g, "y") || 0;
+        ends = [[l.a.x + dx, l.a.y + dy], [l.b.x + dx, l.b.y + dy]];
+        for (const [k, [x, y]] of ends.entries()) {
+          if (Math.hypot(x - c.x, y - c.y) <= reach) { const [ox, oy] = ends[1 - k]; dirs.push([ox - c.x, oy - c.y]); }
+        }
+      }
+      const side = !dirs.length ? "below" : [["below", 0, 1], ["right", 1, 0], ["above", 0, -1], ["left", -1, 0]]
+        .map(([name, ux, uy]) => [name, Math.max(...dirs.map(([x, y]) => (x * ux + y * uy) / (Math.hypot(x, y) || 1)))])
+        .sort((p, q) => p[1] - q[1])[0][0];
+      if (side === o.tagSide) continue;
+      o.tagSide = side;
+      const hw = (o.w || o.r * 2 || 80) / 2, hh = (o.h || o.r * 2 || 80) / 2, t = o.tagEl;
+      const at = { below: [0, hh + 34, "middle"], above: [0, -hh - 30, "middle"], right: [hw + 16, 0, "start"], left: [-hw - 16, 0, "end"] }[side];
+      t.setAttribute("x", at[0]); t.setAttribute("y", at[1]); t.setAttribute("text-anchor", at[2]);
+    }
   }
 
   _radius(o, dx, dy) {
@@ -203,13 +240,17 @@ export class Motion {
     if (!a || !b) return;
     const A = this.objs.get(e.from), B = this.objs.get(e.to);
     const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
+    // a line longer than the frame's diagonal joins objects in different scenes' regions (one end
+    // was moved to another scene): drawn, it would streak across every scene in between
+    e.g.style.visibility = len > Math.hypot(W, H) ? "hidden" : "";
+    if (len > Math.hypot(W, H)) return;
     const ux = dx / len, uy = dy / len;
     const ra = this._radius(A, dx, dy), rb = this._radius(B, dx, dy) + (e.directed ? 6 : 0);
     const bend = e.bend || 0, nx = -uy, ny = ux;
     const sx = a.x + ux * ra, sy = a.y + uy * ra, ex = b.x - ux * rb, ey = b.y - uy * rb;
     const cx = (sx + ex) / 2 + nx * bend, cy = (sy + ey) / 2 + ny * bend;
     e.path.setAttribute("d", `M${sx},${sy} Q${cx},${cy} ${ex},${ey}`);
-    if (e.label) { e.label.setAttribute("x", cx + nx * 26); e.label.setAttribute("y", cy + ny * 26 + 14); }
+    if (e.label) { e.label.setAttribute("x", cx + nx * 40); e.label.setAttribute("y", cy + ny * 40 + 10); }
   }
 
   _syncPointer(p) {
@@ -242,10 +283,17 @@ export class Motion {
     return t;
   }
 
+  // A label floating on the canvas (not inside a box or node) gets a knockout outline in the
+  // background color under its letters, so a line running behind it can't cut through the text.
+  _free(t) {
+    t.classList.add("m-free");
+    return t;
+  }
+
   _tag(o, text) {
     if (!text) return;
     const below = (o.h || o.r * 2 || 80) / 2 + 34;
-    o.tagEl = this._label(o.inner, text, TEXT.S * 0.82, "var(--m-muted)", 600);
+    o.tagEl = this._free(this._label(o.inner, text, TEXT.S * 0.82, "var(--m-muted)", 600));
     o.tagEl.setAttribute("y", below);
   }
 
@@ -311,7 +359,7 @@ export class Motion {
         const widths = words.map((w) => this._textWidth(w, size, spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)"));
         const space = size * 0.3, total = widths.reduce((a, b) => a + b, 0) + space * (words.length - 1);
         words.forEach((w, i) => {
-          const t = this._label(group, w, size, color(c || "ink"), spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)");
+          const t = this._free(this._label(group, w, size, color(c || "ink"), spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)"));
           t.setAttribute("x", -total / 2 + cursor + widths[i] / 2);
           cursor += widths[i] + space;
           o.words.push(t);
@@ -359,7 +407,7 @@ export class Motion {
         const g = el("g", { class: "m-edge", "data-id": spec.id }, this.edgesLayer);
         const path = el("path", { fill: "none", stroke: color(c || "muted"), "stroke-width": 5, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0, "marker-end": spec.directed ? `url(#${this._marker(c || "muted")})` : null }, g);
         const o = { id: spec.id, type: "edge", spec, g, inner: g, path, from: spec.from, to: spec.to, directed: spec.directed, bend: spec.bend || 0, scene: this.scene };
-        if (spec.label != null && spec.label !== "") o.label = this._label(g, spec.label, TEXT.S * 0.85, "var(--m-muted)", 700);
+        if (spec.label != null && spec.label !== "") o.label = this._free(this._label(g, spec.label, TEXT.S * 0.85, "var(--m-muted)", 700));
         if (o.label) gsap.set(o.label, { opacity: 0 });
         this.objs.set(spec.id, o);
         this._syncEdge(o);
@@ -369,7 +417,8 @@ export class Motion {
         const a = this.toWorld(spec.x1, spec.y1), b = this.toWorld(spec.x2, spec.y2);
         const g = el("g", { class: "m-edge", "data-id": spec.id }, this.edgesLayer);
         const path = el("path", { d: `M${a.x},${a.y} L${b.x},${b.y}`, fill: "none", stroke: color(c || "ink"), "stroke-width": 6, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0, "marker-end": `url(#${this._marker(c || "ink")})` }, g);
-        const o = { id: spec.id, type: "arrow", spec, g, inner: g, path, scene: this.scene };
+        const o = { id: spec.id, type: "arrow", spec, g, inner: g, path, scene: this.scene, a, b };
+        if (Math.hypot(b.x - a.x, b.y - a.y) > Math.hypot(W, H)) g.style.visibility = "hidden"; // same rule as edges
         this.objs.set(spec.id, o);
         return [o];
       }
@@ -378,7 +427,7 @@ export class Motion {
         const inner = el("g", { class: "m-inner" }, g);
         const up = spec.side !== "bottom";
         el("path", { d: up ? "M-16,-6 L16,-6 L0,14 z" : "M-16,6 L16,6 L0,-14 z", fill: color(c || "c2") }, inner);
-        const t = this._label(inner, spec.label || spec.id, TEXT.S * 0.85, color(c || "c2"), 750);
+        const t = this._free(this._label(inner, spec.label || spec.id, TEXT.S * 0.85, color(c || "c2"), 750));
         t.setAttribute("y", up ? -34 : 34);
         gsap.set(inner, { scale: 0, opacity: 0, transformOrigin: "50% 50%" });
         const o = { id: spec.id, type: "pointer", spec, g, inner, target: spec.target, side: spec.side, k: 1, w: 60, h: 60, scene: this.scene };

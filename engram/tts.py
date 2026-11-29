@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import platform
 import shutil
 import subprocess
@@ -80,12 +81,28 @@ def _load_kokoro():
     return _kokoro
 
 
+# Kokoro reads text through espeak, which says "Ay" (our spoken spelling of the letter A, used so a
+# variable A isn't read as the article "uh") as "eye". "Eigh" comes out as "ay" in every position
+# (checked with the tokenizer: "Eigh reflects", "Eigh's", "Eigh-transpose", "the matrix Eigh.").
+# One word for one word, so word timings still line up with the caption.
+KOKORO_SPELLING = [(re.compile(r"\bAy\b"), "Eigh"), (re.compile(r"\bay\b"), "eigh")]
+
+
+def speakable(text: str, provider: str) -> str:
+    """The text as this provider's engine needs it spelled to pronounce it right."""
+    if provider == "kokoro":
+        for rx, sub in KOKORO_SPELLING:
+            text = rx.sub(sub, text)
+    return text
+
+
 def synthesize(text: str, provider: str, gender: str = "female") -> tuple[Path, dict | None]:
     """Audio for one line, plus word timings when the provider reports them:
     {"starts": [seconds per word of text.split()], "duration": seconds}."""
     if provider not in available() or provider == "browser":
         raise TTSError(f"TTS provider '{provider}' isn't available")
     voice = settings.voices[provider].get(gender) or settings.voices[provider]["female"]
+    text = speakable(text, provider)
     ext = {"elevenlabs": "mp3", "kokoro": "wav", "say": "m4a"}[provider]
     key = hashlib.sha256(json.dumps([provider, voice, text]).encode()).hexdigest()[:32]
     CACHE.mkdir(parents=True, exist_ok=True)

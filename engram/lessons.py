@@ -16,6 +16,7 @@ from . import llm
 from .config import settings
 from .schema import Card, Lesson
 from .vault import Vault, extract_section, strip_for_prompt
+from .writing import WRITING
 
 VISUAL_SPEC = """\
 Every visual is an object with a "kind" and these fields. Coordinates are on a 0-100 grid.
@@ -73,7 +74,7 @@ LESSON_FORMAT = """\
 {
   "title": str,                       short, concrete
   "summary": str,                     one sentence: what the learner will be able to do
-  "guided": [                         2-3 exercises, easier to harder
+  "guided": [                         3-4 exercises, easier to harder, together covering every idea
     {"title": str, "setup": str, "visual": Visual | null,
      "steps": [{"instruction": str, "question": str, "answer_type": "mcq"|"numeric"|"short",
                 "choices": [str], "answer": str, "hints": [str, str], "explanation": str,
@@ -101,8 +102,10 @@ Phase 3, practice. Retrieval practice with no help. Mix recall, application to n
 checkable; use short for explanations. For mcq, "answer" is the exact text of the correct
 choice and choices hold 3-5 plausible options. For numeric, "answer" is just the number.
 
-Teach only what the note supports. If the note is long, pick the core idea and teach it well
-rather than covering everything thinly. Use American English spelling.
+Teach only what the note supports, and cover all of it: every idea in the note gets practice,
+not only the core one. Use American English spelling.
+
+{WRITING}
 
 Step visuals in phase 2 use these kinds:
 {VISUAL_SPEC}
@@ -114,6 +117,8 @@ You write fresh retrieval-practice cards for a lesson the learner has already st
 inputs and angles from the existing cards so the learner can't answer from memory of the card
 itself. Same rules as before: mcq answers are the exact text of the correct choice, numeric
 answers are just the number. Use American English spelling.
+
+{WRITING}
 Reply with one JSON object and nothing else: {{"practice": [8 cards]}} where a card is
 {{"type": "mcq"|"numeric"|"short", "prompt": str, "choices": [str], "answer": str, "explanation": str}}"""
 
@@ -258,7 +263,8 @@ def stage_progress(stage: str) -> int:
     if stage.startswith("Writing"):
         return 10
     if stage.startswith("Storyboarding"):
-        return 25
+        m = re.search(r"scenes \d+-(\d+) of (\d+)", stage)
+        return 15 + round(25 * int(m.group(1)) / int(m.group(2))) if m else 15
     if stage.startswith("Fixing pronunciation"):
         return 97
     m = re.search(r"round (\d+)", stage)
@@ -289,6 +295,7 @@ options are real misconceptions; "answer" is the exact text of the correct choic
 is one sentence on why. Each question must be answerable from its scene alone. Use American English.
 Reply with one JSON object and nothing else: {"checks": [one per scene, in order:
 {"question": str, "choices": [str], "answer": str, "explanation": str}]}"""
+CHECKS_SYSTEM += "\n\n" + WRITING
 
 
 CHOREO_SYSTEM = f"""\
@@ -409,6 +416,98 @@ def add_checks(lesson: Lesson, overwrite: bool = False) -> Lesson:
             raise llm.LLMError(f"check for scene {i + 1} has an answer that isn't one of its choices")
         lesson.visualize[i].check = check
     return lesson
+
+
+CLARIFY_SYSTEM = """\
+You edit the text of a finished lesson so a student understands every line the first time they
+hear or read it. You get its lines, each with an id. Rewrite only the lines that break the writing
+rules below; leave every clear line out of your reply. Keep each line's meaning, math, numbers,
+and variable names exactly; you are fixing how it's said, not what it says.
+- Lines with ids starting "n" are spoken video narration. Each lists anchor phrases the animation
+  is timed to: your rewrite must contain every anchor phrase word for word, stay one or two short
+  sentences, and say numbers and symbols the way they're spoken (no LaTeX).
+- Other lines (quiz questions and explanations, guided steps, hints, practice questions) may use
+  the same math notation they already use.
+Reply with one JSON object and nothing else: {"edits": {"<id>": "<new text>", ...}}
+
+""" + WRITING
+
+
+def clarify(lesson: Lesson) -> dict:
+    """Rewrite a lesson's unclear lines in place (narration, quiz explanations, guided steps,
+    practice). Narration keeps its animation anchors, so the video needs no new render.
+    Returns {"edited": n, "narration": n}."""
+    from .video import add_pronunciation
+
+    items, setters = {}, {}
+    original = lesson.video.model_copy(deep=True) if lesson.video else None
+
+    def add(key, text, setter, anchors=None):
+        if text and text.strip():
+            items[key] = {"text": text, **({"anchors": anchors} if anchors is not None else {})}
+            setters[key] = setter
+
+    def put(obj, field):
+        return lambda v: setattr(obj, field, v)
+
+    scenes = lesson.video.scenes if lesson.video else []
+    for si, sc in enumerate(scenes, 1):
+        for bi, b in enumerate(sc.beats, 1):
+            anchors = [str(a.get("at")) for a in b.actions if a.get("at")]
+            add(f"n{si}.{bi}", b.narration, put(b, "narration"), anchors)
+        if sc.check:
+            add(f"c{si}.question", sc.check.question, put(sc.check, "question"))
+            add(f"c{si}.explanation", sc.check.explanation, put(sc.check, "explanation"))
+    for ei, ex in enumerate(lesson.guided, 1):
+        add(f"g{ei}.setup", ex.setup, put(ex, "setup"))
+        for k, st in enumerate(ex.steps, 1):
+            add(f"g{ei}.{k}.instruction", st.instruction, put(st, "instruction"))
+            add(f"g{ei}.{k}.question", st.question, put(st, "question"))
+            add(f"g{ei}.{k}.explanation", st.explanation, put(st, "explanation"))
+            for hi, hint in enumerate(st.hints):
+                add(f"g{ei}.{k}.hint{hi}", hint, (lambda st, hi: lambda v: st.hints.__setitem__(hi, v))(st, hi))
+    for pi, c in enumerate(lesson.practice, 1):
+        add(f"p{pi}.prompt", c.prompt, put(c, "prompt"))
+        add(f"p{pi}.explanation", c.explanation, put(c, "explanation"))
+
+    prompt = f"Lesson: {lesson.title}\n\n{json.dumps(items, ensure_ascii=False)}"
+    edits = (_ask_json(CLARIFY_SYSTEM, prompt, effort="medium").get("edits") or {})
+    done = narrated = 0
+    for key, new in edits.items():
+        if key not in items or not isinstance(new, str) or not new.strip() or new.strip() == items[key]["text"]:
+            continue
+        new = new.strip()
+        if key.startswith("n"):
+            # every anchor must survive word for word, or that animation would lose its cue
+            words = " ".join(_norm_words(new))
+            if not all(" ".join(_norm_words(a)) in words for a in items[key]["anchors"]):
+                continue
+            if len(new.split()) > 2 * len(items[key]["text"].split()) + 6:
+                continue
+            si, bi = (int(x) for x in key[1:].split("."))
+            scenes[si - 1].beats[bi - 1].say = ""  # its spoken spelling is redone below
+            narrated += 1
+        setters[key](new)
+        done += 1
+    if narrated:
+        # a clearer sentence must still fit the animation: any beat the video checker now flags
+        # (too long, words over a still picture) goes back to its original line
+        from .video import static_check
+
+        before = set(static_check(original))
+        for f in set(static_check(lesson.video)) - before:
+            m = re.match(r"Scene (\d+) beat (\d+)", f)
+            if not m:
+                continue
+            si, bi = int(m.group(1)), int(m.group(2))
+            b, ob = lesson.video.scenes[si - 1].beats[bi - 1], original.scenes[si - 1].beats[bi - 1]
+            if b.narration != ob.narration:
+                b.narration, b.say = ob.narration, ob.say
+                narrated -= 1
+                done -= 1
+        if narrated:
+            add_pronunciation(lesson.video)
+    return {"edited": done, "narration": narrated}
 
 
 store = LessonStore(settings.data / "lessons")

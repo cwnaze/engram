@@ -79,6 +79,10 @@ export function runVideo(lesson, root, d) {
     const timing = voiced || estimateWords(b.narration);
     timings[`${si}.${bi}`] = timing;
     narrator.prefetch(flat.slice(i + 1, i + 5).map((x) => spoken(x.b)));
+    // record the scene's quiz audio (the question and both replies) while its last lines play,
+    // so the answer is spoken the moment it's picked instead of after a fresh recording
+    const ck = video.scenes[si].check;
+    if (ck && flat[i + 3]?.si !== si) narrator.prefetch(checkLines(ck));
     const t = gsap.timeline({ paused: true });
     const { payoff } = motion.addActions(t, b, actionTimes(b, timing.starts), i, 0);
     speaking = true;
@@ -151,6 +155,12 @@ export function runVideo(lesson, root, d) {
     markDone(lesson.id, "visualize");
   }
 
+  // exactly what the voice says for a quiz: [question, reply if right, reply if wrong]
+  function checkLines(check) {
+    const why = check.explanation || "";
+    return [stripMd(check.question), stripMd(`Right. ${why}`), stripMd(`Not quite. ${why}`)];
+  }
+
   function askCheck(si, check) {
     return new Promise((resolve) => {
       const choices = check._order || (check._order = shuffle(check.choices));
@@ -162,7 +172,7 @@ export function runVideo(lesson, root, d) {
           h("p", { class: "question" }, rich(check.question)), h("div", { class: "choices" }, buttons), feedback));
       stage.append(box);
       caption.replaceChildren(); caption.dataset.text = "";
-      if (!narrator.muted) narrator.speak(stripMd(check.question));
+      if (!narrator.muted) narrator.speak(checkLines(check)[0]);
       setTimeout(() => buttons[0]?.focus({ preventScroll: true }), 60);
       function pick(c) {
         if (checked.has(si)) return;
@@ -172,7 +182,7 @@ export function runVideo(lesson, root, d) {
         const cont = h("button", { class: "btn primary", onclick: () => done("continue") }, si + 1 < video.scenes.length ? "Next scene →" : "Finish →");
         feedback.replaceChildren(h("div", { class: `fb ${right ? "good" : "bad"}` }, h("strong", {}, right ? "Right. " : "Not quite. "), rich(check.explanation || "")),
           h("div", { class: "row gap" }, right ? null : h("button", { class: "btn", onclick: () => { checked.delete(si); done("rewatch"); } }, "↺ Rewatch this scene"), cont));
-        if (!narrator.muted && check.explanation) narrator.speak(stripMd((right ? "Right. " : "Not quite. ") + check.explanation));
+        if (!narrator.muted && check.explanation) narrator.speak(checkLines(check)[right ? 1 : 2]);
         cont.focus({ preventScroll: true });
         cont.scrollIntoView({ block: "nearest", behavior: "smooth" });
       }

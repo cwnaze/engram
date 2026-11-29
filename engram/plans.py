@@ -25,6 +25,7 @@ from .config import settings
 from .schema import Exam, Plan
 from .srs import srs
 from .vault import Vault
+from .writing import WRITING
 
 PLANS = settings.data / "plans"
 EXAMS = settings.data / "exams"
@@ -347,7 +348,7 @@ model answer), "points" (1 for objective questions, 2-5 for written ones), "rubr
 questions: how partial credit is earned), "explanation" (one or two sentences), "topic" (the
 lecture's title), and "lesson" (the lecture's key, e.g. "l3").
 Reply with one JSON object and nothing else:
-{"title": str, "minutes": int, "instructions": str, "sections": [{"title": str, "questions": [question]}]}"""
+{"title": str, "minutes": int, "instructions": str, "sections": [{"title": str, "questions": [question]}]}""" + "\n\n" + WRITING
 
 
 def _usable(q) -> bool:

@@ -75,6 +75,12 @@ class SRS:
                      deadline.isoformat() if deadline else None, plan_id),
                 )
 
+    def update_card_data(self, cards: list[dict]) -> None:
+        """New wording for existing cards; their review schedule and history stay as they are."""
+        with self.lock, self.db:
+            for c in cards:
+                self.db.execute("UPDATE cards SET data=? WHERE id=?", (json.dumps(c), c["id"]))
+
     def attach_plan(self, lesson_id: str, plan_id: str, due: datetime | None, deadline: datetime | None) -> None:
         """Tie an existing lesson's unreviewed cards to a plan's schedule."""
         with self.lock, self.db:

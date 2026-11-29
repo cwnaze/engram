@@ -67,8 +67,10 @@ def _check_limit(text: str) -> None:
 def _run_awake(cmd: list[str], stdin: str, timeout: int) -> subprocess.CompletedProcess:
     """Run a command with the Mac kept awake until it exits (`caffeinate -w` follows its pid), so
     a long Claude call isn't cut off by idle sleep. The screen can still turn off."""
+    # long storyboard batches need room: let Claude Code write up to 64k tokens in one reply
+    env = {**os.environ, "CLAUDE_CODE_MAX_OUTPUT_TOKENS": os.environ.get("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "64000")}
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            text=True, cwd=settings.data)
+                            text=True, cwd=settings.data, env=env)
     awake = None
     if shutil.which("caffeinate"):
         awake = subprocess.Popen(["caffeinate", "-i", "-w", str(proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
