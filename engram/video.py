@@ -502,7 +502,7 @@ def render(video: Video, title: str, out: Path) -> dict:
 
     DRAFTS.mkdir(parents=True, exist_ok=True)
     token = uuid.uuid4().hex[:12]
-    (DRAFTS / f"{token}.json").write_text(json.dumps({"id": f"draft-{token}", "title": title, "summary": "", "video": video.model_dump(exclude_none=True)}))
+    (DRAFTS / f"{token}.json").write_text(json.dumps({"id": f"draft-{token}", "title": title, "summary": "", "video": video.model_dump(exclude_none=True)}), encoding="utf-8")
     if out.exists():
         shutil.rmtree(out)
     (out / "frames").mkdir(parents=True)
@@ -729,10 +729,10 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
     saved = sorted(out.glob("storyboard-*.json"), key=lambda p: int(p.stem.split("-")[1]))
     first = int(saved[-1].stem.split("-")[1]) + 1 if saved else 1
     if resume and saved:
-        video = Video.model_validate_json(saved[-1].read_text())
+        video = Video.model_validate_json(saved[-1].read_text(encoding="utf-8"))
         log(f"resuming from {saved[-1].name}")
         try:
-            prior = json.loads((out / "report.json").read_text()).get("failures", [])
+            prior = json.loads((out / "report.json").read_text(encoding="utf-8")).get("failures", [])
         except (OSError, ValueError):
             prior = []
         video = repair(video, static_check(video) + [f for f in prior if not f.removeprefix(MINOR).startswith("Scene")])
@@ -745,7 +745,7 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
     report: dict = {}
     for attempt in range(rounds + 1):
         # keep every storyboard: the expensive part shouldn't be lost to a render problem
-        (out / f"storyboard-{first + attempt}.json").write_text(video.model_dump_json(indent=1, exclude_none=True))
+        (out / f"storyboard-{first + attempt}.json").write_text(video.model_dump_json(indent=1, exclude_none=True), encoding="utf-8")
         fails = static_check(video)
         log(f"Rendering and checking the video (round {attempt + 1})")
         try:
@@ -770,8 +770,8 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
                 log(f"visual review skipped: {e}")
         report = {"attempt": attempt + 1, "failures": fails, "table": table, "duration": round(film["duration"], 1),
                   "frames": len(film["frames"]), "sheets": film["sheets"]}
-        (out / "report.json").write_text(json.dumps(report, indent=2))
-        (out / "report.md").write_text(f"# {lesson.title}\n\n{table}\n\n## Failures (attempt {attempt + 1})\n\n" + "\n".join(f"- {f}" for f in fails) + "\n")
+        (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+        (out / "report.md").write_text(f"# {lesson.title}\n\n{table}\n\n## Failures (attempt {attempt + 1})\n\n" + "\n".join(f"- {f}" for f in fails) + "\n", encoding="utf-8")
         log(f"attempt {attempt + 1}: {film['duration']:.0f}s, {len(film['frames'])} frames, {len(fails)} failures")
         if all(f.startswith(MINOR) for f in fails) or attempt == rounds:
             break

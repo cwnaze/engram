@@ -32,9 +32,9 @@ class Event:
 def settings() -> dict | None:
     """The secretary's resolved settings, or None when it isn't set up."""
     try:
-        cfg = json.loads(CONFIG.read_text())
+        cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
         root = Path(cfg["vault"]) / cfg.get("root", "Secretary")
-        text = (root / "Settings.md").read_text()
+        text = (root / "Settings.md").read_text(encoding="utf-8")
     except (OSError, KeyError, ValueError):
         return None
     if not text.startswith("---"):
@@ -96,7 +96,7 @@ def events() -> list[Event]:
     if not s or not s.get("calendar_file"):
         return []
     try:
-        text = Path(s["calendar_file"]).read_text(errors="replace")
+        text = Path(s["calendar_file"]).read_text(errors="replace", encoding="utf-8")
     except OSError:
         return []
     tz = ZoneInfo(s.get("timezone") or "UTC")

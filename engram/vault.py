@@ -101,7 +101,7 @@ class Vault:
         out = []
         for path in self._files():
             try:
-                head = path.read_text(errors="replace")[:4000]
+                head = path.read_text(errors="replace", encoding="utf-8")[:4000]
             except OSError:
                 continue
             meta, _ = split_frontmatter(head)
@@ -111,7 +111,7 @@ class Vault:
     def find(self, name: str) -> Note | None:
         for path in self._files():
             if path.stem == name:
-                meta, _ = split_frontmatter(path.read_text(errors="replace"))
+                meta, _ = split_frontmatter(path.read_text(errors="replace", encoding="utf-8"))
                 return self._note(path, meta)
         return None
 
@@ -137,7 +137,7 @@ class Vault:
         note = self.find(name)
         if note is None:
             return None
-        meta, body = split_frontmatter(note.path.read_text(errors="replace"))
+        meta, body = split_frontmatter(note.path.read_text(errors="replace", encoding="utf-8"))
         return {
             "name": note.name,
             "meta": _jsonable(meta),
@@ -192,7 +192,7 @@ def hub_units(vault: Vault, body: str, hub: str = "") -> list[dict]:
     unit_rx = vault.profile.unit_re()
 
     def note_lectures(name: str) -> list[str]:
-        _, text = split_frontmatter(files[name].read_text(errors="replace"))
+        _, text = split_frontmatter(files[name].read_text(errors="replace", encoding="utf-8"))
         return lectures(text, vault.profile)
 
     def lessons_for(names: list[str]) -> list[dict]:

@@ -28,10 +28,10 @@ END:VCALENDAR
 def env(tmp_path, monkeypatch):
     root = tmp_path / "vault" / "Secretary"
     root.mkdir(parents=True)
-    (root / "calendar.ics").write_text(ICS)
-    (root / "Settings.md").write_text(f"---\ntimezone: America/New_York\ncalendar_file: {root / 'calendar.ics'}\n---\n")
+    (root / "calendar.ics").write_text(ICS, encoding="utf-8")
+    (root / "Settings.md").write_text(f"---\ntimezone: America/New_York\ncalendar_file: {root / 'calendar.ics'}\n---\n", encoding="utf-8")
     cfg = tmp_path / "sec.json"
-    cfg.write_text(json.dumps({"vault": str(tmp_path / "vault"), "root": "Secretary"}))
+    cfg.write_text(json.dumps({"vault": str(tmp_path / "vault"), "root": "Secretary"}), encoding="utf-8")
     monkeypatch.setattr(secretary, "CONFIG", cfg)
     monkeypatch.setattr(plans, "PLANS", tmp_path / "plans")
     monkeypatch.setattr(plans, "EXAMS", tmp_path / "exams")
@@ -115,8 +115,8 @@ def unit_vault(env):
     from engram.vault import Vault
 
     root = env / "vault"
-    (root / "M5 — Heaps.md").write_text(UNIT_NOTE)
-    (root / "One Lecture.md").write_text("## Example 1\nx\n## Summary\ny\n")
+    (root / "M5 — Heaps.md").write_text(UNIT_NOTE, encoding="utf-8")
+    (root / "One Lecture.md").write_text("## Example 1\nx\n## Summary\ny\n", encoding="utf-8")
     return Vault(root)
 
 
@@ -165,7 +165,7 @@ def test_hub_units(unit_vault):
 
     root = unit_vault.root
     for n in (1, 2, 3):
-        (root / f"PHY L{n}.md").write_text(f"## Example 1\nlecture {n}\n## Chapter 8 — review topic\nx\n## Chapter 9 — another\ny\n")
+        (root / f"PHY L{n}.md").write_text(f"## Example 1\nlecture {n}\n## Chapter 8 — review topic\nx\n## Chapter 9 — another\ny\n", encoding="utf-8")
     hub = """## Lectures
 ### Unit 1 — Kinematics
 1. [[PHY L1]]
@@ -177,7 +177,7 @@ def test_hub_units(unit_vault):
 ## Reference
 - [[PHY L1]]
 """
-    (root / "PHY.md").write_text("---\ntype: hub\n---\n" + hub)
+    (root / "PHY.md").write_text("---\ntype: hub\n---\n" + hub, encoding="utf-8")
     units = hub_units(unit_vault, hub)
     assert [u["title"] for u in units] == ["Unit 1 — Kinematics", "Unit 2 — Energy"]
     # lecture notes stay whole (Chapter headings aren't lectures); a module note splits by lecture
@@ -201,13 +201,13 @@ def test_analyzer_reads_a_folder_organized_vault(tmp_path):
     v = tmp_path / "Sample"
     for d in ("Biology/Week 1", "Biology/Week 2", "History", "Journal", "Templates"):
         (v / d).mkdir(parents=True)
-    (v / "Biology/Biology.md").write_text("---\nkind: index\n---\n- [[Cells]]\n- [[Genetics]]\n")
-    (v / "Biology/Week 1/Cells.md").write_text("---\nkind: lecture\n---\n## Key ideas\nx\n")
-    (v / "Biology/Week 2/Genetics.md").write_text("---\nkind: lecture\n---\n## Key ideas\nx\n")
-    (v / "History/History.md").write_text("---\nkind: moc\n---\n## Unit 1: Revolutions\n- [[French Revolution]]\n")
-    (v / "History/French Revolution.md").write_text("---\nkind: lecture\n---\n## Causes\nx\n")
-    (v / "Journal/2026-11-01.md").write_text("---\nkind: journal\n---\nToday.\n")
-    (v / "Templates/T.md").write_text("---\nkind: lecture\n---\n")
+    (v / "Biology/Biology.md").write_text("---\nkind: index\n---\n- [[Cells]]\n- [[Genetics]]\n", encoding="utf-8")
+    (v / "Biology/Week 1/Cells.md").write_text("---\nkind: lecture\n---\n## Key ideas\nx\n", encoding="utf-8")
+    (v / "Biology/Week 2/Genetics.md").write_text("---\nkind: lecture\n---\n## Key ideas\nx\n", encoding="utf-8")
+    (v / "History/History.md").write_text("---\nkind: moc\n---\n## Unit 1: Revolutions\n- [[French Revolution]]\n", encoding="utf-8")
+    (v / "History/French Revolution.md").write_text("---\nkind: lecture\n---\n## Causes\nx\n", encoding="utf-8")
+    (v / "Journal/2026-11-01.md").write_text("---\nkind: journal\n---\nToday.\n", encoding="utf-8")
+    (v / "Templates/T.md").write_text("---\nkind: lecture\n---\n", encoding="utf-8")
 
     p, scan = analyze.infer(v, use_claude=False)
     assert p.type_key == "kind" and "moc" in p.hub_types and "journal" in p.hidden_types

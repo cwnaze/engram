@@ -68,7 +68,7 @@ def _run_awake(cmd: list[str], stdin: str, timeout: int) -> subprocess.Completed
     """Run a command with the Mac kept awake until it exits (`caffeinate -w` follows its pid), so
     a long Claude call isn't cut off by idle sleep. The screen can still turn off."""
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            text=True, cwd=settings.data)
+                            text=True, encoding="utf-8", cwd=settings.data)
     awake = None
     if shutil.which("caffeinate"):
         awake = subprocess.Popen(["caffeinate", "-i", "-w", str(proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

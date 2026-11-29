@@ -52,7 +52,7 @@ def _register(lesson: Lesson) -> None:
 
 def _seed_examples() -> None:
     for path in (ROOT / "examples").glob("*.json"):
-        lesson = Lesson.model_validate_json(path.read_text())
+        lesson = Lesson.model_validate_json(path.read_text(encoding="utf-8"))
         if store.get(lesson.id) is None:
             store.save(lesson)
             _register(lesson)
@@ -290,7 +290,7 @@ def get_draft(token: str):
     path = DRAFTS / f"{token}.json"
     if not re.fullmatch(r"[a-f0-9]{12}", token) or not path.exists():
         raise HTTPException(404, "no such draft")
-    return json.loads(path.read_text())
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 @app.delete("/api/lessons/{lesson_id}")

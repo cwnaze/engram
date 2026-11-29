@@ -91,12 +91,12 @@ def synthesize(text: str, provider: str, gender: str = "female") -> tuple[Path, 
     CACHE.mkdir(parents=True, exist_ok=True)
     out, side = CACHE / f"{key}.{ext}", CACHE / f"{key}.json"
     if out.exists() and out.stat().st_size > 0 and (side.exists() or provider == "say"):
-        return out, json.loads(side.read_text()) if side.exists() else None
+        return out, json.loads(side.read_text(encoding="utf-8")) if side.exists() else None
     tmp = out.with_suffix(f".tmp.{ext}")
     timing = {"elevenlabs": _elevenlabs, "kokoro": _kokoro_tts, "say": _say}[provider](text, voice, tmp)
     tmp.replace(out)
     if timing:
-        side.write_text(json.dumps(timing))
+        side.write_text(json.dumps(timing), encoding="utf-8")
     return out, timing
 
 

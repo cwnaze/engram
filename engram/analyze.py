@@ -69,7 +69,7 @@ def scan(root: Path) -> dict:
             folder_notes += 1
         names[_pattern(path.stem)] += 1
         try:
-            text = path.read_text(errors="replace")
+            text = path.read_text(errors="replace", encoding="utf-8")
         except OSError:
             continue
         meta, body = split_frontmatter(text)
@@ -205,7 +205,7 @@ def preview(p: Profile, max_groups: int = 40) -> dict:
         groups.append(entry)
     split = 0
     for n in v.notes():
-        _, body = split_frontmatter(n.path.read_text(errors="replace"))
+        _, body = split_frontmatter(n.path.read_text(errors="replace", encoding="utf-8"))
         split += bool(lectures(body, p))
     return {
         "notes": sum(len(g["notes"]) + (1 if g["hub"] else 0) for g in tree),
@@ -224,7 +224,7 @@ def known_vaults() -> list[str]:
                 Path.home() / ".config/obsidian/obsidian.json",
                 Path.home() / "AppData/Roaming/obsidian/obsidian.json"):
         try:
-            data = json.loads(cfg.read_text())
+            data = json.loads(cfg.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         for v in (data.get("vaults") or {}).values():
