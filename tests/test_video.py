@@ -199,3 +199,57 @@ def test_auto_fix_exits_lines_stretched_across_scenes():
     assert acts[0] == {"do": "exit", "id": "pq", "at": "two"} and acts[1]["do"] == "move"  # exits as the move starts
     assert not any("stretches" in f for f in static_check(fixed)) and len(notes) == 1
     assert not any("stretches" in f for f in static_check(auto_fix(fixed)[0]))  # idempotent
+
+
+def test_explain_audit_turns_gaps_into_failures(monkeypatch):
+    from engram import video as V
+
+    v = Video.model_validate({"scenes": [{"heading": "Mirror", "beats": [{"narration": "A reflects every point across the line where x two equals negative x one.", "actions": []}]}]})
+    seen = {}
+
+    def fake(system, prompt, **kw):
+        seen["prompt"] = prompt
+        return {"gaps": [{"scene": 1, "beat": 1, "term": "reflection", "problem": "Never says what reflecting a point means.",
+                          "fix": "Say a reflection flips each point across the line like a mirror, and show one point jumping across."}]}
+
+    monkeypatch.setattr(V, "_ask_json", fake)
+    fails = V.explain_audit(v, "MAS3114 L19")
+    assert "beat 1: A reflects every point" in seen["prompt"]  # narration only goes in
+    assert fails == ['Scene 1 beat 1: a new student is lost at "reflection": Never says what reflecting a point means. '
+                     "Explain it before it's used: Say a reflection flips each point across the line like a mirror, and show one point jumping across."]
+
+
+def test_storyboard_resumes_from_saved_batches(monkeypatch, tmp_path):
+    """A usage limit mid-storyboard: the outline and finished batches are kept, and the resumed
+    run asks only for the rest (paying for nothing twice)."""
+    import pytest
+
+    from engram import llm
+    from engram import video as V
+    from engram.schema import Lesson
+
+    plan = [{"heading": f"S{k}", "kind": "hook" if k == 1 else "recap" if k == 6 else "concept"} for k in range(1, 7)]
+    asked, limit = [], {"hit": True}
+
+    def fake(system, prompt, model_cls=None, **kw):
+        if system is V.OUTLINE_SYSTEM:
+            asked.append("outline"); return {"palette": {}, "scenes": plan}
+        import re
+        a, b = map(int, re.search(r"Write scenes (\d+)-(\d+)", prompt).groups())
+        asked.append(f"{a}-{b}")
+        if a == 4 and limit["hit"]:
+            limit["hit"] = False
+            raise llm.LimitError("limit")
+        return {"scenes": [{"heading": f"S{k}", "kind": plan[k - 1]["kind"], "beats": [{"narration": f"Scene {k}.", "actions": []}]} for k in range(a, b + 1)]}
+
+    monkeypatch.setattr(V, "_ask_json", fake)
+    lesson = Lesson.model_validate({"title": "T", "summary": "s", "guided": [{"title": "g", "setup": "s", "steps": [
+        {"instruction": "i", "question": "q", "answer_type": "short", "answer": "a", "explanation": "e"}]}],
+        "practice": [{"type": "short", "prompt": "p", "answer": "a"}]})
+    keep = tmp_path / "storyboard-partial.json"
+    with pytest.raises(llm.LimitError):
+        V.storyboard("N", "body", lesson, keep=keep)
+    assert keep.exists() and asked == ["outline", "1-3", "4-5"]
+    v = V.storyboard("N", "body", lesson, keep=keep)
+    assert asked == ["outline", "1-3", "4-5", "4-5", "6-6"]  # no second outline, no redo of 1-3
+    assert [s.heading for s in v.scenes] == [f"S{k}" for k in range(1, 7)] and not keep.exists()

@@ -174,3 +174,78 @@ def test_kokoro_spelling_of_letter_a():
     assert out == "So Eigh ex equals lambda, eigh is Eigh's scalar. Say Eigh-transpose; Maybe Away."
     assert len(out.split()) == len(line.split())
     assert speakable(line, "say") == line
+
+
+def test_math_speech_js():
+    """web/speech.js turns written math into words for the voice (runs its node test)."""
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if not shutil.which("node"):
+        pytest.skip("node isn't installed")
+    root = Path(__file__).resolve().parent.parent
+    r = subprocess.run(["node", str(root / "tests/speech.test.mjs")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr or r.stdout
+
+
+def test_latexify_keeps_answers_on_their_choices(monkeypatch):
+    from engram import lessons
+    from engram.schema import Lesson
+
+    lesson = Lesson.model_validate({
+        "title": "T", "summary": "s",
+        "guided": [{"title": "g", "setup": "Let A = [[1, 2], [3, 4]].", "steps": [
+            {"instruction": "i", "question": "Which is A^T?", "answer_type": "mcq",
+             "choices": ["[[1, 3], [2, 4]]", "[[4, 3], [2, 1]]"], "answer": "[[1, 3], [2, 4]]", "explanation": "e"}]}],
+        "practice": [{"type": "numeric", "prompt": "det A = ?", "answer": "-2"}],
+    })
+    monkeypatch.setattr(lessons, "_ask_json", lambda *a, **k: {"edits": {
+        "g1.setup": r"Let $A = \begin{bmatrix} 1 & 2 \\ 3 & 4 \end{bmatrix}$.",
+        "g1.1.question": r"Which is $A^T$?",
+        "g1.1.choices": [r"$\begin{bmatrix} 1 & 3 \\ 2 & 4 \end{bmatrix}$", r"$\begin{bmatrix} 4 & 3 \\ 2 & 1 \end{bmatrix}$"],
+        "p1.prompt": r"$\det A = $ ? and $broken",  # unpaired $: refused
+    }})
+    plan = lessons.latexify(lesson)
+    assert "p1.prompt" not in plan["edits"]
+    assert lessons.apply_latex(plan, rejected={"g1.1.question"}) == 2
+    step = lesson.guided[0].steps[0]
+    assert step.answer == step.choices[0] == r"$\begin{bmatrix} 1 & 3 \\ 2 & 4 \end{bmatrix}$"  # followed its choice
+    assert step.question == "Which is A^T?"  # rejected (KaTeX couldn't render): kept as it was
+    assert lesson.practice[0].answer == "-2"  # numeric answers never change
+
+
+def test_kokoro_says_verbs_as_verbs():
+    """espeak reads "live" as in alive and "use"/"project" as nouns; verbs are respelled for Kokoro only."""
+    from engram.tts import speakable
+
+    cases = {
+        "So the eigenvectors live on just two lines.": "So the eigenvectors liv on just two lines.",
+        "Where do these vectors live?": "Where do these vectors liv?",
+        "A live demo follows.": "A live demo follows.",
+        "Project y onto u, then use the formula.": "Pruh-ject y onto u, then yooz the formula.",
+        "Use it; the use of it is clear.": "Yooz it; the use of it is clear.",
+        "Separate the terms in a separate case.": "Sepper-ate the terms in a separate case.",
+        "Get as close to b as you can, then close the gap.": "Get as close to b as you can, then cloze the gap.",
+        "The project is done.": "The project is done.",
+    }
+    for line, want in cases.items():
+        assert speakable(line, "kokoro") == want
+        assert len(want.split()) == len(line.split())  # one word for one word: captions stay in sync
+        assert speakable(line, "say") == line
+
+
+def test_extract_json_repairs_near_misses():
+    from engram.llm import extract_json
+
+    raw = 'Here: {"actions": [{"do": "move", "offset": -.4, "x": .5}, ], "q": "Is $\\mathbf{x} = \\lambda x$?", "n": "a\\nb",}'
+    d = extract_json(raw)
+    assert d["actions"] == [{"do": "move", "offset": -0.4, "x": 0.5}]
+    assert d["q"] == "Is $\\mathbf{x} = \\lambda x$?"  # LaTeX survives as written
+    assert d["n"] == "a\nb"  # a real escape is still an escape
+    assert extract_json('{"a": "1.5", "b": 2.25}') == {"a": "1.5", "b": 2.25}  # valid JSON is untouched
+    # single-backslash LaTeX that happens to be a valid escape (\t, \n, \b, \f) stays LaTeX
+    assert extract_json('{"q": "$\\theta$, $\\nabla f$, $\\begin{bmatrix} 1 \\\\\\\\ 2 \\end{bmatrix}$, $\\frac{1}{2}$"}')["q"] == \
+        "$\\theta$, $\\nabla f$, $\\begin{bmatrix} 1 \\\\ 2 \\end{bmatrix}$, $\\frac{1}{2}$"
+    assert extract_json('{"q": "$\\\\theta$"}')["q"] == "$\\theta$"  # already escaped: unchanged

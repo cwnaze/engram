@@ -3,6 +3,7 @@
 /* global gsap */
 import { Motion, estimateWords, actionTimes, POST_REVEAL } from "./motion.js";
 import { buildFilm } from "./film.js";
+import { toSpeech } from "./speech.js";
 
 export function runVideo(lesson, root, d) {
   const { h, rich, shuffle, stripMd, narrator, onFinish, markDone, genderToggle, safeSet, VOICE_NAMES } = d;
@@ -158,7 +159,7 @@ export function runVideo(lesson, root, d) {
   // exactly what the voice says for a quiz: [question, reply if right, reply if wrong]
   function checkLines(check) {
     const why = check.explanation || "";
-    return [stripMd(check.question), stripMd(`Right. ${why}`), stripMd(`Not quite. ${why}`)];
+    return [toSpeech(check.question), toSpeech(`Right. ${why}`), toSpeech(`Not quite. ${why}`)];
   }
 
   function askCheck(si, check) {

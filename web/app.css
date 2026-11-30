@@ -209,7 +209,7 @@ code { font: .9em var(--mono); background: var(--paper-2); padding: .1em .35em; 
 @keyframes pop { from { transform: scale(.6); opacity: 0; } }
 .v-eq { text-align: center; font-size: clamp(16px, 2.2vw, 26px); }
 .v-eq .katex-display { margin: 0; }
-.v-eq figcaption { font-size: 14px; color: var(--ink-2); margin-top: 6px; }
+.v-eq figcaption { font-size: max(11px, 0.62em); color: var(--ink-2); margin-top: 6px; } /* scales with the equation when it is fitted */
 .v-eq.changed .eq-math { animation: rise .5s var(--out); }
 .v-code { max-width: 720px; margin: 0 auto; }
 .v-code pre { margin: 0; padding: 14px 0; background: #15171a; color: #e8ebef; border-radius: 12px; font: clamp(11.5px, 1.35vw, 15px)/1.6 var(--mono); overflow: auto; max-height: 100%; }
@@ -574,3 +574,11 @@ a.status-row:hover { background: var(--card); }
 
 /* free-floating video labels: a background-colored outline under the letters masks lines behind them */
 .video-stage svg.motion text.m-free, #film svg.motion text.m-free { paint-order: stroke fill; stroke: var(--m-halo); stroke-width: 0.32em; stroke-linejoin: round; }
+
+/* regenerating a plan's videos */
+.regen-panel { display: flex; flex-direction: column; gap: 8px; max-width: 900px; margin-bottom: 14px; }
+.plan-lesson .remake { padding: 2px 8px; min-height: 0; line-height: 1.2; }
+.plan-lesson.regen-done .regen-note { color: var(--good, #3fc795); }
+.plan-lesson.regen-now { outline: 1px solid var(--accent); }
+.plan-lesson.regen-waiting { opacity: .75; }
+.lesson-head .btn { white-space: nowrap; }

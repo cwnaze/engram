@@ -16,7 +16,7 @@ from . import llm
 from .config import settings
 from .schema import Card, Lesson
 from .vault import Vault, extract_section, strip_for_prompt
-from .writing import WRITING
+from .writing import MATH_TEXT, WRITING
 
 VISUAL_SPEC = """\
 Every visual is an object with a "kind" and these fields. Coordinates are on a 0-100 grid.
@@ -107,6 +107,8 @@ not only the core one. Use American English spelling.
 
 {WRITING}
 
+{MATH_TEXT}
+
 Step visuals in phase 2 use these kinds:
 {VISUAL_SPEC}
 Reply with one JSON object and nothing else, in this shape:
@@ -119,6 +121,8 @@ itself. Same rules as before: mcq answers are the exact text of the correct choi
 answers are just the number. Use American English spelling.
 
 {WRITING}
+
+{MATH_TEXT}
 Reply with one JSON object and nothing else: {{"practice": [8 cards]}} where a card is
 {{"type": "mcq"|"numeric"|"short", "prompt": str, "choices": [str], "answer": str, "explanation": str}}"""
 
@@ -169,17 +173,28 @@ def slug(text: str) -> str:
     return f"{s or 'lesson'}-{int(time.time()) % 100000}"
 
 
-def _ask_json(system: str, prompt: str, model_cls=None, *, effort: str | None = None, retries: int = 1):
+def _keep_bad_reply(text: str, err: str) -> None:
+    """Save a reply that couldn't be read, so a repeated failure can be diagnosed, not guessed at."""
+    try:
+        d = settings.data / "bad-replies"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}.txt").write_text(f"{err}\n\n{text}")
+    except OSError:
+        pass
+
+
+def _ask_json(system: str, prompt: str, model_cls=None, *, effort: str | None = None, retries: int = 1, tier: str | None = None):
     """Ask for JSON, validate it, and on a bad reply retry once with the error attached."""
     last_err = ""
     for _ in range(retries + 1):
         p = prompt if not last_err else f"{prompt}\n\nYour previous reply was invalid: {last_err}\nReply again with corrected JSON only."
-        text = llm.complete(system, p, effort=effort)
+        text = llm.complete(system, p, effort=effort, tier=tier)
         try:
             data = llm.extract_json(text)
             return model_cls.model_validate(data) if model_cls else data
         except (ValueError, ValidationError) as e:
             last_err = str(e)[:1500]
+            _keep_bad_reply(text, last_err)
     raise llm.LLMError(f"Claude's reply didn't match the lesson format: {last_err[:300]}")
 
 
@@ -199,7 +214,8 @@ def generate(vault: Vault, note_name: str, section: str = "", focus: str = "", c
 
     while True:
         try:
-            lesson = _generate(vault, note_name, section, focus, context, step, draft)
+            with llm.usage_tag(f"{note_name} › {section}" if section else note_name):
+                lesson = _generate(vault, note_name, section, focus, context, step, draft)
             draft.unlink(missing_ok=True)
             return lesson
         except llm.LimitError as e:
@@ -240,7 +256,7 @@ def _generate(vault: Vault, note_name: str, section: str, focus: str, context: s
         lesson = Lesson.model_validate_json(draft.read_text())
     else:
         log("Writing guided problems and practice questions")
-        lesson = _ask_json(SYSTEM, prompt, Lesson)
+        lesson = _ask_json(SYSTEM, prompt, Lesson, tier="bulk")
         lesson.id = slug(lesson.title)
         lesson.source_note = note_name
         lesson.source_section = section
@@ -276,13 +292,13 @@ def more_practice(lesson: Lesson) -> list[Card]:
     existing = "\n".join(f"- {c.prompt}" for c in lesson.practice)
     scenes = "\n".join(b.narration for s in (lesson.video.scenes if lesson.video else lesson.visualize) for b in s.beats)
     prompt = f"Lesson: {lesson.title}\n\nWhat was taught:\n{scenes}\n\nExisting cards (don't repeat):\n{existing}"
-    data = _ask_json(PRACTICE_SYSTEM, prompt)
+    data = _ask_json(PRACTICE_SYSTEM, prompt, tier="bulk")
     return [Card.model_validate(c) for c in data.get("practice", [])]
 
 
 def grade(question: str, expected: str, answer: str) -> dict:
     prompt = f"Question: {question}\nExpected answer: {expected}\nLearner's answer: {answer}"
-    data = _ask_json(GRADE_SYSTEM, prompt, effort="low")
+    data = _ask_json(GRADE_SYSTEM, prompt, effort="low", tier="light")
     return {"correct": bool(data.get("correct")), "feedback": str(data.get("feedback", ""))}
 
 
@@ -295,7 +311,7 @@ options are real misconceptions; "answer" is the exact text of the correct choic
 is one sentence on why. Each question must be answerable from its scene alone. Use American English.
 Reply with one JSON object and nothing else: {"checks": [one per scene, in order:
 {"question": str, "choices": [str], "answer": str, "explanation": str}]}"""
-CHECKS_SYSTEM += "\n\n" + WRITING
+CHECKS_SYSTEM += "\n\n" + WRITING + "\n\n" + MATH_TEXT
 
 
 CHOREO_SYSTEM = f"""\
@@ -322,7 +338,7 @@ def choreograph(lesson: Lesson, problems: list[str] | None = None) -> Lesson:
     prompt = f"Lesson: {lesson.title}\n\n{json.dumps({'visualize': scenes}, ensure_ascii=False)}"
     if problems:
         prompt += "\n\nFix these problems in particular:\n" + "\n".join(f"- {p}" for p in problems[:40])
-    data = _ask_json(CHOREO_SYSTEM, prompt, effort="medium")
+    data = _ask_json(CHOREO_SYSTEM, prompt, effort="medium", tier="bulk")
     new = [Scene.model_validate(s) for s in data.get("visualize", [])]
     if len(new) != len(lesson.visualize):
         raise llm.LLMError(f"re-storyboard returned {len(new)} scenes for {len(lesson.visualize)}")
@@ -406,7 +422,7 @@ def add_checks(lesson: Lesson, overwrite: bool = False) -> Lesson:
             beats.append({"narration": b.narration, "visual": v})
         scenes.append({"heading": sc.heading, "beats": beats})
     prompt = f"Lesson: {lesson.title}\n\n{json.dumps({'scenes': scenes}, ensure_ascii=False)}"
-    data = _ask_json(CHECKS_SYSTEM, prompt, effort="low")
+    data = _ask_json(CHECKS_SYSTEM, prompt, effort="low", tier="light")
     checks = data.get("checks", [])
     if len(checks) != len(todo):
         raise llm.LLMError(f"expected {len(todo)} checks, got {len(checks)}")
@@ -426,11 +442,11 @@ and variable names exactly; you are fixing how it's said, not what it says.
 - Lines with ids starting "n" are spoken video narration. Each lists anchor phrases the animation
   is timed to: your rewrite must contain every anchor phrase word for word, stay one or two short
   sentences, and say numbers and symbols the way they're spoken (no LaTeX).
-- Other lines (quiz questions and explanations, guided steps, hints, practice questions) may use
-  the same math notation they already use.
+- Other lines (quiz questions and explanations, guided steps, hints, practice questions) are shown
+  on the page: write their math as LaTeX in $…$ (rules below), and leave answer choices alone.
 Reply with one JSON object and nothing else: {"edits": {"<id>": "<new text>", ...}}
 
-""" + WRITING
+""" + WRITING + "\n\n" + MATH_TEXT
 
 
 def clarify(lesson: Lesson) -> dict:
@@ -471,7 +487,7 @@ def clarify(lesson: Lesson) -> dict:
         add(f"p{pi}.explanation", c.explanation, put(c, "explanation"))
 
     prompt = f"Lesson: {lesson.title}\n\n{json.dumps(items, ensure_ascii=False)}"
-    edits = (_ask_json(CLARIFY_SYSTEM, prompt, effort="medium").get("edits") or {})
+    edits = (_ask_json(CLARIFY_SYSTEM, prompt, effort="medium", tier="bulk").get("edits") or {})
     done = narrated = 0
     for key, new in edits.items():
         if key not in items or not isinstance(new, str) or not new.strip() or new.strip() == items[key]["text"]:
@@ -508,6 +524,91 @@ def clarify(lesson: Lesson) -> dict:
         if narrated:
             add_pronunciation(lesson.video)
     return {"edited": done, "narration": narrated}
+
+
+LATEXIFY_SYSTEM = """\
+You convert the math in a lesson's on-page text to LaTeX so the page can typeset it. You get lines,
+each with an id; some ids are lists (answer choices). Rewrite each line that contains math so every
+formula, variable, vector, and matrix is inline LaTeX in $…$, following the rules below. Change
+nothing else: keep every word, number, and fact, and keep a choice list the same length and order.
+Leave lines with no math out of your reply.
+Reply with one JSON object and nothing else: {"edits": {"<id>": "<new text>" | ["<choice>", ...]}}
+
+""" + MATH_TEXT
+
+
+def latexify(lesson: Lesson) -> dict:
+    """Rewrite a lesson's on-page text (quiz, guided, practice) with its math as $…$ LaTeX. A
+    multiple-choice answer moves with its choice by position, so it always matches one."""
+    items, setters = {}, {}
+
+    def add(key, value, setter):
+        if value:
+            items[key] = value
+            setters[key] = setter
+
+    def put(obj, field):
+        return lambda v: setattr(obj, field, v)
+
+    def choices(key, obj, kind):
+        if not getattr(obj, "choices", None):
+            return
+        old = list(obj.choices)
+
+        def set_choices(new):
+            if not isinstance(new, list) or len(new) != len(old) or not all(isinstance(c, str) and c.strip() for c in new):
+                return False
+            if kind == "mcq" and obj.answer in old:
+                obj.answer = new[old.index(obj.answer)]
+            obj.choices = new
+            return True
+        add(key, old, set_choices)
+
+    scenes = lesson.video.scenes if lesson.video else []
+    for si, sc in enumerate(scenes, 1):
+        if sc.check:
+            add(f"c{si}.question", sc.check.question, put(sc.check, "question"))
+            add(f"c{si}.explanation", sc.check.explanation, put(sc.check, "explanation"))
+            choices(f"c{si}.choices", sc.check, "mcq")
+    for ei, ex in enumerate(lesson.guided, 1):
+        add(f"g{ei}.setup", ex.setup, put(ex, "setup"))
+        for k, st in enumerate(ex.steps, 1):
+            for f in ("instruction", "question", "explanation"):
+                add(f"g{ei}.{k}.{f}", getattr(st, f), put(st, f))
+            if st.answer_type == "short":
+                add(f"g{ei}.{k}.answer", st.answer, put(st, "answer"))
+            choices(f"g{ei}.{k}.choices", st, st.answer_type)
+            for hi, hint in enumerate(st.hints):
+                add(f"g{ei}.{k}.hint{hi}", hint, (lambda st, hi: lambda v: st.hints.__setitem__(hi, v))(st, hi))
+    for pi, c in enumerate(lesson.practice, 1):
+        add(f"p{pi}.prompt", c.prompt, put(c, "prompt"))
+        add(f"p{pi}.explanation", c.explanation, put(c, "explanation"))
+        if c.type == "short":
+            add(f"p{pi}.answer", c.answer, put(c, "answer"))
+        choices(f"p{pi}.choices", c, c.type)
+
+    prompt = f"Lesson: {lesson.title}\n\n{json.dumps(items, ensure_ascii=False)}"
+    edits = _ask_json(LATEXIFY_SYSTEM, prompt, effort="low", tier="light").get("edits") or {}
+    out = {}
+    for key, new in edits.items():
+        if key not in items or new == items[key]:
+            continue
+        texts = new if isinstance(new, list) else [new]
+        if not all(isinstance(x, str) and x.count("$") % 2 == 0 for x in texts):
+            continue  # an unpaired $ would swallow the rest of the line
+        out[key] = new
+    return {"items": items, "setters": setters, "edits": out}
+
+
+def apply_latex(plan: dict, rejected: set[str]) -> int:
+    """Apply latexify's edits except the rejected ones (formulas KaTeX couldn't render)."""
+    n = 0
+    for key, new in plan["edits"].items():
+        if key in rejected:
+            continue
+        ok = plan["setters"][key](new)
+        n += ok is not False
+    return n
 
 
 store = LessonStore(settings.data / "lessons")

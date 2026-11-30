@@ -17,6 +17,7 @@ const DUR = { small: 12 * FR, standard: 20 * FR, big: 34 * FR };
 const STAGGER = 3 * FR;
 // Overshoot on everything reads as generated and makes nothing feel heavier than anything else, so
 // the default is a hard ease-out; `spring` is for things that trade places and `snap` for the payoff.
+const HALO_PAD = 10; // the focus glow's margin around its object
 const EASE = { enter: "expo.out", move: "power4.out", arc: "power3.out", exit: "power3.in", cam: "expo.inOut", spring: "back.out(1.4)", snap: "elastic.out(1, 0.45)" };
 const TEXT = { S: 44, M: 58, L: 86, XL: 132 };
 const NS = "http://www.w3.org/2000/svg";
@@ -312,14 +313,30 @@ export class Motion {
 
   // The focus mark: a soft glow behind the object (shown at GLOW opacity), not a ring around it.
   _halo(o, shape) {
-    const pad = 10, look = { fill: "var(--m-glow)", filter: `url(#${this.glowId})`, opacity: 0, class: "m-halo" };
+    const pad = HALO_PAD, look = { fill: "var(--m-glow)", filter: `url(#${this.glowId})`, opacity: 0, class: "m-halo" };
     o.halo = shape === "circle"
       ? el("circle", { r: o.r + pad, ...look }, o.inner)
       : el("rect", { x: -o.w / 2 - pad, y: -o.h / 2 - pad, width: o.w + 2 * pad, height: o.h + 2 * pad, rx: 22, ...look }, o.inner);
     o.inner.prepend(o.halo);
   }
 
+  // Plane coordinates -> scene pixels for anything placed "on" an axes object: x, y (and x1…y2)
+  // are then coordinates in that plane, so (1, -1) lands one tick right and one tick down.
+  _onAxes(spec) {
+    const ax = spec && spec.on != null ? this.objs.get(spec.on) : null;
+    if (!ax || ax.type !== "axes") return spec;
+    const w = this.pos(ax.id), r = region(this.scene);
+    const ox = w.x - r.x, oy = w.y - r.y, u = ax.unit;
+    const out = { ...spec };
+    for (const [kx, ky] of [["x", "y"], ["x1", "y1"], ["x2", "y2"]]) {
+      if (spec[kx] != null) out[kx] = ox + Number(spec[kx]) * u;
+      if (spec[ky] != null) out[ky] = oy - Number(spec[ky]) * u;
+    }
+    return out;
+  }
+
   create(spec) {
+    spec = this._onAxes(spec);
     if (!spec || !spec.id || !spec.type) return [];
     const existing = this.objs.get(spec.id);
     if (existing && !existing.removed) return [existing];
@@ -365,6 +382,7 @@ export class Motion {
           o.words.push(t);
         });
         o.w = total + 30; o.h = size * 1.3;
+        o.font = [size, spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)"];
         this._halo(o, "rect");
         return [o];
       }
@@ -433,6 +451,35 @@ export class Motion {
         const o = { id: spec.id, type: "pointer", spec, g, inner, target: spec.target, side: spec.side, k: 1, w: 60, h: 60, scene: this.scene };
         this.objs.set(spec.id, o);
         this._syncPointer(o);
+        return [o];
+      }
+      case "axes": {
+        // a coordinate plane: labeled axes with arrowheads, numbered ticks, a faint grid
+        const o = this._base(spec, p);
+        const u = o.unit = Number(spec.unit) || 90;
+        const [xa, xb] = spec.x_range || [-4, 4], [ya, yb] = spec.y_range || [-3, 3];
+        const step = Number(spec.step) || 1, g = o.inner, muted = color("muted");
+        const ticks = (a, b) => { const out = []; for (let t = Math.ceil(a / step) * step; t <= b + 1e-9; t += step) if (Math.abs(t) > 1e-9) out.push(+t.toFixed(6)); return out; };
+        const every = (n) => (n > 10 ? 2 : 1);
+        if (spec.grid !== false) {
+          for (const t of ticks(xa, xb)) el("line", { x1: t * u, y1: -yb * u, x2: t * u, y2: -ya * u, stroke: muted, "stroke-width": 1.5, opacity: 0.22 }, g);
+          for (const t of ticks(ya, yb)) el("line", { x1: xa * u, y1: -t * u, x2: xb * u, y2: -t * u, stroke: muted, "stroke-width": 1.5, opacity: 0.22 }, g);
+        }
+        el("line", { x1: xa * u, y1: 0, x2: xb * u + 24, y2: 0, stroke: muted, "stroke-width": 4, "marker-end": `url(#${this._marker("muted")})` }, g);
+        el("line", { x1: 0, y1: -ya * u, x2: 0, y2: -yb * u - 24, stroke: muted, "stroke-width": 4, "marker-end": `url(#${this._marker("muted")})` }, g);
+        const tx = ticks(xa, xb), ty = ticks(ya, yb), size = Math.round(TEXT.S * 0.72);
+        tx.forEach((t, k) => {
+          el("line", { x1: t * u, y1: -8, x2: t * u, y2: 8, stroke: muted, "stroke-width": 3 }, g);
+          if (k % every(tx.length) === 0) { const l = this._free(this._label(g, String(t), size, muted, 600)); l.setAttribute("x", t * u); l.setAttribute("y", 34); }
+        });
+        ty.forEach((t, k) => {
+          el("line", { x1: -8, y1: -t * u, x2: 8, y2: -t * u, stroke: muted, "stroke-width": 3 }, g);
+          if (k % every(ty.length) === 0) { const l = this._free(this._label(g, String(t), size, muted, 600)); l.setAttribute("x", -30); l.setAttribute("y", -t * u); l.setAttribute("text-anchor", "end"); }
+        });
+        const [lx, ly] = spec.labels || ["x₁", "x₂"];
+        const xl = this._free(this._label(g, lx, TEXT.S, color("ink"), 700)); xl.setAttribute("x", xb * u + 62); xl.setAttribute("y", 0);
+        const yl = this._free(this._label(g, ly, TEXT.S, color("ink"), 700)); yl.setAttribute("x", 0); yl.setAttribute("y", -yb * u - 58);
+        o.w = (xb - xa) * u; o.h = (yb - ya) * u;
         return [o];
       }
       case "plot": {
@@ -712,7 +759,12 @@ export class Motion {
   _bbox(ids) {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const id of ids) for (const o of this._resolve(id)) {
-      const p = this.pos(o.id);
+      if (o.type === "arrow") { // drawn in world coordinates: frame its two ends, not its group's origin
+        const dx = gsap.getProperty(o.g, "x") || 0, dy = gsap.getProperty(o.g, "y") || 0;
+        for (const q of [o.a, o.b]) { x0 = Math.min(x0, q.x + dx - 40); x1 = Math.max(x1, q.x + dx + 40); y0 = Math.min(y0, q.y + dy - 40); y1 = Math.max(y1, q.y + dy + 40); }
+        continue;
+      }
+      const p = this._burstAt(o);
       if (!p) continue;
       const w = (o.w || o.r * 2 || 120) / 2, h = (o.h || o.r * 2 || 120) / 2;
       x0 = Math.min(x0, p.x - w); x1 = Math.max(x1, p.x + w); y0 = Math.min(y0, p.y - h); y1 = Math.max(y1, p.y + h);
@@ -720,13 +772,29 @@ export class Motion {
     return Number.isFinite(x0) ? { x0, y0, x1, y1 } : null;
   }
 
+  // Where the ripple lands. Arrows and edges draw in world coordinates inside an untranslated
+  // group, so their group's position is the world origin (the first scene's top-left corner),
+  // not the line: an arrow ripples at its tip, an edge at its midpoint.
+  _burstAt(o) {
+    if (o.type === "arrow") {
+      const dx = gsap.getProperty(o.g, "x") || 0, dy = gsap.getProperty(o.g, "y") || 0;
+      return { x: o.b.x + dx, y: o.b.y + dy };
+    }
+    if (o.type === "edge") {
+      const a = this.pos(o.from), b = this.pos(o.to);
+      return a && b ? { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } : null;
+    }
+    return this.pos(o.id);
+  }
+
   _burst(tl, o, t) {
-    const r = (o.r || Math.max(o.w || 100, o.h || 100) / 2) + 10;
+    const line = o.type === "arrow" || o.type === "edge";
+    const r = line ? 40 : (o.r || Math.max(o.w || 100, o.h || 100) / 2) + 10;
     for (let i = 0; i < 2; i++) {
       const ring = el("circle", { r, fill: "none", stroke: "var(--m-focus)", "stroke-width": 10, opacity: 0 }, this.fxLayer);
       tl.fromTo(ring, { attr: { r }, opacity: 0.95 }, {
         attr: { r: r * 2.1 }, opacity: 0, duration: 22 * FR, ease: "expo.out", immediateRender: false,
-        onStart: () => { const p = this.pos(o.id); if (p) { ring.setAttribute("cx", p.x); ring.setAttribute("cy", p.y); } },
+        onStart: () => { const p = this._burstAt(o); if (p) { ring.setAttribute("cx", p.x); ring.setAttribute("cy", p.y); } },
       }, t + i * 5 * FR);
     }
   }
@@ -758,6 +826,7 @@ export class Motion {
         return this._enter(tl, made, t, this.video?.scenes?.[this.scene]?.kind === "hook");
       }
       case "move": {
+        a = this._onAxes(a);
         const group = this._group(a.id);
         const p = this.toWorld(a.x, a.y);
         if (group) {
@@ -813,7 +882,15 @@ export class Motion {
         if (!o) return t;
         if (a.label != null && !o.text && (o.type === "node" || o.type === "box")) o.text = this._label(o.inner, "", Math.round((o.r || o.h / 2 || 50) * 0.8));
         if (a.label != null && o.text) this._squashLabel(tl, o.text, String(a.label), t);
-        if (a.text != null && o.words?.[0]) { this._squashLabel(tl, o.words[0], String(a.text), t); o.words.slice(1).forEach((w) => tl.to(w, { opacity: 0, duration: 6 * FR }, t)); }
+        if (a.text != null && o.words?.[0]) {
+          this._squashLabel(tl, o.words[0], String(a.text), t);
+          o.words.slice(1).forEach((w) => tl.to(w, { opacity: 0, duration: 6 * FR }, t));
+          // the new text goes in the first word's element, which sat left of center: center it, and
+          // fit the glow to it (it stayed on the old text, off center and the wrong width)
+          o.w = (o.font ? this._textWidth(String(a.text), ...o.font) : o.w - 30) + 30;
+          tl.set(o.words[0], { attr: { x: 0 } }, t + 5 * FR);
+          if (o.halo) tl.set(o.halo, { attr: { x: -o.w / 2 - HALO_PAD, width: o.w + 2 * HALO_PAD } }, t + 5 * FR);
+        }
         if (a.color && o.shape) {
           const fill = o.dot ? color(a.color) : tint(a.color); // a dot is its color; a card gets the soft tint
           tl.fromTo(o.shape, { attr: realAttr({ fill: o.shape.getAttribute("fill"), stroke: o.shape.getAttribute("stroke") }) }, { attr: realAttr({ fill, stroke: color(a.color) }), duration: DUR.standard, ease: "power2.out", immediateRender: false }, t);
@@ -949,10 +1026,18 @@ export class Motion {
         return t + 35 * FR;
       }
       case "exit": {
-        const o = this._resolve(a.id)[0];
-        if (!o) return t;
-        this._exit(tl, o, t);
-        o.removed = true;
+        // a composite's parts are objects of their own (an equation's terms, an array's slots and
+        // values, a code block's lines, a tree's nodes and edges): exiting only the container
+        // left them on screen, under whatever came next
+        const ref = this.objs.get(a.id);
+        const os = ref?.type === "treeref" && !ref.removed
+          ? [ref, ...ref.members.map((m) => this.objs.get(m)).filter((m) => m && !m.removed)]
+          : this._resolve(a.id).flatMap((o) => this._group(o.id)?.parts || [o]);
+        if (!os.length) return t;
+        for (const o of new Set(os)) {
+          if (o.type !== "treeref") this._exit(tl, o, t); // its g is its first node's, exited with the members
+          o.removed = true;
+        }
         return t + DUR.standard;
       }
       default:

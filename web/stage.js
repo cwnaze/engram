@@ -393,6 +393,22 @@ function render(v) {
 
 const MIN_FIT = 0.5;
 
+// Scale a stage visual by k. Math is scaled through its font size: KaTeX lays out every part of a
+// matrix in em units, so this keeps entries and brackets together in every browser (Safari's CSS
+// zoom scales KaTeX's vertical offsets unevenly and lifts matrix entries off their rows).
+// Everything else (lists, code, diagrams) uses zoom, which shrinks its layout with it.
+function scale(c, k) {
+  c._fit = k;
+  if (c.querySelector(".katex")) {
+    c.style.zoom = "";
+    if (k === 1) { c.style.fontSize = ""; c._fontPx = null; return; } // the natural size follows the window
+    if (c._fontPx == null) c._fontPx = parseFloat(getComputedStyle(c).fontSize) || 16;
+    c.style.fontSize = `${c._fontPx * k}px`;
+  } else {
+    c.style.zoom = k === 1 ? "" : String(k);
+  }
+}
+
 export class Stage {
   constructor(root) {
     this.root = root;
@@ -413,16 +429,18 @@ export class Stage {
     this._fitRaf = requestAnimationFrame(() => {
       const items = [...this.items.children].filter((c) => !c.classList.contains("leaving"));
       const kids = items.map((it) => it.firstElementChild).filter(Boolean);
-      for (const c of kids) c.style.zoom = "";
-      for (const c of kids) {
-        const room = c.parentElement.clientWidth;
-        const need = Math.max(c.scrollWidth, c.getBoundingClientRect().width);
-        if (room && need > room + 1) c.style.zoom = String(Math.max(MIN_FIT, room / need));
+      for (const c of kids) scale(c, 1);
+      for (let pass = 0; pass < 2; pass++) {  // font-size scaling isn't exactly proportional: settle it twice
+        for (const c of kids) {
+          const room = c.parentElement.clientWidth;
+          const need = Math.max(c.scrollWidth, c.getBoundingClientRect().width);
+          if (room && need > room + 1) scale(c, Math.max(MIN_FIT, (c._fit || 1) * room / need));
+        }
       }
       const tall = this.items.scrollHeight, roomH = this.items.clientHeight;
       if (roomH && tall > roomH + 1) {
         const k = Math.max(MIN_FIT, roomH / tall);
-        for (const c of kids) c.style.zoom = String(Math.max(MIN_FIT, (parseFloat(c.style.zoom) || 1) * k));
+        for (const c of kids) scale(c, Math.max(MIN_FIT, (c._fit || 1) * k));
       }
     });
   }

@@ -39,6 +39,12 @@ class Settings:
     model: str
     effort: str
     cli_model: str
+    # three tiers, so the bulk of the writing doesn't run on the most expensive model: "plan" (the
+    # video outline) uses cli_model/model; "bulk" (storyboards, repairs, questions) and "light"
+    # (pronunciation, read-throughs, grading) use these
+    model_bulk: str
+    model_light: str
+    video_budget: float  # API-equivalent dollars a video may spend before optional review and repair are skipped
     jobs: int  # lessons generated at once when a plan is generated
     # TTS
     tts: str  # auto | elevenlabs | kokoro | say | browser
@@ -59,6 +65,9 @@ def load() -> Settings:
         model=_env("ENGRAM_MODEL", "claude-opus-5-5"),
         effort=_env("ENGRAM_EFFORT", "medium"),
         cli_model=_env("ENGRAM_CLI_MODEL", "claude-opus-5-5"),
+        model_bulk=_env("ENGRAM_MODEL_BULK", "claude-sonnet-5-5"),
+        model_light=_env("ENGRAM_MODEL_LIGHT", "claude-haiku-4-5-20251001"),
+        video_budget=float(_env("ENGRAM_VIDEO_BUDGET", "1.0")),
         jobs=int(_env("ENGRAM_JOBS", "3")),
         tts=_env("ENGRAM_TTS", "auto"),
         elevenlabs_key=_env("ELEVENLABS_API_KEY"),
