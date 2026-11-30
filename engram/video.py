@@ -355,10 +355,10 @@ def storyboard(note_name: str, body: str, lesson: Lesson, context: str = "", log
     # Sonnet at low effort: an Opus/high outline "thought" for ~37k tokens and cost most of a video
     # progress survives a usage limit: the outline and each finished batch are saved to `keep`, and a
     # resumed run continues from them instead of paying for them twice
-    saved = json.loads(keep.read_text()) if keep and keep.exists() else {}
+    saved = json.loads(keep.read_text(encoding="utf-8")) if keep and keep.exists() else {}
     outline = saved.get("outline") or _ask_json(OUTLINE_SYSTEM, head + "\n\nPlan the video.", effort="low", tier="bulk")
     if keep and not saved:
-        keep.write_text(json.dumps({"outline": outline, "scenes": []}, ensure_ascii=False))
+        keep.write_text(json.dumps({"outline": outline, "scenes": []}, ensure_ascii=False), encoding="utf-8")
     plan = outline.get("scenes") or []
     if len(plan) < 3:
         raise llm.LLMError("the video outline came back with fewer than three scenes")
@@ -390,7 +390,7 @@ def storyboard(note_name: str, body: str, lesson: Lesson, context: str = "", log
         scenes += got
         i += len(part)
         if keep:
-            keep.write_text(json.dumps({"outline": outline, "scenes": [s.model_dump(exclude_none=True) for s in scenes]}, ensure_ascii=False))
+            keep.write_text(json.dumps({"outline": outline, "scenes": [s.model_dump(exclude_none=True) for s in scenes]}, ensure_ascii=False), encoding="utf-8")
     video = Video(palette=palette, scenes=scenes)
     if keep:
         keep.unlink(missing_ok=True)  # the finished storyboard is saved by make_video from here on

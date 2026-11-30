@@ -199,7 +199,7 @@ def usage_summary():
     """What the Claude calls cost, totaled per lesson (its tag) and per model, newest lessons first."""
     by_tag: dict[str, dict] = {}
     if llm.USAGE.exists():
-        for line in llm.USAGE.read_text().splitlines():
+        for line in llm.USAGE.read_text(encoding="utf-8").splitlines():
             try:
                 r = json.loads(line)
             except ValueError:

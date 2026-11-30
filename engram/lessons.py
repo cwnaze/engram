@@ -178,7 +178,7 @@ def _keep_bad_reply(text: str, err: str) -> None:
     try:
         d = settings.data / "bad-replies"
         d.mkdir(parents=True, exist_ok=True)
-        (d / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}.txt").write_text(f"{err}\n\n{text}")
+        (d / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}.txt").write_text(f"{err}\n\n{text}", encoding="utf-8")
     except OSError:
         pass
 

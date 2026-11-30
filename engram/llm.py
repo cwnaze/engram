@@ -66,7 +66,7 @@ def _log_usage(model: str, usage: dict, cost) -> None:
                "cache_write": usage.get("cache_creation_input_tokens", 0), "out": usage.get("output_tokens", 0),
                "cost": cost}
         USAGE.parent.mkdir(parents=True, exist_ok=True)
-        with USAGE.open("a") as f:
+        with USAGE.open("a", encoding="utf-8") as f:
             f.write(json.dumps(rec) + "\n")
     except OSError:
         pass
