@@ -253,3 +253,60 @@ def test_storyboard_resumes_from_saved_batches(monkeypatch, tmp_path):
     v = V.storyboard("N", "body", lesson, keep=keep)
     assert asked == ["outline", "1-3", "4-5", "4-5", "6-6"]  # no second outline, no redo of 1-3
     assert [s.heading for s in v.scenes] == [f"S{k}" for k in range(1, 7)] and not keep.exists()
+
+
+def test_repair_sends_only_broken_scenes_and_patches_beats(monkeypatch):
+    from engram import video as V
+
+    video = Video.model_validate(GOOD)
+    fails = [
+        "Scene 2 beat 1 (4.0s): n5 \"5\" overlaps the text of n3; move one of them so ~40px separates them.",
+        "Scene 1 beat 1: 8 words with nothing new: \"x\". Anchor an action inside that stretch.",  # pacing, not a broken frame
+        MINOR + "Scene 3 beat 1: something small.",
+    ]
+    sent = []
+
+    def ask(system, prompt, **k):
+        sent.append(prompt)
+        beat = video.scenes[1].beats[0].model_dump()
+        beat["actions"] = beat["actions"] + [{"do": "move", "id": "n5", "at": "heap", "x": 1200, "y": 700}]
+        return {"beats": [{"scene": 2, "beat": 1, **beat}]}
+
+    monkeypatch.setattr(V, "_ask_json", ask)
+    fixed = V.repair(video, fails, broken_only=True)
+    assert len(sent) == 1 and "Scene 2:" in sent[0] and "Scene 1:" not in sent[0] and "words with nothing new" not in sent[0]
+    assert fixed.scenes[1].beats[0].actions[-1]["do"] == "move"
+    assert fixed.scenes[0] == video.scenes[0] and fixed.scenes[2] == video.scenes[2]
+
+
+def test_repair_drops_a_patch_that_breaks_references(monkeypatch):
+    from engram import video as V
+
+    video = Video.model_validate(GOOD)
+    beat = video.scenes[1].beats[0].model_dump()
+    beat["actions"] = [{"do": "focus", "at": "heap", "ids": ["gone"]}]
+    monkeypatch.setattr(V, "_ask_json", lambda *a, **k: {"beats": [{"scene": 2, "beat": 1, **beat}]})
+    fails = ["Scene 2 beat 1 (4.0s): n5 \"5\" runs off the frame; keep it inside x 96-1824, y 54-1026 (or move the camera)."]
+    assert V.repair(video, fails) == video
+
+
+def test_keep_better_restores_a_scene_the_repair_made_worse():
+    from engram import video as V
+
+    old = Video.model_validate(GOOD)
+    new = old.model_copy(deep=True)
+    new.scenes[1].heading = "Insert, rewritten"
+    beats = [{"scene": 1, "start": 0, "end": 5}]
+    was = ["Scene 2 beat 1 (4.0s): a overlaps the text of b; move one."]
+    now = was + ["Scene 2 beat 1 (4.0s): c overlaps the text of d; move one."]
+    assert V._keep_better((old, was, beats), (new, now, beats)).scenes[1].heading == "Insert"
+    assert V._keep_better((old, now, beats), (new, was, beats)).scenes[1].heading == "Insert, rewritten"
+
+
+def test_scene_of_maps_time_spans_through_the_beats():
+    from engram import video as V
+
+    beats = [{"scene": 0, "start": 0, "end": 10}, {"scene": 1, "start": 10, "end": 20}]
+    assert V._scene_of("Nothing new happens from 12.0s to 16.0s; add a build step.", beats) == 2
+    assert V._scene_of("The hook runs 14s; keep it under 10.", beats) == 1
+    assert V._scene_of("On-screen text 'x y z w' repeats the narration.", beats) is None

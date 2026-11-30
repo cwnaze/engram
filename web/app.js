@@ -798,7 +798,7 @@ function answerInput(item, onSubmit) {
   } else {
     const input = type === "short"
       ? h("textarea", { class: "input", rows: 3, placeholder: "Answer in your own words…" })
-      : h("input", { class: "input", type: "text", inputmode: type === "numeric" ? "decimal" : "text", placeholder: type === "numeric" ? "Your answer" : "Your answer" });
+      : h("input", { class: "input", type: "text", inputmode: "text", placeholder: type === "numeric" ? "A number or fraction" : "Your answer" }); // no "/" on a decimal keypad
     input.addEventListener("keydown", (e) => { if (e.key === "Enter" && (type !== "short" || e.metaKey || e.ctrlKey)) { e.preventDefault(); onSubmit(input.value); } });
     el = input; getVal = () => input.value; focusEl = input;
   }
@@ -1265,7 +1265,7 @@ function takeExam(root, exam, ctx) {
       const long = q.type === "long";
       input = h(long || q.type === "short" ? "textarea" : "input", {
         class: `input${long ? " mono" : ""}`, rows: long ? 9 : 3, type: q.type === "numeric" ? "text" : null,
-        placeholder: q.type === "numeric" ? "Number" : long ? "Show your work…" : "Your answer", spellcheck: long ? "false" : null,
+        placeholder: q.type === "numeric" ? "A number or fraction" : long ? "Show your work…" : "Your answer", spellcheck: long ? "false" : null,
       });
       input.value = answers[q.id] || "";
       input.addEventListener("input", () => { answers[q.id] = input.value; save(); });

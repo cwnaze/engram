@@ -225,3 +225,15 @@ def test_analyzer_reads_a_folder_organized_vault(tmp_path):
     assert [u["title"] for u in hub_units(vault, hist["body"], "History")] == ["Unit 1: Revolutions"]
     pv = analyze.preview(p)
     assert (pv["groups"], pv["hubs"], pv["units"]) == (2, 2, 3)
+
+
+def test_numeric_exam_answers_take_fractions_and_decimals():
+    from engram.plans import _num_equal, _to_number
+
+    for s, want in [("2/3", 2 / 3), ("-3/4", -0.75), ("1 1/2", 1.5), ("\\frac{2}{3}", 2 / 3), ("$-\\tfrac12$", -0.5),
+                    ("½", 0.5), ("1,200", 1200), ("−2", -2)]:
+        assert abs(_to_number(s) - want) < 1e-12, s
+    for s in ["1/0", "2x", "1/2/3", ""]:
+        assert _to_number(s) is None, s
+    assert _num_equal("2/3", "0.67") and _num_equal("2/3", "4/6") and _num_equal("0.6667", "2/3") and _num_equal("1.5", "3/2")
+    assert not _num_equal("2/3", "0.6") and not _num_equal("2/3", "0.7") and not _num_equal("1/2", "1")

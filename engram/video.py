@@ -24,7 +24,7 @@ from pydantic import ValidationError
 from . import llm
 from .config import settings
 from .lessons import _ask_json, _norm_words
-from .schema import Lesson, MotionScene, Video
+from .schema import Lesson, MotionBeat, MotionScene, SceneCheck, Video
 from .writing import WRITING
 
 FILM = settings.data / "film"
@@ -225,6 +225,25 @@ object and nothing else:
 {{"palette"?: {{...}}, "scenes": [{{"index": int, "heading": str, "kind": "hook"|"concept"|"recap",
              "beats": [...], "check": {{...}} | null}}]}}"""
 
+BEAT_REPAIR_SYSTEM = f"""\
+You fix broken frames in an educational motion-graphics video. You get the scenes that have them,
+the objects already on the canvas, and the failures measured on the rendered frames. Change as
+little as you can: fix each failure in the beat where it happens (move, resize, recolor, or exit an
+object; exit what's done before something new takes its place) and keep everything else exactly as
+it is, narration included. Use American English.
+
+{RULES}
+
+{ENGINE_SPEC}
+
+OUTPUT FOR A FIX: return ONLY the beats you change, each whole (narration, say, teach, plan and
+every action, as it should now be), with its 1-based scene and beat number. Beats you leave out stay
+exactly as they are. Ids you use must exist on the canvas at that point. One JSON object and nothing
+else:
+{{"beats": [{{"scene": int, "beat": int, "narration": str, "say": str, "teach": str, "plan": str,
+             "actions": [...]}}],
+ "checks"?: [{{"scene": int, "check": {{...}}}}]}}   (only when a failure asks for a scene's check question)"""
+
 REVIEW_SYSTEM = """\
 You review the filmstrip of an educational motion-graphics video. You get a beat-by-beat table
 (time, what is being taught, what moves, synced word) and contact sheets: each scene's frames in
@@ -378,8 +397,158 @@ def storyboard(note_name: str, body: str, lesson: Lesson, context: str = "", log
     return video
 
 
-def repair(video: Video, failures: list[str]) -> Video:
-    failures = sorted(failures, key=lambda f: f.startswith(MINOR))  # the ones that matter first
+SCENE_RX = re.compile(r"\b[Ss]cene (\d+)\b")
+FROM_RX = re.compile(r"\bfrom (\d+(?:\.\d+)?)s\b")
+REF_RX = re.compile(r"hasn't been added yet|isn't an axes object|not on screen")
+VISIBLE_RX = re.compile(r"overlaps|collides|runs off the frame|contrast against|too small|now stretches from")
+
+
+def _scene_of(failure: str, beats: list[dict] | None) -> int | None:
+    """The 1-based scene a failure is about, from its text or (for a time span) the film's beats."""
+    if failure.removeprefix(MINOR).startswith("The hook runs"):
+        return 1
+    m = SCENE_RX.search(failure)
+    if m:
+        return int(m.group(1))
+    m = FROM_RX.search(failure)
+    if m and beats:
+        t = float(m.group(1))
+        b = next((b for b in beats if b["start"] <= t + 0.01 < b["end"] + 0.01), None)
+        if b:
+            return b["scene"] + 1
+    return None
+
+
+def _rank(failure: str) -> int:
+    """Broken frames first (things a viewer sees wrong), then the other real failures, then minor."""
+    return 2 if failure.startswith(MINOR) else 0 if VISIBLE_RX.search(failure) else 1
+
+
+def _refs(video: Video) -> int:
+    return sum(1 for f in static_check(video) if REF_RX.search(f))
+
+
+def repair(video: Video, failures: list[str], beats: list[dict] | None = None, log=lambda m: None,
+           broken_only: bool = False) -> Video:
+    """Fix only the broken scenes: each batch of failing scenes goes out with just the canvas it
+    starts from, and comes back to be patched into the storyboard. With `broken_only`, only scenes
+    with broken frames (overlaps, cut-off or unreadable text, stretched lines) go. A whole-storyboard
+    repair is kept for what can't be pinned to a scene (a failed render)."""
+    by_scene: dict[int, list[str]] = {}
+    loose = []
+    for f in failures:
+        n = _scene_of(f, beats)
+        if n and 1 <= n <= len(video.scenes):
+            by_scene.setdefault(n, []).append(f)
+        else:
+            loose.append(f)
+    if not by_scene or any(not f.startswith(MINOR) and "failed to render" in f for f in loose):
+        return _repair_whole(video, failures)
+    # scenes whose only failures are minor aren't worth a call
+    todo = sorted(n for n, fs in by_scene.items() if any(_rank(f) == 0 if broken_only else not f.startswith(MINOR) for f in fs))
+    if not todo:
+        return video
+    batches = [todo[i : i + 3] for i in range(0, len(todo), 3)]
+
+    def fix(batch: list[int]) -> dict:
+        first = batch[0]
+        later = {r for s in video.scenes[batch[-1]:] for b in s.beats for a in b.actions
+                 for r in [a.get("id"), *(a.get("ids") or [])] if isinstance(r, str)}
+        parts = []
+        for n in batch:
+            fs = sorted((f for f in by_scene[n] if not broken_only or _rank(f) == 0), key=_rank)[:15]
+            scene = {"index": n, **video.scenes[n - 1].model_dump(exclude_none=True)}
+            parts.append(f"Scene {n}:\n{json.dumps(scene, ensure_ascii=False)}\n\nFailures in scene {n} (minor ones last, "
+                         f"fix those only where it's free):\n" + "\n".join(f"- {f}" for f in fs))
+        prompt = (f"Palette: {json.dumps(video.palette)}\n\n"
+                  f"Objects on the canvas when scene {first} starts (reuse them by id):\n{_registry(video.scenes[:first - 1]) or '(none)'}\n\n"
+                  f"Later scenes use these ids, so keep any of them your scenes add or move: {', '.join(sorted(later)) or '(none)'}\n\n"
+                  + "\n\n".join(parts)
+                  + f"\n\nReturn only the beats you change, in scenes {', '.join(map(str, batch))}.")
+        err = ""
+        for _ in range(2):
+            reply = _ask_json(BEAT_REPAIR_SYSTEM, prompt + (f"\n\nYour last fix couldn't be applied: {err}\nReply again." if err else ""), effort="low", tier="bulk")
+            try:
+                return _beat_patch(video, reply, batch)
+            except llm.LimitError:
+                raise
+            except (llm.LLMError, ValidationError, ValueError, TypeError) as e:
+                err = str(e)[:500]
+        raise llm.LLMError(f"the repair of scenes {batch} couldn't be applied: {err}")
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [(b, pool.submit(fix, b)) for b in batches]
+    out, base = video, _refs(video)
+    for batch, fut in futures:
+        try:
+            patched = out.model_copy(deep=True)
+            for (si, bi), part in fut.result().items():
+                if bi:
+                    patched.scenes[si - 1].beats[bi - 1] = part
+                else:
+                    patched.scenes[si - 1].check = part
+        except llm.LimitError:
+            raise
+        except (llm.LLMError, ValidationError) as e:
+            log(f"repair of scenes {batch} skipped: {e}")
+            continue
+        # a scene that drops or renames an object another scene uses breaks that scene: keep the old one
+        if _refs(patched) > base:
+            log(f"repair of scenes {batch} dropped: it broke object references")
+            continue
+        out = patched
+    return out
+
+
+def _beat_patch(video: Video, reply: dict, scenes: list[int]) -> dict[tuple[int, int], MotionBeat | SceneCheck]:
+    """A beat repair's reply as {(scene, beat): new beat}, every beat checked to exist; a scene's
+    new check question is under (scene, 0)."""
+    beats = reply.get("beats") if isinstance(reply, dict) else None
+    if not isinstance(beats, list):
+        raise llm.LLMError('reply with {"beats": [...]}')
+    out = {}
+    for b in beats:
+        si, bi = int(b.get("scene", 0)), int(b.get("beat", 0))
+        if si not in scenes or not 1 <= bi <= len(video.scenes[si - 1].beats):
+            raise llm.LLMError(f"scene {si} beat {bi} isn't one of the beats you were sent (scenes {scenes})")
+        out[(si, bi)] = MotionBeat.model_validate({k: v for k, v in b.items() if k not in ("scene", "beat")})
+    for c in reply.get("checks") or []:
+        si = int(c.get("scene", 0))
+        if si not in scenes:
+            raise llm.LLMError(f"a check for scene {si}, which you weren't sent (scenes {scenes})")
+        out[(si, 0)] = SceneCheck.model_validate(c.get("check"))
+    return out
+
+
+def _keep_better(old: tuple, new: tuple, log=lambda m: None) -> Video:
+    """After a repair is rendered: any scene with more real failures than before the repair goes
+    back to its old version (unless that would break an object reference)."""
+    (ov, of, ob), (nv, nf, nb) = old, new
+    if len(ov.scenes) != len(nv.scenes):
+        return nv
+    def count(fails, beats):
+        c: dict[int, int] = {}
+        for f in fails:
+            n = _scene_of(f, beats)
+            if n and not f.startswith(MINOR):
+                c[n] = c.get(n, 0) + 1
+        return c
+    was, now = count(of, ob), count(nf, nb)
+    out = nv
+    for n in range(1, len(nv.scenes) + 1):
+        if now.get(n, 0) > was.get(n, 0) and nv.scenes[n - 1] != ov.scenes[n - 1]:
+            trial = out.model_copy(deep=True)
+            trial.scenes[n - 1] = ov.scenes[n - 1].model_copy(deep=True)
+            if _refs(trial) <= _refs(out):
+                log(f"scene {n}: the repair made it worse ({was.get(n, 0)} -> {now.get(n, 0)} failures); kept the old scene")
+                out = trial
+    return out
+
+
+def _repair_whole(video: Video, failures: list[str]) -> Video:
+    failures = sorted(failures, key=_rank)  # the ones that matter first
     prompt = (f"Storyboard:\n{video.model_dump_json(exclude_none=True)}\n\nFailures to fix (minor ones last, "
               f"fix those only where it's free):\n" + "\n".join(f"- {f}" for f in failures[:60]))
     # the reply carries only the changed scenes (rewriting a ~30k-token storyboard to change two
@@ -930,6 +1099,7 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
         video = storyboard(note_name, body, lesson, context, log=log, keep=out / "storyboard-partial.json")
         first = 1
     report: dict = {}
+    before = None  # (video, failures, beats) the last repair started from
     for attempt in range(rounds + 1):
         # keep every storyboard: the expensive part shouldn't be lost to a render problem
         (out / f"storyboard-{first + attempt}.json").write_text(video.model_dump_json(indent=1, exclude_none=True))
@@ -957,6 +1127,10 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
                 except (llm.LLMError, ValidationError):
                     pass
                 audit = None
+            if before is not None:  # the repair broke the render: ship the version that rendered
+                log("the repaired video didn't render; keeping the version before the repair")
+                video = before[0]
+                break
             if attempt == rounds:
                 raise llm.LLMError(f"the video didn't render after {rounds + 1} attempts: {msg}")
             log(f"Fixing the video (round {attempt + 1})")
@@ -972,9 +1146,11 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
             audit = None
         measured, table = verify(video, film)
         fails += measured + layout_check(film)
+        checked = list(fails)  # measured the same way every round (the optional review isn't), so rounds compare
         over = llm.spent() > settings.video_budget
         if over:
-            log(f"Over the video budget (${llm.spent():.2f} of ${settings.video_budget:.2f}): skipping the optional review and repair")
+            log(f"Over the video budget (${llm.spent():.2f} of ${settings.video_budget:.2f}): skipping the optional review"
+                + (" and further repair" if attempt > 0 else "; one fix round of the broken scenes still runs"))
         if visual_review and len(fails) <= 5 and not over:
             try:
                 fails += review(video, film, table)
@@ -987,11 +1163,16 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
         (out / "report.json").write_text(json.dumps(report, indent=2))
         (out / "report.md").write_text(f"# {lesson.title}\n\n{table}\n\n## Failures (attempt {attempt + 1})\n\n" + "\n".join(f"- {f}" for f in fails) + "\n")
         log(f"attempt {attempt + 1}: {film['duration']:.0f}s, {len(film['frames'])} frames, {len(fails)} failures")
-        if all(f.startswith(MINOR) for f in fails) or attempt == rounds or llm.spent() > settings.video_budget:
+        if before is not None:
+            video = _keep_better(before, (video, checked, film["beats"]), log)
+        # the first fix round always runs (it sends only the broken scenes, so it's cheap); the
+        # budget stops the rounds after it
+        if all(f.startswith(MINOR) for f in fails) or attempt == rounds or (attempt > 0 and llm.spent() > settings.video_budget):
             break
         log(f"Fixing the video (round {attempt + 1})")
+        before = (video, checked, film["beats"])
         try:
-            video = repair(video, fails)
+            video = repair(video, fails, film["beats"], log=log, broken_only=over)
         except llm.LimitError:
             raise
         except (llm.LLMError, ValidationError) as e:

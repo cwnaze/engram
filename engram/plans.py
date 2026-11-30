@@ -569,12 +569,37 @@ def _norm(s) -> str:
     return re.sub(r"[\s.,;:!?'\"`()]+", " ", str(s or "").lower()).strip()
 
 
+_VULGAR = {"½": "1/2", "⅓": "1/3", "⅔": "2/3", "¼": "1/4", "¾": "3/4", "⅕": "1/5", "⅛": "1/8"}
+_NUM = r"\d+(?:\.\d*)?|\.\d+"
+
+
+def _to_number(s) -> float | None:
+    """A number as written: 2, -0.5, 1,200, 2/3, -3/4, 1 1/2, \\frac{2}{3}, ½ (same rules as
+    toNumber in web/util.js). None when it isn't one number."""
+    t = re.sub(r"^\$+|\$+$", "", str(s if s is not None else "").strip())
+    t = re.sub(r"(\d),(?=\d{3}\b)", r"\1", re.sub(r"[−–]", "-", t))
+    t = re.sub(r"[½⅓⅔¼¾⅕⅛]", lambda m: f" {_VULGAR[m.group(0)]}", t)
+    t = re.sub(r"\\[dt]?frac\s*\{?\s*(-?\d+)\s*\}?\s*\{?\s*(\d+)\s*\}?", r"\1/\2", t)
+    t = re.sub(r"\\(?:left|right)|[()\s]+$", "", t).strip()
+    sign = lambda g: -1.0 if g == "-" else 1.0
+    if m := re.fullmatch(rf"([+-]?)({_NUM})", t):
+        return float(m.group(1) + m.group(2))
+    if (m := re.fullmatch(rf"([+-]?)\(?\s*({_NUM})\s*/\s*({_NUM})\s*\)?", t)) and float(m.group(3)):
+        return sign(m.group(1)) * float(m.group(2)) / float(m.group(3))
+    if (m := re.fullmatch(r"([+-]?)(\d+)\s+(\d+)\s*/\s*(\d+)", t)) and int(m.group(4)):  # mixed: 1 1/2
+        return sign(m.group(1)) * (int(m.group(2)) + int(m.group(3)) / int(m.group(4)))
+    return None
+
+
 def _num_equal(a, b) -> bool:
-    try:
-        x, y = float(str(a).replace(",", "")), float(str(b).replace(",", ""))
-    except ValueError:
+    """Same value: within 1%, or a decimal correctly rounded to 2+ places (0.67 for 2/3)."""
+    x, y = _to_number(a), _to_number(b)
+    if x is None or y is None:
         return _norm(a) == _norm(b)
-    return abs(x - y) <= 1e-6 + abs(x) * 0.01
+    if abs(x - y) <= 1e-6 + abs(x) * 0.01:
+        return True
+    places = len(m.group(1)) if (m := re.search(r"\.(\d+)\s*$", str(b).strip())) else 0
+    return places >= 2 and abs(x - y) <= 0.5 * 10 ** -places + 1e-9
 
 
 GRADE_EXAM_SYSTEM = """\
