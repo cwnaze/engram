@@ -178,7 +178,7 @@ def infer(root: Path, use_claude: bool = True) -> tuple[Profile, dict]:
     prompt = ("Vault scan:\n" + json.dumps(s, ensure_ascii=False) +
               "\n\nHeuristic guess:\n" + guess.model_dump_json(exclude={"vault", "source", "explanation"}))
     try:
-        data = _ask_json(PROFILE_SYSTEM, prompt, effort="medium")
+        data = _ask_json(PROFILE_SYSTEM, prompt, effort="medium", tier="light")
         p = Profile.model_validate({**guess.model_dump(), **{k: v for k, v in data.items() if k in Profile.model_fields},
                                     "vault": str(root), "source": "claude"})
         return p, s

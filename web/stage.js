@@ -391,6 +391,24 @@ function render(v) {
   }
 }
 
+const MIN_FIT = 0.5;
+
+// Scale a stage visual by k. Math is scaled through its font size: KaTeX lays out every part of a
+// matrix in em units, so this keeps entries and brackets together in every browser (Safari's CSS
+// zoom scales KaTeX's vertical offsets unevenly and lifts matrix entries off their rows).
+// Everything else (lists, code, diagrams) uses zoom, which shrinks its layout with it.
+function scale(c, k) {
+  c._fit = k;
+  if (c.querySelector(".katex")) {
+    c.style.zoom = "";
+    if (k === 1) { c.style.fontSize = ""; c._fontPx = null; return; } // the natural size follows the window
+    if (c._fontPx == null) c._fontPx = parseFloat(getComputedStyle(c).fontSize) || 16;
+    c.style.fontSize = `${c._fontPx * k}px`;
+  } else {
+    c.style.zoom = k === 1 ? "" : String(k);
+  }
+}
+
 export class Stage {
   constructor(root) {
     this.root = root;
@@ -398,6 +416,33 @@ export class Stage {
     this.items = h("div", "stage-items");
     root.append(this.heading, this.items);
     this.refs = new Map();
+    // the stage has a fixed shape and clips overflow, so whatever lands in it is fitted to it:
+    // after every change and whenever the stage resizes
+    if (typeof ResizeObserver !== "undefined") { this.ro = new ResizeObserver(() => this.fit()); this.ro.observe(root); }
+  }
+
+  // Shrink visuals that don't fit: each one to the stage's width (a wide equation, a long code
+  // line), then all of them together to its height. CSS zoom (not a transform) so the layout
+  // shrinks with them and nothing is cut off; never below MIN_FIT, so text stays readable.
+  fit() {
+    cancelAnimationFrame(this._fitRaf);
+    this._fitRaf = requestAnimationFrame(() => {
+      const items = [...this.items.children].filter((c) => !c.classList.contains("leaving"));
+      const kids = items.map((it) => it.firstElementChild).filter(Boolean);
+      for (const c of kids) scale(c, 1);
+      for (let pass = 0; pass < 2; pass++) {  // font-size scaling isn't exactly proportional: settle it twice
+        for (const c of kids) {
+          const room = c.parentElement.clientWidth;
+          const need = Math.max(c.scrollWidth, c.getBoundingClientRect().width);
+          if (room && need > room + 1) scale(c, Math.max(MIN_FIT, (c._fit || 1) * room / need));
+        }
+      }
+      const tall = this.items.scrollHeight, roomH = this.items.clientHeight;
+      if (roomH && tall > roomH + 1) {
+        const k = Math.max(MIN_FIT, roomH / tall);
+        for (const c of kids) scale(c, Math.max(MIN_FIT, (c._fit || 1) * k));
+      }
+    });
   }
 
   reset(heading = "") {
@@ -424,6 +469,7 @@ export class Stage {
     if (existing && existing.kind === v.kind && existing.update && existing.el.isConnected) {
       existing.update(v);
       this.pulse(existing.el);
+      this.fit();
       return;
     }
     const r = render(v);
@@ -442,6 +488,8 @@ export class Stage {
       setTimeout(() => old.remove(), 350);
       for (const [k, rr] of this.refs) if (rr.el === old) this.refs.delete(k);
     }
+    this.fit();
+    setTimeout(() => this.fit(), 400); // again once leaving items are gone and fonts have settled
   }
 
   pulse(el) { el.classList.remove("pulse"); void el.offsetWidth; el.classList.add("pulse"); }

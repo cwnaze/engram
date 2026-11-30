@@ -2,6 +2,7 @@ import { Stage } from "./stage.js";
 import { Narrator } from "./narrator.js";
 import { runVideo } from "./video.js";
 import { mathReady } from "./motion.js";
+import { toSpeech } from "./speech.js";
 import { api, waitJob, h, toast, checkLocal, shuffle, rich } from "./util.js";
 
 const narrator = new Narrator();
@@ -264,7 +265,15 @@ function route() {
   return viewHome();
 }
 
-function setMain(...kids) { main.replaceChildren(...kids); main.scrollTop = 0; }
+// A new page starts at the top; the same page redrawing itself (a live progress refresh) keeps the
+// reader where they scrolled.
+let shownHash = null;
+function setMain(...kids) {
+  const same = shownHash === location.hash, y = main.scrollTop;
+  main.replaceChildren(...kids);
+  main.scrollTop = same ? y : 0;
+  shownHash = location.hash;
+}
 
 // ---------------------------------------------------------------- home
 
@@ -594,7 +603,7 @@ function runVisualize(lesson, root, onFinish) {
           h("div", { class: "choices" }, buttons), feedback));
       stageEl.append(el);
       caption.replaceChildren(); caption.dataset.text = "";
-      if (!narrator.muted) narrator.speak(stripMd(check.question));
+      if (!narrator.muted) narrator.speak(toSpeech(check.question));
       setTimeout(() => buttons[0]?.focus({ preventScroll: true }), 60);
 
       function pick(c) {
@@ -610,7 +619,7 @@ function runVisualize(lesson, root, onFinish) {
         feedback.replaceChildren(h("div", { class: `fb ${right ? "good" : "bad"}` },
           h("strong", {}, right ? "Right. " : "Not quite. "), rich(check.explanation || "")),
           h("div", { class: "row gap" }, right ? null : h("button", { class: "btn", onclick: () => { checked.delete(si); done("rewatch"); } }, "↺ Rewatch this scene"), cont));
-        if (!narrator.muted && check.explanation) narrator.speak(stripMd((right ? "Right. " : "Not quite. ") + check.explanation));
+        if (!narrator.muted && check.explanation) narrator.speak(toSpeech((right ? "Right. " : "Not quite. ") + check.explanation));
         cont.focus({ preventScroll: true });
         cont.scrollIntoView({ block: "nearest", behavior: "smooth" });
       }
@@ -703,7 +712,7 @@ function runGuided(lesson, root, onFinish) {
         h("div", { class: "setup" }, h("div", { class: "eyebrow" }, "Problem"), rich(exercise.setup), speakBtn(exercise.setup)),
         log, work),
       h("div", { class: "guided-right" }, stageEl, h("p", { class: "muted small center" }, "The picture updates as you complete each step."))));
-    if (voiceOn()) narrator.speak(exercise.setup);
+    if (voiceOn()) narrator.speak(toSpeech(exercise.setup));
     renderStep();
 
     function renderStep() {
@@ -730,7 +739,7 @@ function runGuided(lesson, root, onFinish) {
         h("p", { class: "question" }, rich(s.question)),
         input.el, h("div", { class: "row gap" }, input.submit, hintBtn, showMe), hintBox, feedback));
       input.focus();
-      if (voiceOn() && step > 0) narrator.speak(s.instruction);
+      if (voiceOn() && step > 0) narrator.speak(toSpeech(s.instruction));
 
       async function submit(val) {
         if (!String(val).trim()) return;
@@ -746,10 +755,10 @@ function runGuided(lesson, root, onFinish) {
       function resolveStep(correct) {
         input.lock();
         feedback.replaceChildren(h("div", { class: `fb ${correct ? "good" : "shown"}` },
-          h("strong", {}, correct ? "Yes. " : `Answer: ${s.answer}. `), rich(s.explanation)));
+          h("strong", {}, correct ? "Yes. " : h("span", {}, "Answer: ", rich(s.answer), ". ")), rich(s.explanation)));
         if (s.visual) stage.show(s.visual);
-        if (voiceOn()) narrator.speak(stripMd(s.explanation));
-        log.append(h("li", { class: correct ? "ok" : "shown" }, h("span", {}, rich(s.question)), h("strong", {}, s.answer)));
+        if (voiceOn()) narrator.speak(toSpeech(s.explanation));
+        log.append(h("li", { class: correct ? "ok" : "shown" }, h("span", {}, rich(s.question)), h("strong", {}, rich(s.answer))));
         const nextBtn = h("button", { class: "btn primary", onclick: () => { step++; narrator.stop(); renderStep(); } }, step + 1 < exercise.steps.length ? "Next step →" : "Finish problem →");
         feedback.append(h("div", { class: "row" }, nextBtn));
         nextBtn.focus();
@@ -772,7 +781,7 @@ function runGuided(lesson, root, onFinish) {
 function stripMd(t) { return String(t).replace(/\*\*|`|\$/g, ""); }
 
 function speakBtn(text) {
-  return h("button", { class: "speak", "aria-label": "Read aloud", title: "Read aloud", onclick: (e) => { e.stopPropagation(); narrator.speak(stripMd(text)); } }, "🔊");
+  return h("button", { class: "speak", "aria-label": "Read aloud", title: "Read aloud", onclick: (e) => { e.stopPropagation(); narrator.speak(toSpeech(text)); } }, "🔊");
 }
 
 // Builds the right input for mcq / numeric / short and exposes submit/lock/shake/focus.
@@ -789,7 +798,7 @@ function answerInput(item, onSubmit) {
   } else {
     const input = type === "short"
       ? h("textarea", { class: "input", rows: 3, placeholder: "Answer in your own words…" })
-      : h("input", { class: "input", type: "text", inputmode: type === "numeric" ? "decimal" : "text", placeholder: type === "numeric" ? "Your answer" : "Your answer" });
+      : h("input", { class: "input", type: "text", inputmode: "text", placeholder: type === "numeric" ? "A number or fraction" : "Your answer" }); // no "/" on a decimal keypad
     input.addEventListener("keydown", (e) => { if (e.key === "Enter" && (type !== "short" || e.metaKey || e.ctrlKey)) { e.preventDefault(); onSubmit(input.value); } });
     el = input; getVal = () => input.value; focusEl = input;
   }
@@ -829,8 +838,10 @@ function runPractice(root, { lesson = null, cards = null, title = "", onDone = n
   let alive = true;
   let queue, results = { right: 0, wrong: 0 };
 
-  async function start() {
+  // full: every question in the lesson (the restart button), not only the ones due
+  async function start(full = false) {
     if (cards) queue = shuffle(cards);
+    else if (full) queue = shuffle(lesson.practice);
     else {
       const due = await api(`/api/review?lesson=${encodeURIComponent(lesson.id)}`);
       const dueIds = new Set(due.map((c) => c.id));
@@ -851,7 +862,9 @@ function runPractice(root, { lesson = null, cards = null, title = "", onDone = n
     const remaining = queue.length;
 
     root.replaceChildren(h("div", { class: "practice" },
-      h("div", { class: "practice-top" }, h("span", { class: "eyebrow" }, title || "On your own: no hints"), h("span", { class: "muted small" }, `${remaining} left after this`)),
+      h("div", { class: "practice-top" }, h("span", { class: "eyebrow" }, title || "On your own: no hints"),
+        h("span", { class: "row gap" }, h("span", { class: "muted small" }, `${remaining} left after this`),
+          h("button", { class: "btn ghost small", title: "Start the questions over from the beginning", onclick: () => start(true) }, "↺ Start over"))),
       h("div", { class: "card-q in" },
         h("p", { class: "question big" }, rich(card.prompt)),
         input.el, input.submit ? h("div", { class: "row" }, input.submit) : null,
@@ -865,13 +878,23 @@ function runPractice(root, { lesson = null, cards = null, title = "", onDone = n
       input.lock();
       results[correct ? "right" : "wrong"]++;
       feedback.append(h("div", { class: `fb ${correct ? "good" : "bad"}` },
-        h("strong", {}, correct ? "Correct. " : `Answer: ${card.answer}. `), rich(card.explanation || "")));
+        h("strong", {}, correct ? "Correct. " : h("span", {}, "Answer: ", rich(card.answer), ". ")), rich(card.explanation || "")));
       rate.hidden = false;
+      if (!correct) {
+        // a miss isn't rated like a success: it's recorded as "again" (so review brings it back soon)
+        // and goes back into this run's pool, so the count doesn't drop until it's answered right
+        api(`/api/review/${encodeURIComponent(card.id)}`, { method: "POST", body: { grade: "again" } }).catch((e) => toast(e.message));
+        queue.push(card);
+        const go = h("button", { class: "btn primary", onclick: () => next() }, "Next question");
+        rate.replaceChildren(h("span", { class: "muted small" }, "This one goes back into the pool. You'll see it again before you finish."), go);
+        go.focus();
+        return;
+      }
       const buttons = [
         ["again", "Again", "<10m"], ["hard", "Hard", ""], ["good", "Good", ""], ["easy", "Easy", ""],
       ].map(([g, label, sub]) => h("button", { class: `rate-btn r-${g}`, onclick: () => grade(g) }, h("strong", {}, label), sub ? h("span", {}, sub) : null));
       rate.replaceChildren(h("span", { class: "muted small" }, "How did that feel?"), ...buttons);
-      (correct ? buttons[2] : buttons[0]).focus();
+      buttons[2].focus();
       rate.onkeydown = (e) => { const i = "1234".indexOf(e.key); if (i >= 0) grade(["again", "hard", "good", "easy"][i]); };
     }
 
@@ -976,8 +999,9 @@ async function viewPlan(id) {
   const pending = plan.lessons.filter((l) => l.status !== "ready");
   const unit = plan.kind === "unit";
   const testSession = unit ? plan.sessions.find((s) => s.phase === "exam") : null;
-  if (plan.building) {
-    // lessons and the unit test are being made in the background; refresh until they're done
+  const regen = plan.regen;
+  if (plan.building || regen) {
+    // lessons, the unit test, or new videos are being made in the background; refresh until done
     const timer = setTimeout(() => { if (location.hash === `#/plan/${id}`) { loadLessons(); viewPlan(id); } }, 5000);
     cleanup = () => clearTimeout(timer);
   }
@@ -1016,38 +1040,73 @@ async function viewPlan(id) {
         h("div", { class: "eyebrow" }, [plan.course, plan.kind === "exam" ? "Study plan" : unit ? "Unit" : "Learning plan"].filter(Boolean).join(" · ")),
         h("h1", { class: "display sm" }, plan.title),
         plan.exam ? h("p", { class: "muted" }, `${plan.exam.title}${plan.exam.date ? ` · ${fmtDay(plan.exam.date)} ${fmtTime(plan.exam.date)}` : ""}${plan.exam.format ? ` · ${plan.exam.format}` : ""}`) : null),
+      h("div", { class: "row gap" },
+        !regen && !plan.building && plan.lessons.some((l) => l.status === "ready") ? h("button", { class: "btn small", onclick: () => regenVideos(id, plan.lessons.filter((l) => l.status === "ready")) }, "↻ Regenerate videos") : null,
       h("button", { class: "btn ghost small", onclick: async () => {
         if (!confirm(`Delete the plan "${plan.title}"? Its lessons and calendar events stay.`)) return;
         await api(`/api/plans/${id}`, { method: "DELETE" }); await loadPlans(); location.hash = "#/";
-      } }, "Delete plan")),
+      } }, "Delete plan"))),
     h("div", { class: "stats" },
       plan.exam_days != null ? stat(plan.exam_days < 0 ? "past" : plan.exam_days === 0 ? "today" : `${plan.exam_days} days`, "until the exam", plan.exam_days <= 3 && plan.exam_days >= 0) : null,
       stat(`${done}/${plan.sessions.length}`, "sessions done"),
       stat(`${plan.lessons.length - pending.length}/${plan.lessons.length}`, "lessons ready"),
       stat(c.accuracy == null ? "—" : `${Math.round(c.accuracy * 100)}%`, `review accuracy · ${c.due} due`)),
+    regen ? regenPanel(plan, regen) : null,
     plan.secretary ? h("p", { class: "muted small" }, "📅 Times follow your secretary calendar: move a block there and it moves here.") : null,
     progress,
     gen || writeTest ? h("div", { class: "row gap" }, gen, writeTest) : null,
     h("div", { class: "timeline" }, [...byDay].map(([day, rows]) =>
       h("div", { class: "day" }, h("div", { class: "day-label" }, day), h("div", { class: "session-list" }, rows.map((s) => sessionRow(s, id)))))),
     h("h2", { class: "sub" }, unit ? "Lectures in this unit" : "Lessons in this plan"),
-    h("div", { class: "plan-lessons" }, plan.lessons.map((l) => planLessonRow(l)))));
+    h("div", { class: "plan-lessons" }, plan.lessons.map((l) => planLessonRow(l, regen, id)))));
 }
 
 function stat(big, label, warn = false) {
   return h("div", { class: `stat${warn ? " warn" : ""}` }, h("strong", {}, big), h("span", {}, label));
 }
 
-function planLessonRow(l) {
+// New videos for a plan's lessons, made one at a time in order (each replaces its old video when done).
+async function regenVideos(planId, lessons) {
+  const n = lessons.length;
+  const what = n === 1 ? `the video for "${lessons[0].section || lessons[0].note}"` : `all ${n} videos, one at a time in order`;
+  if (!confirm(`Remake ${what}? Each new video is long and uses a lot of your Claude usage. Lessons keep their old video until the new one is ready.`)) return;
+  try {
+    await api(`/api/plans/${planId}/regen-videos`, { method: "POST", body: { keys: lessons.map((l) => l.key) } });
+    watchJobs();
+    viewPlan(planId);
+  } catch (e) { toast(e.message); }
+}
+
+function regenPanel(plan, r) {
+  const total = r.order.length || 1, k = r.order.indexOf(r.current);
+  const overall = Math.round(((r.done.length + (r.current && !r.done.includes(r.current) ? (r.progress || 0) / 100 : 0)) / total) * 100);
+  const cur = plan.lessons.find((l) => l.key === r.current);
+  return h("div", { class: "panel regen-panel" },
+    h("div", { class: "row gap" }, h("strong", {}, "Making new videos"), h("span", { class: "muted small" }, `${r.done.length} of ${total} done · ${overall}%`)),
+    progressBar(overall, !/paused/.test(r.stage || "")),
+    cur ? h("span", { class: "muted small" }, `Lecture ${k + 1} of ${total}, ${cur.section || cur.note}: ${r.stage || "starting"}`) : null,
+    h("span", { class: "muted small" }, "Lectures keep their old video until the new one is ready, so you can keep going."));
+}
+
+function planLessonRow(l, regen = null, planId = "") {
   const title = l.section || l.note;
   if (l.status !== "ready") {
     return h("div", { class: `plan-lesson st-${l.status}` }, h("span", { class: "truncate" }, title),
       h("span", { class: "muted small" }, l.status === "error" ? `Error: ${l.error}` : l.status === "generating" ? `${l.stage || "Generating"}… ${l.progress || 0}%` : "Not generated yet"),
       l.status === "generating" ? progressBar(l.progress || 0, !/paused/.test(l.stage || "")) : null);
   }
-  return h("a", { class: "plan-lesson", href: `#/lesson/${l.lesson_id}` },
-    h("span", { class: "truncate" }, title), h("span", { class: "muted small truncate" }, l.note),
-    h("span", { class: "pips" }, PHASES.map((p) => h("i", { class: l.done.includes(p.key) ? "on" : "" }))));
+  const inRegen = regen && regen.order.includes(l.key);
+  const state = !inRegen ? null : regen.done.includes(l.key) ? "done" : regen.current === l.key ? "now" : "waiting";
+  const remake = planId && !regen ? h("button", { class: "btn ghost small remake", title: "Make a new video for this lecture",
+    onclick: (e) => { e.preventDefault(); e.stopPropagation(); regenVideos(planId, [l]); } }, "↻") : null;
+  return h("a", { class: `plan-lesson${state ? ` regen-${state}` : ""}`, href: `#/lesson/${l.lesson_id}` },
+    h("span", { class: "truncate" }, title),
+    h("span", { class: "row gap" }, h("span", { class: "pips" }, PHASES.map((p) => h("i", { class: l.done.includes(p.key) ? "on" : "" }))), remake),
+    state === "done" ? h("span", { class: "muted small regen-note" }, "New video ✓")
+      : state === "now" ? h("span", { class: "muted small regen-note" }, `${regen.stage || "Starting"}… ${regen.progress || 0}%`)
+      : state === "waiting" ? h("span", { class: "muted small regen-note" }, "New video coming")
+      : h("span", { class: "muted small truncate" }, l.note),
+    state === "now" ? progressBar(regen.progress || 0, !/paused/.test(regen.stage || "")) : null);
 }
 
 async function viewSession(planId, sid) {
@@ -1206,7 +1265,7 @@ function takeExam(root, exam, ctx) {
       const long = q.type === "long";
       input = h(long || q.type === "short" ? "textarea" : "input", {
         class: `input${long ? " mono" : ""}`, rows: long ? 9 : 3, type: q.type === "numeric" ? "text" : null,
-        placeholder: q.type === "numeric" ? "Number" : long ? "Show your work…" : "Your answer", spellcheck: long ? "false" : null,
+        placeholder: q.type === "numeric" ? "A number or fraction" : long ? "Show your work…" : "Your answer", spellcheck: long ? "false" : null,
       });
       input.value = answers[q.id] || "";
       input.addEventListener("input", () => { answers[q.id] = input.value; save(); });

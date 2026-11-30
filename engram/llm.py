@@ -12,6 +12,8 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -20,6 +22,54 @@ from .config import settings
 
 class LLMError(RuntimeError):
     pass
+
+
+def model_for(tier: str | None) -> str | None:
+    """The model for a tier: "bulk" and "light" have their own; "plan" (and None) is the default."""
+    return {"bulk": settings.model_bulk, "light": settings.model_light}.get(tier or "") or None
+
+
+# What each call cost, so a video's spend is a number, not a guess: one JSON line per call in
+# data/usage.jsonl, tagged with what it was for (set by the job running it).
+USAGE = settings.data / "usage.jsonl"
+_tag = threading.local()
+
+
+@contextmanager
+def usage_tag(tag: str):
+    prev = getattr(_tag, "v", "")
+    _tag.v = tag
+    try:
+        yield
+    finally:
+        _tag.v = prev
+
+
+_spent: dict[str, float] = {}  # tag -> API-equivalent dollars so far this run
+
+
+def spent(tag: str | None = None) -> float:
+    """What calls under a tag (default: the current one) have cost so far."""
+    return _spent.get(getattr(_tag, "v", "") if tag is None else tag, 0.0)
+
+
+def reset_spent(tag: str) -> None:
+    _spent.pop(tag, None)
+
+
+def _log_usage(model: str, usage: dict, cost) -> None:
+    t = getattr(_tag, "v", "")
+    _spent[t] = _spent.get(t, 0.0) + (cost or 0)
+    try:
+        rec = {"at": datetime.now().isoformat(timespec="seconds"), "tag": getattr(_tag, "v", ""), "model": model,
+               "in": usage.get("input_tokens", 0), "cache_read": usage.get("cache_read_input_tokens", 0),
+               "cache_write": usage.get("cache_creation_input_tokens", 0), "out": usage.get("output_tokens", 0),
+               "cost": cost}
+        USAGE.parent.mkdir(parents=True, exist_ok=True)
+        with USAGE.open("a") as f:
+            f.write(json.dumps(rec) + "\n")
+    except OSError:
+        pass
 
 
 class LimitError(LLMError):
@@ -67,8 +117,10 @@ def _check_limit(text: str) -> None:
 def _run_awake(cmd: list[str], stdin: str, timeout: int) -> subprocess.CompletedProcess:
     """Run a command with the Mac kept awake until it exits (`caffeinate -w` follows its pid), so
     a long Claude call isn't cut off by idle sleep. The screen can still turn off."""
+    # long storyboard batches need room: let Claude Code write up to 64k tokens in one reply
+    env = {**os.environ, "CLAUDE_CODE_MAX_OUTPUT_TOKENS": os.environ.get("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "64000")}
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            text=True, encoding="utf-8", cwd=settings.data)
+                            text=True, encoding="utf-8", cwd=settings.data, env=env)
     awake = None
     if shutil.which("caffeinate"):
         awake = subprocess.Popen(["caffeinate", "-i", "-w", str(proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -100,23 +152,24 @@ def backend_name() -> str:
     return "none"
 
 
-def complete(system: str, prompt: str, *, effort: str | None = None, max_tokens: int = 64000) -> str:
+def complete(system: str, prompt: str, *, effort: str | None = None, max_tokens: int = 64000, tier: str | None = None) -> str:
     backend = backend_name()
+    model = model_for(tier)
     if backend == "api":
-        return _complete_api(system, prompt, effort or settings.effort, max_tokens)
+        return _complete_api(system, prompt, effort or settings.effort, max_tokens, model)
     if backend == "cli":
-        return _complete_cli(system, prompt, effort)
+        return _complete_cli(system, prompt, effort, model)
     raise LLMError("No Claude backend: set ANTHROPIC_API_KEY or install Claude Code (`claude`).")
 
 
-def _complete_api(system: str, prompt: str, effort: str, max_tokens: int) -> str:
+def _complete_api(system: str, prompt: str, effort: str, max_tokens: int, model: str | None = None) -> str:
     import anthropic
 
     client = anthropic.Anthropic()
     try:
         # Server-side fallback lets a refused request retry on another model instead of failing.
         with client.beta.messages.stream(
-            model=settings.model,
+            model=model or settings.model,
             max_tokens=max_tokens,
             system=system,
             thinking={"type": "adaptive"},
@@ -137,6 +190,7 @@ def _complete_api(system: str, prompt: str, effort: str, max_tokens: int) -> str
 
     if message.stop_reason == "refusal":
         raise LLMError("Claude declined to generate this lesson.")
+    _log_usage(model or settings.model, getattr(message.usage, "model_dump", lambda: {})(), None)
     text = "".join(b.text for b in message.content if b.type == "text")
     if message.stop_reason == "max_tokens":
         raise LLMError("The lesson ran past the output limit; try a smaller section of the note.")
@@ -150,18 +204,22 @@ def _complete_api(system: str, prompt: str, effort: str, max_tokens: int) -> str
 LEAN = ["--strict-mcp-config", "--setting-sources", ""]
 
 
-def _cli_cmd(system: str, effort: str | None, tools: str = "") -> list[str]:
+def _cli_cmd(system: str, effort: str | None, tools: str = "", model: str | None = None) -> list[str]:
     cmd = ["claude", "-p", "--output-format", "json", "--no-session-persistence", "--system-prompt", system,
            "--tools", tools, *LEAN]
     if effort:
         cmd += ["--effort", effort]
-    if settings.cli_model:
-        cmd += ["--model", settings.cli_model]
+    if model or settings.cli_model:
+        cmd += ["--model", model or settings.cli_model]
     return cmd
 
 
-def _complete_cli(system: str, prompt: str, effort: str | None = None) -> str:
-    cmd = _cli_cmd(system, effort or settings.effort)
+def _cli_usage(out: dict, model: str | None) -> None:
+    _log_usage(model or settings.cli_model or "default", out.get("usage") or {}, out.get("total_cost_usd"))
+
+
+def _complete_cli(system: str, prompt: str, effort: str | None = None, model: str | None = None) -> str:
+    cmd = _cli_cmd(system, effort or settings.effort, model=model)
     try:
         proc = _run_awake(cmd, prompt, timeout=900)
     except subprocess.TimeoutExpired as e:
@@ -173,21 +231,84 @@ def _complete_cli(system: str, prompt: str, effort: str | None = None) -> str:
         out = json.loads(proc.stdout)
     except json.JSONDecodeError:
         return proc.stdout
+    _cli_usage(out, model)
     if out.get("is_error"):
         _check_limit(str(out.get("result", "")))
         raise LLMError(f"Claude Code error: {out.get('result', '')[:500]}")
     return out.get("result", "")
 
 
+# LaTeX commands whose first letter is also a JSON escape (\t, \n, \b, \f, \r, \u): written with a
+# single backslash they parse as a tab or newline and silently mangle the math (\theta -> tab+"heta"),
+# so inside strings these are always kept as LaTeX
+_TEX = ("theta|times|text|textbf|tau|to|top|tilde|tan|tanh|triangle|therefore|nabla|neq|ne|not|nu|newline|ni|nleq|ngeq|"
+        "beta|bar|begin|bmatrix|boldsymbol|big|Big|bigg|binom|bot|bullet|frac|forall|flat|rho|right|rangle|rightarrow|"
+        "rVert|rvert|uparrow|underline|underbrace|upsilon|cup|cap|cdot|cdots|ldots|left|lambda|langle|leq|le|lVert|lvert|"
+        "mathbf|mathbb|mathrm|mid|mu|operatorname|pm|perp|pi|phi|psi|partial|quad|qquad|sqrt|sum|sigma|sin|cos|"
+        "vec|vdots|ddots|varepsilon|epsilon|in|infty|int|det|dim|hat|widehat|alpha|gamma|delta|Delta|omega|Omega|end|"
+        "approx|ge|geq|dots|dfrac|tfrac|ker|lim|log|ln|max|min|mapsto|implies|iff|equiv|sim|circ|prime|ell|emptyset|subset|subseteq")
+_TEX_RX = re.compile(r'(?<!\\)\\(?=(?:' + _TEX + r')(?![A-Za-z]))')
+
+
+def _tex_safe(raw: str) -> str:
+    """Inside JSON strings, double the backslash of every LaTeX command (\theta -> \\theta)."""
+    out, i, n, in_str = [], 0, len(raw), False
+    while i < n:
+        c = raw[i]
+        if in_str and c == "\\":
+            if _TEX_RX.match(raw, i) and not (i + 1 < n and raw[i + 1] == "\\"):
+                out.append("\\\\"); i += 1; continue
+            out.append(raw[i : i + 2]); i += 2; continue
+        if c == '"':
+            in_str = not in_str
+        out.append(c); i += 1
+    return "".join(out)
+
+
+def _repair_json(s: str) -> str:
+    """The near-misses models write in long JSON: numbers without a leading zero (-.4, .5), stray
+    backslashes that aren't JSON escapes, and trailing commas. Fixed outside strings only where it
+    can't change a valid value."""
+    out, i, n, in_str = [], 0, len(s), False
+    while i < n:
+        c = s[i]
+        if in_str:
+            if c == "\\":
+                nxt = s[i + 1] if i + 1 < n else ""
+                if nxt in '"\\/bfnrtu':
+                    out.append(s[i : i + 2]); i += 2; continue
+                out.append("\\\\"); i += 1; continue  # a stray backslash: keep it literally
+            if c == '"':
+                in_str = False
+            out.append(c); i += 1; continue
+        if c == '"':
+            in_str = True; out.append(c); i += 1; continue
+        if c == "." and i + 1 < n and s[i + 1].isdigit() and (not out or not out[-1][-1:].isdigit()):
+            out.append("0."); i += 1; continue  # .5 / -.4 -> 0.5 / -0.4
+        if c == ",":
+            j = i + 1
+            while j < n and s[j] in " \t\r\n":
+                j += 1
+            if j < n and s[j] in "]}":
+                i += 1; continue  # trailing comma
+        out.append(c); i += 1
+    return "".join(out)
+
+
 def extract_json(text: str) -> dict:
-    """Pull the outermost JSON object out of a reply that may carry prose or code fences."""
+    """Pull the outermost JSON object out of a reply that may carry prose or code fences, repairing
+    the usual near-misses when it doesn't parse as written."""
     start, end = text.find("{"), text.rfind("}")
     if start == -1 or end <= start:
         raise ValueError("no JSON object in the reply")
-    return json.loads(text[start : end + 1])
+    raw = _tex_safe(text[start : end + 1])
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return json.loads(_repair_json(raw))
 
 
-def complete_json_with_images(system: str, prompt: str, images: list[str]) -> dict:
+def complete_json_with_images(system: str, prompt: str, images: list[str], tier: str | None = "bulk") -> dict:
     """One JSON reply to a prompt that includes images (contact sheets). The API backend sends
     them inline; the Claude Code backend gets read-only access to their folder and reads them."""
     backend = backend_name()
@@ -204,7 +325,7 @@ def complete_json_with_images(system: str, prompt: str, images: list[str]) -> di
         client = anthropic.Anthropic()
         try:
             with client.beta.messages.stream(
-                model=settings.model, max_tokens=16000, system=system, thinking={"type": "adaptive"},
+                model=model_for(tier) or settings.model, max_tokens=16000, system=system, thinking={"type": "adaptive"},
                 output_config={"effort": "medium"}, messages=[{"role": "user", "content": content}],
                 betas=["server-side-fallback-2026-07-01"], fallbacks="default",
             ) as stream:
@@ -214,7 +335,7 @@ def complete_json_with_images(system: str, prompt: str, images: list[str]) -> di
         text = "".join(b.text for b in message.content if b.type == "text")
     elif backend == "cli":
         folders = sorted({str(Path(p).parent) for p in images})
-        cmd = _cli_cmd(system, "medium", tools="Read")  # it reads the contact sheets, nothing else
+        cmd = _cli_cmd(system, "low", tools="Read", model=model_for(tier))  # it reads the contact sheets, nothing else
         for f in folders:
             cmd += ["--add-dir", f]
         full = prompt + "\n\nRead every contact sheet image listed above with the Read tool before answering."
@@ -229,6 +350,7 @@ def complete_json_with_images(system: str, prompt: str, images: list[str]) -> di
             out = json.loads(proc.stdout)
         except json.JSONDecodeError:
             out = {"result": proc.stdout}
+        _cli_usage(out, model_for(tier))
         if out.get("is_error"):
             _check_limit(str(out.get("result", "")))
         text = out.get("result", "")

@@ -194,6 +194,26 @@ def create_lesson(req: NewLesson):
     return {"job": job_id}
 
 
+@app.get("/api/usage")
+def usage_summary():
+    """What the Claude calls cost, totaled per lesson (its tag) and per model, newest lessons first."""
+    by_tag: dict[str, dict] = {}
+    if llm.USAGE.exists():
+        for line in llm.USAGE.read_text().splitlines():
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            t_ = by_tag.setdefault(r.get("tag") or "(untagged)", {"calls": 0, "in": 0, "out": 0, "cost": 0.0, "models": {}, "last": ""})
+            t_["calls"] += 1
+            t_["in"] += r.get("in", 0) + r.get("cache_read", 0) + r.get("cache_write", 0)
+            t_["out"] += r.get("out", 0)
+            t_["cost"] += r.get("cost") or 0
+            t_["models"][r.get("model", "?")] = t_["models"].get(r.get("model", "?"), 0) + (r.get("cost") or 0)
+            t_["last"] = r.get("at", "")
+    return sorted(({"tag": k, **v, "cost": round(v["cost"], 4)} for k, v in by_tag.items()), key=lambda x: x["last"], reverse=True)
+
+
 @app.get("/api/jobs")
 def active_jobs():
     """Jobs the UI shows: everything running, plus what finished in the last ten minutes (so a
@@ -211,7 +231,7 @@ def active_jobs():
 
 def _unit_counts(j: dict) -> dict:
     """For a unit build: how many lessons are ready, and whether any is paused for the limit."""
-    if not j["meta"].get("plan") or j["status"] != "running":
+    if not j["meta"].get("plan") or j["status"] != "running" or j["meta"].get("kind") == "regen":
         return {}
     try:
         ls = plans.resolve(plans.get(j["meta"]["plan"]))["lessons"]
@@ -225,6 +245,8 @@ def _unit_counts(j: dict) -> dict:
 def _job_progress(j: dict) -> int:
     if j["status"] != "running":
         return 100
+    if j.get("pct") is not None:
+        return j["pct"]
     if j["meta"].get("plan"):  # a unit: its lessons' average
         try:
             ls = plans.resolve(plans.get(j["meta"]["plan"]))["lessons"]
@@ -433,6 +455,34 @@ def generate_plan(plan_id: str):
     p = _plan(plan_id)
     return {"job": _run_job(lambda: plans.build(plan_id, jobs=settings.jobs, log=lambda m: None),
                             meta={"kind": "unit" if p.kind == "unit" else "plan", "title": p.title, "plan": plan_id})}
+
+
+class Regen(BaseModel):
+    keys: list[str] = []  # just these lessons; empty means every lesson in the plan
+
+
+@app.post("/api/plans/{plan_id}/regen-videos")
+def regen_plan_videos(plan_id: str, req: Regen | None = None):
+    """Remake lesson videos in the plan, in order (each replaces the old one when it's done)."""
+    p = _plan(plan_id)
+    if plan_id in plans.REGEN:
+        raise HTTPException(409, "New videos are already being made for this plan")
+    keys = (req.keys if req else []) or None
+    job_id = ""
+    n = sum(1 for l in p.lessons if l.lesson_id and l.status == "ready")
+
+    def step(m: str) -> None:
+        j = jobs[job_id]
+        j["stage"] = m
+        mm = re.match(r"Lecture (\d+) of (\d+): (.*)", m)
+        if mm:  # overall percent: finished lectures plus how far the current one is
+            k, total, rest = int(mm.group(1)), int(mm.group(2)), mm.group(3)
+            here = 100 if rest == "ready" else stage_progress(rest)
+            j["pct"] = round(((k - 1) + here / 100) / total * 100)
+
+    plans.REGEN[plan_id] = {"order": [], "current": None, "stage": "Starting", "done": []}  # visible before the thread runs
+    job_id = _run_job(lambda: plans.regen_videos(plan_id, log=step, keys=keys), meta={"kind": "regen", "title": f"New videos · {p.title}", "plan": plan_id})
+    return {"job": job_id}
 
 
 @app.post("/api/plans/{plan_id}/exam")

@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import os
+import shutil
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -25,6 +27,7 @@ from .config import settings
 from .schema import Exam, Plan
 from .srs import srs
 from .vault import Vault
+from .writing import MATH_TEXT, WRITING
 
 PLANS = settings.data / "plans"
 EXAMS = settings.data / "exams"
@@ -223,6 +226,7 @@ def resolve(plan: Plan) -> dict:
         "cards": srs.plan_card_stats(plan.id),
         "secretary": bool(events) or secretary.status().get("connected", False),
         "building": plan.id in BUILDING,
+        "regen": ({**REGEN[plan.id], "progress": lessons_mod.stage_progress(REGEN[plan.id]["stage"])} if plan.id in REGEN else None),
         "lesson_index": {k: v.lesson_id for k, v in lesson_by_key.items()},
     }
 
@@ -373,7 +377,7 @@ model answer), "points" (1 for objective questions, 2-5 for written ones), "rubr
 questions: how partial credit is earned), "explanation" (one or two sentences), "topic" (the
 lecture's title), and "lesson" (the lecture's key, e.g. "l3").
 Reply with one JSON object and nothing else:
-{"title": str, "minutes": int, "instructions": str, "sections": [{"title": str, "questions": [question]}]}"""
+{"title": str, "minutes": int, "instructions": str, "sections": [{"title": str, "questions": [question]}]}""" + "\n\n" + WRITING + "\n\n" + MATH_TEXT
 
 
 def _usable(q) -> bool:
@@ -410,7 +414,7 @@ def write_unit_exam(plan_id: str) -> Exam:
     missing: list[str] = []
     for _ in range(2):
         p = prompt if not missing else f"{prompt}\n\nYour last test left out these lectures; cover every one: {', '.join(missing)}"
-        exam = lessons_mod._ask_json(UNIT_EXAM_SYSTEM, p, Exam, effort="medium")
+        exam = lessons_mod._ask_json(UNIT_EXAM_SYSTEM, p, Exam, effort="medium", tier="bulk")
         for section in exam.sections:
             section.questions = [q for q in section.questions if _usable(q) and q.lesson in keys]
             for q in section.questions:
@@ -446,6 +450,102 @@ def build(plan_id: str, jobs: int = 2, log=print) -> dict:
         return result
     finally:
         BUILDING.discard(plan_id)
+
+
+# plan id -> the regeneration running for it: {"order": [keys], "current": key, "stage": str, "done": [keys]}
+REGEN: dict[str, dict] = {}
+
+
+def regen_videos(plan_id: str, log=print, keys: list[str] | None = None) -> dict:
+    """Remake the video of every lesson in a plan, one at a time in plan order, so the first
+    lectures are ready to watch while the later ones are still being made. Only the video changes:
+    each lesson keeps its guided problems, practice, and review history, and plays its old video
+    until the new one replaces it. A usage limit pauses and resumes like lesson generation.
+    With `keys`, only those lessons."""
+    plan = get(plan_id)
+    if plan is None:
+        raise KeyError(plan_id)
+    vault = Vault()
+    todo = [l for l in plan.lessons if l.lesson_id and l.status == "ready" and (not keys or l.key in keys)]
+    state = REGEN[plan_id] = {"order": [l.key for l in todo], "current": None, "stage": "", "done": []}
+    # an overnight run spans usage limits: keep the Mac from idle-sleeping for the whole run, waits
+    # included (a sleeping Mac would only resume in the morning). A closed lid still sleeps.
+    awake = None
+    if shutil.which("caffeinate"):
+        import subprocess
+
+        # -w: it also exits by itself if the server stops, so it can never outlive the run
+        awake = subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        return _regen(plan, vault, todo, state, log)
+    finally:
+        REGEN.pop(plan_id, None)
+        if awake:
+            awake.terminate()
+
+
+def _regen(plan, vault, todo, state, log) -> dict:
+    import shutil
+
+    from .lessons import wait_until
+    from .video import FILM, make_video
+    from .vault import extract_section, strip_for_prompt
+
+    done = 0
+    for i, entry in enumerate(todo, 1):
+        state["current"] = entry.key
+        lesson = lessons_mod.store.get(entry.lesson_id)
+        note = vault.read(entry.note)
+        if lesson is None or note is None:
+            log(f"Lecture {i} of {len(todo)}: skipped (lesson or note missing)")
+            continue
+        body = strip_for_prompt(note["body"])
+        if entry.section:
+            body = extract_section(body, entry.section)
+        # the old video's storyboards move aside (kept, not deleted) so a limit pause resumes from
+        # this run's storyboards, never the old ones
+        old = FILM / lesson.id
+        # (a folder holding this run's unfinished storyboard stays: a restart resumes from it)
+        if old.exists() and not (old / "storyboard-partial.json").exists():
+            shutil.move(str(old), str(FILM / f"{lesson.id}-before-regen-{int(time.time())}"))
+        def step(m, i=i):
+            state["stage"] = m
+            log(f"Lecture {i} of {len(todo)}: {m}")
+        # a working copy without the old video: resuming must build on this run's storyboards, never
+        # quietly re-render the video being replaced
+        work = lesson.model_copy(deep=True)
+        work.video = None
+        resume, failures, video = False, 0, None
+        tag = f"{entry.note} › {entry.section}" if entry.section else entry.note
+        lessons_mod.llm.reset_spent(tag)
+        while True:
+            try:
+                with lessons_mod.llm.usage_tag(tag):
+                    video, _ = make_video(work, entry.note, body, plan.context, log=step, resume=resume)
+                break
+            except lessons_mod.llm.LimitError as e:
+                wake = (e.reset + timedelta(minutes=2)) if e.reset else datetime.now().astimezone() + timedelta(minutes=30)
+                step(f"paused for the usage limit, resumes {wake.strftime('%-I:%M %p')}")
+                wait_until(wake)
+                resume = True
+            except Exception as e:  # anything else (an unrecognized limit message, a network drop):
+                failures += 1       # wait and retry from what's saved, a few times, then move on
+                if failures > 4:
+                    step(f"skipped after {failures} failures: {str(e)[:160]}")
+                    break
+                wake = datetime.now().astimezone() + timedelta(minutes=20)
+                step(f"failed ({str(e)[:100]}), retrying {wake.strftime('%-I:%M %p')} (try {failures + 1} of 5)")
+                wait_until(wake)
+                resume = True
+        if video is None:
+            continue
+        fresh = lessons_mod.store.get(entry.lesson_id) or lesson  # pick up any edits made meanwhile
+        fresh.video, fresh.visualize = video, []
+        lessons_mod.store.save(fresh)
+        state["done"].append(entry.key)
+        done += 1
+        log(f"Lecture {i} of {len(todo)}: ready")
+    return {"regenerated": done, "total": len(todo)}
 
 
 def attach_lesson(plan_id: str, key: str, lesson_id: str) -> None:
@@ -495,12 +595,37 @@ def _norm(s) -> str:
     return re.sub(r"[\s.,;:!?'\"`()]+", " ", str(s or "").lower()).strip()
 
 
+_VULGAR = {"½": "1/2", "⅓": "1/3", "⅔": "2/3", "¼": "1/4", "¾": "3/4", "⅕": "1/5", "⅛": "1/8"}
+_NUM = r"\d+(?:\.\d*)?|\.\d+"
+
+
+def _to_number(s) -> float | None:
+    """A number as written: 2, -0.5, 1,200, 2/3, -3/4, 1 1/2, \\frac{2}{3}, ½ (same rules as
+    toNumber in web/util.js). None when it isn't one number."""
+    t = re.sub(r"^\$+|\$+$", "", str(s if s is not None else "").strip())
+    t = re.sub(r"(\d),(?=\d{3}\b)", r"\1", re.sub(r"[−–]", "-", t))
+    t = re.sub(r"[½⅓⅔¼¾⅕⅛]", lambda m: f" {_VULGAR[m.group(0)]}", t)
+    t = re.sub(r"\\[dt]?frac\s*\{?\s*(-?\d+)\s*\}?\s*\{?\s*(\d+)\s*\}?", r"\1/\2", t)
+    t = re.sub(r"\\(?:left|right)|[()\s]+$", "", t).strip()
+    sign = lambda g: -1.0 if g == "-" else 1.0
+    if m := re.fullmatch(rf"([+-]?)({_NUM})", t):
+        return float(m.group(1) + m.group(2))
+    if (m := re.fullmatch(rf"([+-]?)\(?\s*({_NUM})\s*/\s*({_NUM})\s*\)?", t)) and float(m.group(3)):
+        return sign(m.group(1)) * float(m.group(2)) / float(m.group(3))
+    if (m := re.fullmatch(r"([+-]?)(\d+)\s+(\d+)\s*/\s*(\d+)", t)) and int(m.group(4)):  # mixed: 1 1/2
+        return sign(m.group(1)) * (int(m.group(2)) + int(m.group(3)) / int(m.group(4)))
+    return None
+
+
 def _num_equal(a, b) -> bool:
-    try:
-        x, y = float(str(a).replace(",", "")), float(str(b).replace(",", ""))
-    except ValueError:
+    """Same value: within 1%, or a decimal correctly rounded to 2+ places (0.67 for 2/3)."""
+    x, y = _to_number(a), _to_number(b)
+    if x is None or y is None:
         return _norm(a) == _norm(b)
-    return abs(x - y) <= 1e-6 + abs(x) * 0.01
+    if abs(x - y) <= 1e-6 + abs(x) * 0.01:
+        return True
+    places = len(m.group(1)) if (m := re.search(r"\.(\d+)\s*$", str(b).strip())) else 0
+    return places >= 2 and abs(x - y) <= 0.5 * 10 ** -places + 1e-9
 
 
 GRADE_EXAM_SYSTEM = """\
@@ -541,7 +666,7 @@ def grade_exam(exam: Exam, answers: dict) -> dict:
                                     "expected": q.answer, "rubric": q.rubric, "answer": given})
             results[q.id] = r
     if written:
-        data = lessons_mod._ask_json(GRADE_EXAM_SYSTEM, json.dumps({"items": written}, ensure_ascii=False), effort="medium")
+        data = lessons_mod._ask_json(GRADE_EXAM_SYSTEM, json.dumps({"items": written}, ensure_ascii=False), effort="medium", tier="light")
         for g in data.get("grades", []):
             r = results.get(g.get("id"))
             if r is None:

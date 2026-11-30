@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import platform
 import shutil
 import subprocess
@@ -80,14 +81,83 @@ def _load_kokoro():
     return _kokoro
 
 
+# Kokoro reads text through espeak, which says "Ay" (our spoken spelling of the letter A, used so a
+# variable A isn't read as the article "uh") as "eye". "Eigh" comes out as "ay" in every position
+# (checked with the tokenizer: "Eigh reflects", "Eigh's", "Eigh-transpose", "the matrix Eigh.").
+# One word for one word, so word timings still line up with the caption.
+KOKORO_SPELLING = [(re.compile(r"\bAy\b"), "Eigh"), (re.compile(r"\bay\b"), "eigh")]
+
+# Letter names as espeak says them, for a matrix glued to a vector in a caption the pronunciation
+# pass left alone: "Ax" alone is "axe", "Av" is one syllable.
+LETTER_NAMES = dict(zip("abcdefghijklmnopqrstuvwxyz", "eigh bee see dee ee ef gee aitch eye jay kay el em en oh pee cue ar ess tee you vee double-you ex why zee".split()))
+GLUED = re.compile(r"\b([A-Z])([bcpquvwxyz])\b")
+GLUED_WORDS = {"By", "My", "Ex", "Ox", "Oy", "Aw", "Ow", "Up", "Uh"}  # real words, not a product
+# A hyphen between letter names ("Eigh-ex", "ex-one", "Bee-vee") is no word break to espeak: the
+# names fuse into one syllable ("Ay-ex" came out "axe"). They're spoken as separate words.
+LETTER_JOIN = re.compile(r"(?i)\b(eigh|bee|see|dee|ef|gee|aitch|eye|jay|kay|el|em|en|pee|cue|ar|ess|tee|you|vee|ex|why|zee)-(?=\w)")
+
+
+def _unglue(m: re.Match) -> str:
+    if m.group(0) in GLUED_WORDS:
+        return m.group(0)
+    return f"{LETTER_NAMES[m.group(1).lower()].capitalize()}-{LETTER_NAMES[m.group(2)]}"
+
+
+# Words espeak says with the noun or adjective sound when a lesson means the verb: "eigenvectors
+# live on two lines" came out "laiv". Respelled (one word for one word) only where they're verbs.
+VERB_SPELLING = {"project": "pruh-ject", "use": "yooz", "record": "ree-cord", "separate": "sepper-ate",
+                 "estimate": "estim-ate", "present": "pree-zent", "close": "cloze"}
+# before one of these, the word is a noun or adjective ("a live demo", "a separate case", "the project")
+DETERMINERS = {"a", "an", "the", "this", "that", "these", "those", "its", "their", "our", "your", "my", "his", "her",
+               "each", "every", "no", "some", "any", "one", "first", "rough", "good", "best", "is", "are", "was", "were", "be", "go"}
+# after one of these, the word is a verb acting on it ("use the formula", "project y onto u")
+OBJECTS = {"the", "a", "an", "it", "them", "this", "that", "these", "those", "each", "every", "both", "all", "its",
+           "your", "our", "their", "out", "off", "up", "onto", "into"}
+
+
+def _respell_verbs(text: str) -> str:
+    words = text.split(" ")
+    for i, w in enumerate(words):
+        m = re.fullmatch(r"([(\"'“]*)([A-Za-z]+)([^A-Za-z]*)", w)
+        if not m:
+            continue
+        lead, core, tail = m.groups()
+        low = core.lower()
+        prev = re.sub(r"[^a-z]", "", words[i - 1].lower()) if i else ""
+        nxt = re.sub(r"[^a-z]", "", words[i + 1].lower()) if i + 1 < len(words) else ""
+        if prev in DETERMINERS or tail.strip(" ,.;:!?)\"'”") != "":
+            continue
+        if low == "live":
+            new = "liv"  # a verb wherever no determiner comes first: "they live", "where vectors live"
+        elif low in VERB_SPELLING and (nxt in OBJECTS or (len(nxt) == 1 and nxt.isalpha())) and not tail.strip():
+            new = VERB_SPELLING[low]
+        else:
+            continue
+        words[i] = lead + (new.capitalize() if core[0].isupper() else new) + tail
+    return " ".join(words)
+
+
+def speakable(text: str, provider: str) -> str:
+    """The text as this provider's engine needs it spelled to pronounce it right."""
+    if provider == "kokoro":
+        for rx, sub in KOKORO_SPELLING:
+            text = rx.sub(sub, text)
+        text = GLUED.sub(_unglue, text)
+        text = _respell_verbs(text)
+    return text
+
+
 def synthesize(text: str, provider: str, gender: str = "female") -> tuple[Path, dict | None]:
     """Audio for one line, plus word timings when the provider reports them:
     {"starts": [seconds per word of text.split()], "duration": seconds}."""
     if provider not in available() or provider == "browser":
         raise TTSError(f"TTS provider '{provider}' isn't available")
     voice = settings.voices[provider].get(gender) or settings.voices[provider]["female"]
+    text = speakable(text, provider)
     ext = {"elevenlabs": "mp3", "kokoro": "wav", "say": "m4a"}[provider]
-    key = hashlib.sha256(json.dumps([provider, voice, text]).encode()).hexdigest()[:32]
+    # keyed on what's actually spoken: Kokoro's clips from before letter names were split are stale
+    said = LETTER_JOIN.sub(r"\1 ", text) if provider == "kokoro" else text
+    key = hashlib.sha256(json.dumps([provider, voice, said]).encode()).hexdigest()[:32]
     CACHE.mkdir(parents=True, exist_ok=True)
     out, side = CACHE / f"{key}.{ext}", CACHE / f"{key}.json"
     if out.exists() and out.stat().st_size > 0 and (side.exists() or provider == "say"):
@@ -143,8 +213,13 @@ def _kokoro_tts(text: str, voice: str, out: Path) -> None:
     import soundfile as sf
 
     kokoro = _load_kokoro()
+    # letter names joined by hyphens are spoken as separate words; each caption word's timing is
+    # its first piece's
+    pieces = [LETTER_JOIN.sub(r"\1 ", w).split() or [w] for w in text.split()]
+    firsts = [sum(len(p) for p in pieces[:i]) for i in range(len(pieces))]
+    spoken = " ".join(" ".join(p) for p in pieces)
     with _kokoro_lock:
-        samples, rate, timings = kokoro.create_timed(text, voice=voice, speed=1.0, lang="en-us")
+        samples, rate, timings = kokoro.create_timed(spoken, voice=voice, speed=1.0, lang="en-us")
     sf.write(str(out), samples, rate, format="WAV")
     # phoneme timings, grouped into words on the space phonemes
     groups, word = [], False
@@ -154,7 +229,10 @@ def _kokoro_tts(text: str, voice: str, out: Path) -> None:
         elif not word:
             groups.append(t.start)
             word = True
-    return {"starts": _align(text, groups), "duration": round(len(samples) / rate, 3)} if groups else None
+    if not groups:
+        return None
+    starts = _align(spoken, groups)
+    return {"starts": [starts[k] for k in firsts], "duration": round(len(samples) / rate, 3)}
 
 
 def _say(text: str, voice: str, out: Path) -> None:
