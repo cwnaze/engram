@@ -256,3 +256,21 @@ def test_extract_json_repairs_near_misses():
     assert extract_json('{"q": "$\\theta$, $\\nabla f$, $\\begin{bmatrix} 1 \\\\\\\\ 2 \\end{bmatrix}$, $\\frac{1}{2}$"}')["q"] == \
         "$\\theta$, $\\nabla f$, $\\begin{bmatrix} 1 \\\\ 2 \\end{bmatrix}$, $\\frac{1}{2}$"
     assert extract_json('{"q": "$\\\\theta$"}')["q"] == "$\\theta$"  # already escaped: unchanged
+
+
+def test_voicestudio_word_timings_from_the_recognizer():
+    from engram.tts import _heard_starts, _match_key
+
+    # the recognizer writes digits and letters where the narration spells them out
+    assert _match_key("ex-one") == _match_key("x1") == "x1"
+    assert _match_key("three,") == _match_key("3,") == "3"
+    assert _match_key("Ay") == _match_key("A") == "a"
+    text = "Its top entry is called x one, and three, three is next."
+    heard = [{"word": w, "start": s, "end": s + 0.2} for w, s in
+             [("Its", 0.0), ("top", 0.3), ("entry", 0.6), ("is", 0.9), ("called", 1.1), ("x1", 1.5),
+              ("and", 2.2), ("is", 3.4), ("next.", 3.6)]]
+    starts = _heard_starts(text, heard)
+    assert len(starts) == len(text.split())
+    assert starts[5] == 1.5  # "x" takes the start of "x1"
+    assert starts == sorted(starts)  # dropped words are interpolated, never out of order
+    assert 2.2 < starts[8] < starts[9] < 3.4  # "three, three" fall between "and" and "is"

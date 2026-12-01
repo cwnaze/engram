@@ -86,7 +86,7 @@ function setGender(g) {
   toast(`Narrator: ${g === "male" ? "male" : "female"} voice${voiceName() ? ` (${voiceName()})` : ""}. The next line uses it.`, 2400);
 }
 
-const VOICE_NAMES = { elevenlabs: "ElevenLabs", kokoro: "Kokoro (free, open source)", say: "macOS voice (free)", browser: "Browser voice (free)" };
+const VOICE_NAMES = { elevenlabs: "ElevenLabs", voicestudio: "VoiceStudio (free, local)", kokoro: "Kokoro (free, open source)", say: "macOS voice (free)", browser: "Browser voice (free)" };
 
 function renderTree() {
   const el = document.getElementById("tree");

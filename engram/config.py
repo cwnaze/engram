@@ -47,9 +47,13 @@ class Settings:
     video_budget: float  # API-equivalent dollars a video may spend before optional review and repair are skipped
     jobs: int  # lessons generated at once when a plan is generated
     # TTS
-    tts: str  # auto | elevenlabs | kokoro | say | browser
+    tts: str  # auto | elevenlabs | voicestudio | kokoro | say | browser
     elevenlabs_key: str
     elevenlabs_model: str
+    # VoiceStudio (separate local app): its OpenAI-compatible speech and transcription API
+    voicestudio_url: str
+    voicestudio_key: str
+    voicestudio_model: str
     kokoro_dir: Path
     # provider -> {"female": voice, "male": voice}
     voices: dict
@@ -72,11 +76,18 @@ def load() -> Settings:
         tts=_env("ENGRAM_TTS", "auto"),
         elevenlabs_key=_env("ELEVENLABS_API_KEY"),
         elevenlabs_model=_env("ELEVENLABS_MODEL", "eleven_multilingual_v2"),
+        voicestudio_url=_env("VOICESTUDIO_URL", "http://127.0.0.1:3900").rstrip("/"),
+        voicestudio_key=_env("VOICESTUDIO_API_KEY"),
+        # tts-1 is an alias for VoiceStudio's active engine; or name one (omnivoice, voxcpm2, ...)
+        voicestudio_model=_env("VOICESTUDIO_MODEL", "tts-1"),
         kokoro_dir=Path(_env("KOKORO_DIR") or data / "models").expanduser(),
         voices={
             # ElevenLabs default voices "Sarah" and "George"; swap for any voice ID in your library.
             "elevenlabs": {"female": _env("ELEVENLABS_VOICE_FEMALE", "EXAVITQu4vr4xnSDxMaL"),
                            "male": _env("ELEVENLABS_VOICE_MALE") or _env("ELEVENLABS_VOICE_ID", "JBFqnCBsd6RMkjVDRZzb")},
+            # "default" is the active engine's own voice; any voice-profile id or name from VoiceStudio works.
+            "voicestudio": {"female": _env("VOICESTUDIO_VOICE_FEMALE", "default"),
+                            "male": _env("VOICESTUDIO_VOICE_MALE", "default")},
             # Kokoro's top-graded American voices (see VOICES.md in hexgrad/Kokoro-82M).
             "kokoro": {"female": _env("KOKORO_VOICE_FEMALE") or _env("KOKORO_VOICE", "af_heart"),
                        "male": _env("KOKORO_VOICE_MALE", "am_michael")},
