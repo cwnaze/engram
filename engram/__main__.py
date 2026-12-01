@@ -33,8 +33,8 @@ def _advertise() -> None:
     """Let other tools (the secretary, skills) find this install."""
     info = {"home": str(ROOT), "url": f"http://{settings.host}:{settings.port}", "data": str(settings.data)}
     try:
-        if not DISCOVERY.exists() or json.loads(DISCOVERY.read_text()) != info:
-            DISCOVERY.write_text(json.dumps(info, indent=2) + "\n")
+        if not DISCOVERY.exists() or json.loads(DISCOVERY.read_text(encoding="utf-8")) != info:
+            DISCOVERY.write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
     except (OSError, ValueError):
         pass
 
@@ -145,7 +145,7 @@ def main(argv: list[str] | None = None) -> None:
 
         if args.cmd == "plan":
             if args.action == "create":
-                created = plans.create(Plan.model_validate_json(Path(args.file).read_text()))
+                created = plans.create(Plan.model_validate_json(Path(args.file).read_text(encoding="utf-8")))
                 r = plans.resolve(created)
                 return _out({"id": created.id, "url": f"{plans.BASE_URL}/#/plan/{created.id}",
                              "lessons": [{"key": l.key, "note": l.note, "section": l.section} for l in created.lessons],
@@ -178,7 +178,7 @@ def main(argv: list[str] | None = None) -> None:
             return
 
         if args.cmd == "exam" and args.action == "import":
-            exam = plans.import_exam(Exam.model_validate_json(Path(args.file).read_text()), args.plan, args.session)
+            exam = plans.import_exam(Exam.model_validate_json(Path(args.file).read_text(encoding="utf-8")), args.plan, args.session)
             n = sum(len(s.questions) for s in exam.sections)
             pts = sum(q.points for s in exam.sections for q in s.questions)
             return _out({"id": exam.id, "questions": n, "points": pts, "minutes": exam.minutes, "url": f"{plans.BASE_URL}/#/exam/{exam.id}"})
@@ -238,7 +238,7 @@ def main(argv: list[str] | None = None) -> None:
                 lesson = lessons.store.save(lessons.generate(Vault(), args.note, args.section, args.focus, args.context))
                 srs.add_cards(lesson.id, [c.model_dump() for c in lesson.practice])
             else:
-                lesson = Lesson.model_validate_json(Path(args.file).read_text())
+                lesson = Lesson.model_validate_json(Path(args.file).read_text(encoding="utf-8"))
                 lesson.id = lesson.id or lessons.slug(lesson.title)
                 lessons.store.save(lesson)
                 srs.add_cards(lesson.id, [c.model_dump() for c in lesson.practice])

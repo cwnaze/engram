@@ -56,7 +56,12 @@ class Note:
 
 def _key(value) -> str:
     v = value[0] if isinstance(value, list) and value else value
-    return re.sub(r"[\s_]+", "-", str(v).strip().lower())
+    v = str(v).strip()
+    # Obsidian frontmatter often links the group note (`course: "[[MAC2313 — Calculus III]]"`):
+    # group by the linked note's name, so it matches notes that name it as plain text.
+    if m := WIKILINK.fullmatch(v):
+        v = m.group(1).strip()
+    return re.sub(r"[\s_]+", "-", v.lower())
 
 
 def split_frontmatter(text: str) -> tuple[dict, str]:
@@ -101,7 +106,7 @@ class Vault:
         out = []
         for path in self._files():
             try:
-                head = path.read_text(errors="replace")[:4000]
+                head = path.read_text(errors="replace", encoding="utf-8")[:4000]
             except OSError:
                 continue
             meta, _ = split_frontmatter(head)
@@ -111,7 +116,7 @@ class Vault:
     def find(self, name: str) -> Note | None:
         for path in self._files():
             if path.stem == name:
-                meta, _ = split_frontmatter(path.read_text(errors="replace"))
+                meta, _ = split_frontmatter(path.read_text(errors="replace", encoding="utf-8"))
                 return self._note(path, meta)
         return None
 
@@ -137,7 +142,7 @@ class Vault:
         note = self.find(name)
         if note is None:
             return None
-        meta, body = split_frontmatter(note.path.read_text(errors="replace"))
+        meta, body = split_frontmatter(note.path.read_text(errors="replace", encoding="utf-8"))
         return {
             "name": note.name,
             "meta": _jsonable(meta),
@@ -192,7 +197,7 @@ def hub_units(vault: Vault, body: str, hub: str = "") -> list[dict]:
     unit_rx = vault.profile.unit_re()
 
     def note_lectures(name: str) -> list[str]:
-        _, text = split_frontmatter(files[name].read_text(errors="replace"))
+        _, text = split_frontmatter(files[name].read_text(errors="replace", encoding="utf-8"))
         return lectures(text, vault.profile)
 
     def lessons_for(names: list[str]) -> list[dict]:

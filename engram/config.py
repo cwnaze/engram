@@ -14,7 +14,7 @@ DEFAULT_VAULT = Path.home() / "Library/Mobile Documents/iCloud~md~obsidian/Docum
 def _load_dotenv(path: Path) -> None:
     if not path.exists():
         return
-    for line in path.read_text().splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue

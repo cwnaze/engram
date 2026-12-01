@@ -6,8 +6,8 @@ linking to a session (its description holds the session's deep link), the event'
 
 from __future__ import annotations
 
-import fcntl
 import json
+import os
 import re
 import os
 import shutil
@@ -48,7 +48,7 @@ def _check_id(i: str) -> str:
 def _write(path: Path, model: BaseModel) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(model.model_dump_json(indent=2))
+    tmp.write_text(model.model_dump_json(indent=2), encoding="utf-8")
     tmp.replace(path)
 
 
@@ -57,11 +57,37 @@ def _locked(name: str):
     """Cross-process lock, so the CLI and the server can both update a plan."""
     PLANS.mkdir(parents=True, exist_ok=True)
     with open(PLANS / f".{name}.lock", "w") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
+        _lock(fh)
         try:
             yield
         finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+            _unlock(fh)
+
+
+if os.name == "nt":
+    import msvcrt
+
+    def _lock(fh) -> None:
+        # msvcrt has no blocking exclusive lock that waits forever, so poll the 1-byte region.
+        fh.seek(0)
+        while True:
+            try:
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                return
+            except OSError:
+                time.sleep(0.05)
+
+    def _unlock(fh) -> None:
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    def _lock(fh) -> None:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+
+    def _unlock(fh) -> None:
+        fcntl.flock(fh, fcntl.LOCK_UN)
 
 
 # ---------------------------------------------------------------- time
@@ -94,14 +120,14 @@ def now() -> datetime:
 
 def get(plan_id: str) -> Plan | None:
     path = PLANS / f"{_check_id(plan_id)}.json"
-    return Plan.model_validate_json(path.read_text()) if path.exists() else None
+    return Plan.model_validate_json(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
 def all_plans() -> list[Plan]:
     out = []
     for path in sorted(PLANS.glob("*.json")):
         try:
-            out.append(Plan.model_validate_json(path.read_text()))
+            out.append(Plan.model_validate_json(path.read_text(encoding="utf-8")))
         except ValueError:
             continue
     return out
@@ -542,7 +568,7 @@ def attach_lesson(plan_id: str, key: str, lesson_id: str) -> None:
 
 def get_exam(exam_id: str) -> Exam | None:
     path = EXAMS / f"{_check_id(exam_id)}.json"
-    return Exam.model_validate_json(path.read_text()) if path.exists() else None
+    return Exam.model_validate_json(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
 def import_exam(exam: Exam, plan_id: str = "", session_id: str = "") -> Exam:

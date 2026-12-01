@@ -147,12 +147,12 @@ class LessonStore:
         for i, card in enumerate(lesson.practice):
             if not card.id:
                 card.id = f"{lesson.id}-{i}-{uuid.uuid4().hex[:6]}"
-        self._path(lesson.id).write_text(lesson.model_dump_json(indent=2))
+        self._path(lesson.id).write_text(lesson.model_dump_json(indent=2), encoding="utf-8")
         return lesson
 
     def get(self, lesson_id: str) -> Lesson | None:
         path = self._path(lesson_id)
-        return Lesson.model_validate_json(path.read_text()) if path.exists() else None
+        return Lesson.model_validate_json(path.read_text(encoding="utf-8")) if path.exists() else None
 
     def delete(self, lesson_id: str) -> None:
         self._path(lesson_id).unlink(missing_ok=True)
@@ -161,7 +161,7 @@ class LessonStore:
         out = []
         for path in sorted(self.root.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
             try:
-                data = json.loads(path.read_text())
+                data = json.loads(path.read_text(encoding="utf-8"))
             except json.JSONDecodeError:
                 continue
             out.append({k: data.get(k, "") for k in ("id", "title", "summary", "source_note", "source_section")})
@@ -178,7 +178,7 @@ def _keep_bad_reply(text: str, err: str) -> None:
     try:
         d = settings.data / "bad-replies"
         d.mkdir(parents=True, exist_ok=True)
-        (d / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}.txt").write_text(f"{err}\n\n{text}")
+        (d / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}.txt").write_text(f"{err}\n\n{text}", encoding="utf-8")
     except OSError:
         pass
 
@@ -220,7 +220,7 @@ def generate(vault: Vault, note_name: str, section: str = "", focus: str = "", c
             return lesson
         except llm.LimitError as e:
             wake = (e.reset + timedelta(minutes=2)) if e.reset else datetime.now().astimezone() + timedelta(minutes=30)
-            when = f"resumes {wake.strftime('%-I:%M %p')}" if e.reset else "retrying every 30 min"
+            when = f"resumes {wake.strftime('%I:%M %p').lstrip('0')}" if e.reset else "retrying every 30 min"
             log(f"{last or 'Starting'} · paused for the usage limit, {when}")
             wait_until(wake)
             log(f"{last or 'Starting'} · resuming")
@@ -253,7 +253,7 @@ def _generate(vault: Vault, note_name: str, section: str, focus: str, context: s
     prompt += f"\n<note>\n{body}\n</note>\n\nWrite the lesson."
     resumed = draft.exists()
     if resumed:  # the practice half was written before the limit hit
-        lesson = Lesson.model_validate_json(draft.read_text())
+        lesson = Lesson.model_validate_json(draft.read_text(encoding="utf-8"))
     else:
         log("Writing guided problems and practice questions")
         lesson = _ask_json(SYSTEM, prompt, Lesson, tier="bulk")
@@ -261,7 +261,7 @@ def _generate(vault: Vault, note_name: str, section: str, focus: str, context: s
         lesson.source_note = note_name
         lesson.source_section = section
         draft.parent.mkdir(parents=True, exist_ok=True)
-        draft.write_text(lesson.model_dump_json())
+        draft.write_text(lesson.model_dump_json(), encoding="utf-8")
     # phase 1: storyboard the motion-graphics video, render, verify, repair
     from .video import make_video
 

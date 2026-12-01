@@ -66,7 +66,7 @@ def _log_usage(model: str, usage: dict, cost) -> None:
                "cache_write": usage.get("cache_creation_input_tokens", 0), "out": usage.get("output_tokens", 0),
                "cost": cost}
         USAGE.parent.mkdir(parents=True, exist_ok=True)
-        with USAGE.open("a") as f:
+        with USAGE.open("a", encoding="utf-8") as f:
             f.write(json.dumps(rec) + "\n")
     except OSError:
         pass
@@ -120,7 +120,7 @@ def _run_awake(cmd: list[str], stdin: str, timeout: int) -> subprocess.Completed
     # long storyboard batches need room: let Claude Code write up to 64k tokens in one reply
     env = {**os.environ, "CLAUDE_CODE_MAX_OUTPUT_TOKENS": os.environ.get("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "64000")}
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            text=True, cwd=settings.data, env=env)
+                            text=True, encoding="utf-8", cwd=settings.data, env=env)
     awake = None
     if shutil.which("caffeinate"):
         awake = subprocess.Popen(["caffeinate", "-i", "-w", str(proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

@@ -83,7 +83,7 @@ def current() -> Profile | None:
     p = None
     if PATH.exists():
         try:
-            p = Profile.model_validate_json(PATH.read_text())
+            p = Profile.model_validate_json(PATH.read_text(encoding="utf-8"))
         except ValueError:
             p = None
     if p is None:
@@ -98,7 +98,7 @@ def current() -> Profile | None:
 def save(p: Profile) -> Profile:
     PATH.parent.mkdir(parents=True, exist_ok=True)
     tmp = PATH.with_suffix(".tmp")
-    tmp.write_text(p.model_dump_json(indent=2))
+    tmp.write_text(p.model_dump_json(indent=2), encoding="utf-8")
     tmp.replace(PATH)
     _cache.clear()
     return p
