@@ -29,7 +29,11 @@
       <nav id="job-list" class="lesson-list" aria-live="polite"></nav>
     </div>
     <div class="side-section">
-      <div class="side-label">Lessons</div>
+      <div class="lesson-list-head">
+        <div class="side-label">Lessons</div>
+        <button id="import-lessons" class="btn ghost small" type="button" disabled>Import lessons or units</button>
+        <input id="lesson-files" type="file" accept=".json,application/json" multiple hidden>
+      </div>
       <nav id="lesson-list" class="lesson-list"></nav>
     </div>
     <div class="side-section grow">

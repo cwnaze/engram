@@ -30,6 +30,23 @@ async function boot() {
   renderStatus();
   await Promise.all([loadTree(), loadLessons(), loadPlans()]);
   watchJobs();
+  const lessonFiles = document.getElementById("lesson-files");
+  const importBtn = document.getElementById("import-lessons");
+  importBtn.addEventListener("click", () => lessonFiles.click());
+  lessonFiles.addEventListener("change", async () => {
+    const files = [...lessonFiles.files];
+    if (!files.length) return;
+    importBtn.disabled = true;
+    importBtn.textContent = "Importing…";
+    try { await importLessons(files); }
+    catch (e) { toast(e.message); }
+    finally {
+      lessonFiles.value = "";
+      importBtn.disabled = false;
+      importBtn.textContent = "Import lessons or units";
+    }
+  });
+  importBtn.disabled = false;
   document.getElementById("search").addEventListener("input", (e) => { state.filter = e.target.value.toLowerCase(); renderTree(); });
   document.addEventListener("voicechange", renderStatus);
   window.addEventListener("hashchange", route);
@@ -46,6 +63,33 @@ async function loadTree() {
 async function loadLessons() {
   state.lessons = await api("/api/lessons");
   renderLessonList();
+}
+
+async function importLessons(files) {
+  const imported = [];
+  const errors = [];
+  for (const file of files) {
+    try {
+      const lesson = JSON.parse((await file.text()).replace(/^\uFEFF/, ""));
+      if (!lesson || typeof lesson !== "object" || Array.isArray(lesson)) throw new Error("Expected an Engram lesson.");
+      const unit = lesson.format === "engram-unit-v1";
+      const result = await api(unit ? "/api/units/import" : "/api/lessons/import", { method: "POST", body: lesson });
+      imported.push({ ...result, route: unit ? "plan" : "lesson" });
+    } catch (e) {
+      errors.push(`${file.name} — ${e instanceof SyntaxError ? "Invalid JSON." : e.message}`);
+    }
+  }
+  if (imported.length) await loadLessons();
+  if (imported.some((item) => item.route === "plan")) await loadPlans();
+  if (files.length === 1 && imported.length) location.hash = `#/${imported[0].route}/${imported[0].id}`;
+  const created = imported.filter((lesson) => lesson.created).length;
+  const existing = imported.length - created;
+  const messages = [];
+  if (created) messages.push(`Imported ${created} ${created === 1 ? "file" : "files"}.`);
+  if (existing) messages.push(`${existing} already imported.`);
+  if (errors.length) messages.push(errors[0]);
+  if (errors.length > 1) messages.push(`${errors.length - 1} more files could not be imported.`);
+  toast(messages.join(" "), errors.length ? 7500 : 4200);
 }
 
 function renderStatus() {
@@ -444,25 +488,39 @@ async function viewLesson(id, phase, unit = null) {
     location.hash = "#/";
   } }, "Delete");
 
-  // the video as an MP4 for YouTube: one button, then download links once a render exists
   const downloads = h("div", { class: "export-files muted small" });
   const paintExports = (files) => downloads.replaceChildren(...(files || []).flatMap((f, i) =>
     [i ? " · " : "Exported: ", h("a", { href: f.url, download: f.name }, f.label)]));
   const exporting = () => state.jobs.some((j) => j.kind === "export" && j.lesson === id && j.status === "running");
-  const exportBtn = lesson.video ? h("button", { class: "btn ghost small", disabled: exporting(), title: "Render the video with narration to an MP4, with captions and chapter timestamps", onclick: async () => {
+  let startingExport = false;
+  const exportFormat = h("select", { class: "export-format", "aria-label": "Export format", onchange: () => updateExportButton() },
+    h("option", { value: "engram" }, "Engram"),
+    lesson.video ? h("option", { value: "youtube", selected: true }, "YouTube") : null);
+  const exportBtn = h("button", { class: "btn ghost small", onclick: async () => {
+    if (exportFormat.value === "engram") {
+      h("a", { href: `/api/lessons/${id}/export/engram`, download: "" }).click();
+      return;
+    }
+    startingExport = true;
+    updateExportButton();
     try {
       const r = await api(`/api/lessons/${id}/export`, { method: "POST", body: {} });
-      exportBtn.disabled = true;
+      jobSeen.set(r.job, "running");
       toast(`Exporting with the ${VOICE_NAMES[r.voice] || r.voice} voice. It's in the sidebar while it renders.`, 3600);
-      watchJobs();
+      await watchJobs();
     } catch (e) { toast(e.message, 5000); }
-  } }, "Export for YouTube") : null;
+    finally { startingExport = false; updateExportButton(); }
+  } }, "Export");
+  function updateExportButton() {
+    exportBtn.disabled = exportFormat.value === "youtube" && (startingExport || exporting());
+  }
+  updateExportButton();
   if (lesson.video) api(`/api/lessons/${id}/exports`).then(paintExports).catch(() => {});
   const onJobs = () => {
     if (!document.body.contains(downloads)) return document.removeEventListener("jobs", onJobs);
     const done = state.jobs.find((j) => j.kind === "export" && j.lesson === id && j.status === "done");
     if (done) paintExports(done.result?.files);
-    if (exportBtn) exportBtn.disabled = exporting();
+    updateExportButton();
   };
   document.addEventListener("jobs", onJobs);
 
@@ -473,7 +531,8 @@ async function viewLesson(id, phase, unit = null) {
         h("div", { class: "eyebrow" }, unit ? h("a", { href: `#/plan/${unit.planId}` }, "Back to the unit") : lesson.source_note ? h("a", { href: `#/note/${encodeURIComponent(lesson.source_note)}` }, lesson.source_note + (lesson.source_section ? ` › ${lesson.source_section}` : "")) : "Lesson"),
         h("h1", { class: "display sm" }, lesson.title),
         h("p", { class: "muted" }, lesson.summary), downloads),
-      h("div", { class: "row gap", style: "margin-top: 0" }, exportBtn, del)),
+      h("div", { class: "lesson-actions" },
+        h("div", { class: "lesson-export" }, exportFormat, exportBtn), del)),
     tabs, body));
 
   const next = (p) => () => markDone(id, phase).then(() => { location.hash = `#/lesson/${id}/${p}${tail}`; });
@@ -1114,6 +1173,7 @@ async function viewPlan(id) {
         h("h1", { class: "display sm" }, plan.title),
         plan.exam ? h("p", { class: "muted" }, `${plan.exam.title}${plan.exam.date ? ` · ${fmtDay(plan.exam.date)} ${fmtTime(plan.exam.date)}` : ""}${plan.exam.format ? ` · ${plan.exam.format}` : ""}`) : null),
       h("div", { class: "row gap" },
+        unit ? h("a", { class: "btn small", href: `/api/plans/${id}/export/engram`, download: "" }, "Export unit") : null,
         !regen && !plan.building && plan.lessons.some((l) => l.status === "ready") ? h("button", { class: "btn small", onclick: () => regenVideos(id, plan.lessons.filter((l) => l.status === "ready")) }, "↻ Regenerate videos") : null,
       h("button", { class: "btn ghost small", onclick: async () => {
         if (!confirm(`Delete the plan "${plan.title}"? Its lessons and calendar events stay.`)) return;

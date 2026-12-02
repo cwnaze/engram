@@ -78,6 +78,7 @@ code { font: .9em var(--mono); background: var(--paper-2); padding: .1em .35em; 
 .side-section { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
 .side-section.grow { flex: 1; }
 .side-label { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); padding: 0 8px; }
+.lesson-list-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .lesson-list { display: flex; flex-direction: column; max-height: 30vh; overflow: auto; }
 .lesson-link { display: flex; justify-content: space-between; gap: 8px; align-items: center; padding: 6px 10px; border-radius: 8px; text-decoration: none; font-size: 14px; }
 .lesson-link:hover { background: var(--card); }
@@ -158,6 +159,12 @@ code { font: .9em var(--mono); background: var(--paper-2); padding: .1em .35em; 
 .lesson { max-width: 1120px; }
 .lesson-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; }
 .lesson-head p { margin: 0; max-width: 70ch; }
+.lesson-actions, .lesson-export { display: flex; align-items: center; gap: 8px; }
+.lesson-actions { flex-wrap: wrap; justify-content: flex-end; }
+.export-format { padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); font-size: 13.5px; }
+@media (max-width: 560px) {
+  .lesson-head { flex-direction: column; gap: 12px; }
+}
 .phase-tabs { display: flex; gap: 8px; margin: 22px 0 20px; flex-wrap: wrap; }
 .phase-tab { display: flex; align-items: center; gap: 10px; padding: 8px 16px 8px 8px; border-radius: 99px; text-decoration: none; font-weight: 600; background: var(--paper-2); color: var(--ink-2); transition: background .2s, color .2s; }
 .phase-tab .phase-n { margin: 0; width: 26px; height: 26px; font-size: 13px; background: var(--card); color: var(--ink-3); }

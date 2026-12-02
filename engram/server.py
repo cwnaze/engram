@@ -9,18 +9,19 @@ import time
 import traceback
 import uuid
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import Body, FastAPI, HTTPException
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from . import export as exporter
 from . import llm, plans, secretary, tts
 from .config import ROOT, settings
-from .lessons import add_video, generate, grade, more_practice, stage_progress, store
-from .schema import Lesson
+from .lessons import add_video, generate, grade, more_practice, slug, stage_progress, store
+from .schema import Exam, Lesson, Plan
 from .srs import GRADES, srs
 from . import profile as vault_profile
 from .vault import Vault, hub_units
@@ -45,6 +46,7 @@ def _vault() -> Vault:
         raise HTTPException(409, "No vault set up yet")
     return Vault(profile=p)
 jobs: dict[str, dict] = {}
+_lesson_import_lock = threading.RLock()
 
 
 def _register(lesson: Lesson) -> None:
@@ -63,18 +65,19 @@ _seed_examples()
 tts.warm()
 
 
-def _run_job(fn, *args, meta: dict | None = None) -> str:
+def _run_job(fn, *args, meta: dict | None = None, with_status: bool = False) -> str:
     """Run fn in the background. `meta` (kind, title, note, plan) puts the job in the list the
     UI polls, so it can show what's being made from any page."""
     job_id = uuid.uuid4().hex[:12]
-    jobs[job_id] = {"status": "running", "meta": meta, "started": time.time(), "stage": ""}
+    status = jobs[job_id] = {"status": "running", "meta": meta, "started": time.time(), "stage": ""}
 
     def work():
         try:
-            jobs[job_id].update(status="done", result=fn(*args), ended=time.time())
+            result = fn(status, *args) if with_status else fn(*args)
+            status.update(status="done", result=result, ended=time.time())
         except Exception as e:  # surfaced to the UI as the job's error
             traceback.print_exc()
-            jobs[job_id].update(status="error", error=str(e) or e.__class__.__name__, ended=time.time())
+            status.update(status="error", error=str(e) or e.__class__.__name__, ended=time.time())
 
     threading.Thread(target=work, daemon=True).start()
     return job_id
@@ -292,6 +295,96 @@ def list_lessons():
     return [{**l, "srs": counts.get(l["id"], {"cards": 0, "due": 0}), "done": progress.get(l["id"], [])} for l in store.list()]
 
 
+def _check_imported_lesson(lesson: Lesson, existing: Lesson | None):
+    exclude = {"practice": {"__all__": {"id"}}}
+    if existing and existing.model_dump(exclude=exclude) != lesson.model_dump(exclude=exclude):
+        raise HTTPException(409, f'A different lesson named "{existing.title}" already uses this ID.')
+
+
+@app.post("/api/lessons/import")
+def import_lesson(data: object = Body()):
+    try:
+        lesson = Lesson.model_validate(data)
+    except ValidationError as e:
+        raise HTTPException(422, "This file is not an Engram lesson.") from e
+    lesson.id = lesson.id or slug(lesson.title)
+    with _lesson_import_lock:
+        try:
+            existing = store.get(lesson.id)
+        except KeyError as e:
+            raise HTTPException(422, "Invalid lesson ID in the export.") from e
+        if existing is None:
+            # Review cards get local IDs, independent of the sender's database.
+            for card in lesson.practice:
+                card.id = ""
+            store.save(lesson)
+        else:
+            _check_imported_lesson(lesson, existing)
+            lesson = existing
+        _register(lesson)
+    return {"id": lesson.id, "title": lesson.title, "created": existing is None}
+
+
+class UnitExport(BaseModel):
+    format: Literal["engram-unit-v1"]
+    plan: Plan
+    lessons: list[Lesson]
+    exams: list[Exam]
+
+
+@app.get("/api/plans/{plan_id}/export/engram")
+def export_unit(plan_id: str):
+    plan = _plan(plan_id)
+    if plan.kind != "unit":
+        raise HTTPException(400, "Choose a unit to export.")
+    lesson_ids = dict.fromkeys(entry.lesson_id for entry in plan.lessons if entry.lesson_id)
+    exam_ids = dict.fromkeys(session.exam_id for session in plan.sessions if session.exam_id)
+    for session in plan.sessions:
+        session.calendar_uid = ""
+    for entry in plan.lessons:
+        entry.status = "ready" if entry.lesson_id else "pending"
+        entry.error = ""
+    bundle = UnitExport(format="engram-unit-v1", plan=plan,
+                        lessons=[_lesson(key) for key in lesson_ids], exams=[_exam(key) for key in exam_ids])
+    return Response(bundle.model_dump_json(), media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="{plan_id}.unit.engram.json"'})
+
+
+@app.post("/api/units/import")
+def import_unit(bundle: UnitExport):
+    plan = bundle.plan
+    lesson_ids = [lesson.id for lesson in bundle.lessons]
+    exam_ids = [exam.id for exam in bundle.exams]
+    keys = {entry.key for entry in plan.lessons}
+    if (plan.kind != "unit" or any(not re.fullmatch(r"[a-z0-9-]{1,240}", key) for key in [plan.id, *lesson_ids, *exam_ids])
+            or len(keys) != len(plan.lessons) or any(set(s.lessons) - keys for s in plan.sessions)
+            or len(set(lesson_ids)) != len(lesson_ids) or len(set(exam_ids)) != len(exam_ids)
+            or set(lesson_ids) != {entry.lesson_id for entry in plan.lessons if entry.lesson_id}
+            or set(exam_ids) != {s.exam_id for s in plan.sessions if s.exam_id}):
+        raise HTTPException(422, "The unit contains invalid or missing references.")
+    for session in plan.sessions:
+        session.calendar_uid = ""
+    for exam in bundle.exams:
+        exam.plan_id = plan.id
+    with _lesson_import_lock:
+        existing = plans.get(plan.id)
+        if existing and existing != plan:
+            raise HTTPException(409, "A different unit already uses this ID.")
+        for lesson in bundle.lessons:
+            _check_imported_lesson(lesson, store.get(lesson.id))
+        for exam in bundle.exams:
+            saved = plans.get_exam(exam.id)
+            if saved and saved != exam:
+                raise HTTPException(409, f'A different exam already uses the ID for "{exam.title}".')
+        for lesson in bundle.lessons:
+            import_lesson(lesson)
+        for exam in bundle.exams:
+            plans._write(plans.EXAMS / f"{exam.id}.json", exam)
+        if not existing:
+            plans.create(plan)
+    return {"id": plan.id, "created": existing is None}
+
+
 def _lesson(lesson_id: str) -> Lesson:
     try:
         lesson = store.get(lesson_id)
@@ -320,9 +413,10 @@ def get_draft(token: str):
 
 @app.delete("/api/lessons/{lesson_id}")
 def delete_lesson(lesson_id: str):
-    _lesson(lesson_id)
-    store.delete(lesson_id)
-    srs.remove_lesson(lesson_id)
+    with _lesson_import_lock:
+        _lesson(lesson_id)
+        store.delete(lesson_id)
+        srs.remove_lesson(lesson_id)
     return {"ok": True}
 
 
@@ -382,6 +476,16 @@ class ExportReq(BaseModel):
     gender: str = "female"
 
 
+@app.get("/api/lessons/{lesson_id}/export/engram")
+def export_engram_lesson(lesson_id: str):
+    lesson = _lesson(lesson_id)
+    return Response(
+        lesson.model_dump_json(indent=2),
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="{lesson_id}.engram.json"'},
+    )
+
+
 @app.post("/api/lessons/{lesson_id}/export")
 def export_lesson(lesson_id: str, req: ExportReq):
     """Render the lesson's video to an MP4 (+ captions and a description with chapters) for YouTube."""
@@ -393,15 +497,14 @@ def export_lesson(lesson_id: str, req: ExportReq):
         voice = exporter.pick_provider(req.voice or None)
     except exporter.ExportError as e:
         raise HTTPException(400, str(e)) from e
-    job_id = ""
 
-    def work():
-        j = jobs[job_id]
-        res = exporter.export(lesson_id, voice, req.gender, log=lambda m: j.__setitem__("stage", m),
-                              progress=lambda p: j.__setitem__("pct", p))
+    def work(job):
+        exporter.export(lesson_id, voice, req.gender, log=lambda m: job.__setitem__("stage", m),
+                        progress=lambda p: job.__setitem__("pct", p))
         return {"id": lesson_id, "title": f"{lesson.title} (video)", "files": _export_files(lesson_id)}
 
-    job_id = _run_job(work, meta={"kind": "export", "title": f"Exporting {lesson.title}", "note": lesson.source_note, "lesson": lesson_id})
+    job_id = _run_job(work, meta={"kind": "export", "title": f"Exporting {lesson.title}", "note": lesson.source_note, "lesson": lesson_id},
+                      with_status=True)
     return {"job": job_id, "voice": voice}
 
 

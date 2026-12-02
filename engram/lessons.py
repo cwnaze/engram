@@ -147,7 +147,13 @@ class LessonStore:
         for i, card in enumerate(lesson.practice):
             if not card.id:
                 card.id = f"{lesson.id}-{i}-{uuid.uuid4().hex[:6]}"
-        self._path(lesson.id).write_text(lesson.model_dump_json(indent=2), encoding="utf-8")
+        path = self._path(lesson.id)
+        temp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
+        try:
+            temp.write_text(lesson.model_dump_json(indent=2), encoding="utf-8")
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
         return lesson
 
     def get(self, lesson_id: str) -> Lesson | None:

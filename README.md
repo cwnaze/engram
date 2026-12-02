@@ -47,9 +47,18 @@ for a revised storyboard, up to two rounds; the loop stops early once only minor
 ./engram.sh lesson video <lesson-id> [--rounds 2] [--no-review]   # (re)make a lesson's video
 ```
 
-## Exporting for YouTube
+## Sharing lessons
 
-**Export for YouTube** on a lesson's page (or `./engram.sh lesson export <lesson-id> [--voice voicestudio] [--gender male]`)
+Choose **Engram** in a lesson's export dropdown and click **Export** to download a JSON
+file with the interactive video, guided exercises, and practice cards. On the receiving
+installation, use **Import lessons or units** in the sidebar and select one or more lesson JSON
+files. Imported videos use the receiving installation's narration settings.
+
+Use **Export unit** on a unit page to share its ordered lessons, sessions, and linked exams in one Engram file. Import it with the same sidebar control.
+
+### Exporting for YouTube
+
+Choosing **YouTube** and clicking **Export** (or running `./engram.sh lesson export <lesson-id> [--voice voicestudio] [--gender male]`)
 renders its video to a 1080p MP4 with the narration mixed in. Each quick check becomes a
 pause-and-think card: the question and choices stay up for 10 seconds with a countdown, then the
 answer is revealed and the narrator says why it's right and why each other choice isn't. Next to
