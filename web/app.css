@@ -542,6 +542,16 @@ h2.sub { font: 600 20px var(--display); margin: 28px 0 12px; }
 }
 .video-stage { position: relative; aspect-ratio: 16 / 9; width: 100%; max-height: max(380px, calc(100vh - 300px)); border-radius: 20px; overflow: hidden; box-shadow: var(--shadow); background: var(--m-bg-a); }
 .video-stage svg.motion { width: 100%; height: 100%; display: block; }
+/* full screen: the stage as big as 16:9 allows, captions and controls under it at the same width */
+.player:fullscreen, .player:-webkit-full-screen, .player.filled {
+  --fs-w: min(100%, calc((100dvh - 150px) * 16 / 9));
+  background: var(--paper); justify-content: center; align-items: center; gap: 10px;
+  padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+}
+.player.filled { position: fixed; inset: 0; z-index: 1000; }
+body.player-filled { overflow: hidden; }
+.player:fullscreen .video-stage, .player:-webkit-full-screen .video-stage, .player.filled .video-stage { width: var(--fs-w); max-height: none; border-radius: 12px; }
+.player:fullscreen > :not(.video-stage), .player:-webkit-full-screen > :not(.video-stage), .player.filled > :not(.video-stage) { width: var(--fs-w); }
 .m-math { white-space: nowrap; }
 .m-math .katex { font-size: 1em; }
 
@@ -573,7 +583,10 @@ a.status-row { text-decoration: none; color: inherit; border-radius: 6px; }
 a.status-row:hover { background: var(--card); }
 
 /* free-floating video labels: a background-colored outline under the letters masks lines behind them */
-.video-stage svg.motion text.m-free, #film svg.motion text.m-free { paint-order: stroke fill; stroke: var(--m-halo); stroke-width: 0.32em; stroke-linejoin: round; }
+.video-stage svg.motion text.m-free, #film svg.motion text.m-free { paint-order: stroke fill; stroke: var(--m-knock, var(--m-halo)); stroke-width: 0.32em; stroke-linejoin: round; }
+/* the focus glow is a copy of the object (a <use>, whose copy inherits from it): without the knockout
+   outline, so it traces the letters, not a fat blob around each one */
+.m-halo { --m-knock: transparent; }
 
 /* regenerating a plan's videos */
 .regen-panel { display: flex; flex-direction: column; gap: 8px; max-width: 900px; margin-bottom: 14px; }
@@ -582,3 +595,9 @@ a.status-row:hover { background: var(--card); }
 .plan-lesson.regen-now { outline: 1px solid var(--accent); }
 .plan-lesson.regen-waiting { opacity: .75; }
 .lesson-head .btn { white-space: nowrap; }
+.stage-restart { position: absolute; z-index: 6; left: 0; right: 0; bottom: 18px; margin: 0 auto; width: max-content; }
+.export-files:not(:empty) { margin-top: 8px; }
+.export-files a { font-weight: 600; }
+.video-toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 14.5px; font-weight: 600; color: var(--ink-2); cursor: pointer; }
+.video-toggle input { width: 17px; height: 17px; accent-color: var(--accent); }
+.phase-tab.missing { opacity: .6; }

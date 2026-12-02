@@ -11,6 +11,30 @@
   <script src="vendor/gsap.min.js"></script>
   <link rel="stylesheet" href="app.css">
   <style>html, body { margin: 0; background: #000; display: block; } #film { width: 100vw; height: 56.25vw; }</style>
+  <style>
+    /* an exported video's pause-and-think card, laid out for a 1920x1080 frame */
+    .x-check { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; padding: 70px 150px;
+      background: color-mix(in srgb, var(--m-bg-a) 95%, transparent); backdrop-filter: blur(10px); font-family: var(--m-font); color: var(--m-ink); }
+    .x-card { width: 100%; max-width: 1500px; display: flex; flex-direction: column; gap: 34px; }
+    .x-eyebrow { font: 800 30px var(--m-font); letter-spacing: .14em; text-transform: uppercase; color: var(--m-c1); }
+    .x-q { font: 700 60px/1.25 var(--m-display); letter-spacing: -.01em; text-wrap: balance; }
+    .x-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 22px 28px; }
+    .x-choices.one { grid-template-columns: 1fr; gap: 18px; }
+    .x-choice { display: flex; align-items: center; gap: 26px; padding: 22px 30px; border-radius: 22px; background: var(--m-card);
+      border: 4px solid var(--m-ink-soft); font: 600 42px/1.25 var(--m-font); }
+    .x-key { flex: none; display: grid; place-items: center; width: 64px; height: 64px; border-radius: 16px; background: var(--m-ink-soft);
+      font: 800 34px var(--m-mono); }
+    .x-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .x-why { font: 600 30px/1.3 var(--m-font); color: var(--m-muted); display: none; }
+    .x-choice.wrong .x-why:not(:empty) { display: block; }
+    .x-choice.right { border-color: var(--m-c2); background: var(--m-c2-soft); }
+    .x-choice.right .x-key { background: var(--m-c2); color: var(--m-card); }
+    .x-timer { display: flex; align-items: center; gap: 28px; }
+    .x-bar { flex: 1; height: 14px; border-radius: 7px; background: var(--m-ink-soft); overflow: hidden; }
+    .x-bar i { display: block; height: 100%; background: var(--m-c1); transform-origin: left center; }
+    .x-timer b { width: 70px; text-align: right; font: 800 54px var(--m-display); font-variant-numeric: tabular-nums; color: var(--m-c1); }
+    .x-check .katex { font-size: 1.05em; }
+  </style>
 </head>
 <body>
   <div id="film"></div>

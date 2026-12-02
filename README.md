@@ -7,7 +7,7 @@ Every lesson runs in three phases:
 
 | Phase | What happens |
 |---|---|
-| **1 · See it** | A narrated **motion-graphics video** played live on one continuous canvas: a hook, one scene per concept (setup → build → transform → payoff), and a recap. Objects persist and transform instead of being swapped out, scene changes are camera whip-pans across a dot-grid background, equations rearrange term by term, graphs morph as parameters change, and every visual event lands on the word that names it (the voice reports word timings). Whatever is being discussed is highlighted and the rest dims. Each concept ends with a **quick check**; miss it and you can rewatch. |
+| **1 · See it** | A narrated **motion-graphics video** played live on one continuous canvas: a hook, one scene per concept (setup → build → transform → payoff), and a recap. Objects persist and transform instead of being swapped out, scene changes glide the camera across a dot-grid background to a title card for the next scene, equations rearrange term by term, graphs morph as parameters change, and every visual event lands on the word that names it (the voice reports word timings). Whatever is being discussed is highlighted and the rest dims. Each concept ends with a **quick check**; miss it and you can rewatch. Leave partway and the lesson resumes where you stopped. |
 | **2 · Do it with me** | Guided problems broken into the steps an expert would take. You do each step. Hints go from a nudge to nearly the answer, every step is checked, and the picture updates as you go. |
 | **3 · On your own** | Retrieval practice with no hints. Cards are graded and scheduled with spaced repetition (SM-2): misses come back in minutes, easy ones in days or weeks. **Review** mixes due cards from every lesson. |
 
@@ -46,6 +46,16 @@ for a revised storyboard, up to two rounds; the loop stops early once only minor
 ```
 ./engram.sh lesson video <lesson-id> [--rounds 2] [--no-review]   # (re)make a lesson's video
 ```
+
+## Exporting for YouTube
+
+**Export for YouTube** on a lesson's page (or `./engram.sh lesson export <lesson-id> [--voice voicestudio] [--gender male]`)
+renders its video to a 1080p MP4 with the narration mixed in. Each quick check becomes a
+pause-and-think card: the question and choices stay up for 10 seconds with a countdown, then the
+answer is revealed and the narrator says why it's right and why each other choice isn't. Next to
+the MP4 in `data/exports/<lesson>/` are captions (`.srt`, to upload with the video) and a
+description with chapter timestamps. The voice is VoiceStudio while it's running, otherwise the
+default narrator. Exporting needs ffmpeg (`brew install ffmpeg`).
 
 ## Study plans and practice exams
 

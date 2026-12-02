@@ -16,6 +16,10 @@ const PROSE = new Set(["As", "At", "Be", "By", "Do", "Go", "He", "If", "In", "Is
 const MATRIX_VERBS = new Set(["has", "is", "times", "equals", "maps", "sends", "reflects", "rotates", "stretches", "acts", "and", "or", "must", "can",
   "would", "will", "does", "gives", "becomes", "applied", "transpose", "inverse", "squared", "cubed", "to", "plus", "minus", "dot", "is", "has", "hat"]);
 
+// a subscript as said aloud: a letter or expression is "sub" ("q sub y", "W sub k minus 1"), a
+// plain number isn't ("v 1")
+const subscript = (d) => (/^\d+$/.test(d.trim()) ? d.trim() : `sub ${d.trim()}`);
+
 // a letter spoken as a variable: "a" alone is the article "uh" to a voice, so a variable a is "ay"
 // (and A is "Ay"; Kokoro's own spelling of that is handled on the server)
 const vname = (c) => (c === "a" ? "ay" : c === "A" ? "Ay" : c);
@@ -48,6 +52,7 @@ export function toSpeech(text) {
   // innermost first, until nothing changes: \hat{\mathbf{y}}, \dfrac{\mathbf{b} \cdot \mathbf{a}_j}{…}
   s = s.replace(/\\(?:left|right|big|Big|bigg|Bigg)(?=[()[\]|.\\])/g, "").replace(/\\left\.|\\right\./g, "")
     .replace(/\\[,;:!]|\\q?quad|~/g, " ").replace(/\\(?:lVert|rVert|\|)/g, "‖").replace(/\\(?:lvert|rvert|mid)/g, "|")
+    .replace(/\\langle\b/g, "⟨").replace(/\\rangle\b/g, "⟩")
     .replace(/\\top\b|\\intercal\b/g, "T").replace(/\\[{}]/g, "").replace(/\\(?:dfrac|tfrac)/g, "\\frac")
     .replace(/(\\[A-Za-z]+)(?=\\[A-Za-z])/g, "$1 ") // \lambda\mathbf x: "lambda x", not "lambdax"
     // an unbraced argument ("\mathbf x", "\hat y") takes the braced path below; left alone, the
@@ -76,6 +81,8 @@ export function toSpeech(text) {
     return `the matrix with rows ${rows.slice(0, -1).join("; ")}${rows.length > 1 ? "; and " : ""}${rows[rows.length - 1]}`;
   });
   s = s.replace(/\[([^\[\]]*)\]/g, " ($1) ");
+  // vectors in angle brackets: ⟨1, 2, 3⟩ -> "the vector 1, 2, 3" (the brackets themselves aren't said)
+  s = s.replace(/[⟨〈]\s*([^⟨〈⟩〉]*?)\s*[⟩〉]/g, " the vector $1 ").replace(/[⟨⟩〈〉]/g, " ");
   // norms and absolute values
   s = s.replace(/(‖|\|\|)\s*([^‖|]+?)\s*\1/g, "the length of $2").replace(/\|\s*([^|]+?)\s*\|/g, "the absolute value of $1");
   // hats: x̂ (combining) and ŷ (precomposed) -> "x hat"
@@ -88,9 +95,9 @@ export function toSpeech(text) {
   s = s.replace(/([⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺ⁿᵏᵀᵗⁱ]+)/g, (m) => exponent([...m].map((c) => SUP[c]).join("")));
   s = s.replace(/\^\(([^()]*)\)|\^([−-]?\d+(?:\.\d+)?|[A-Za-z⊥])/g, (m, a, b) => exponent(a ?? b));
   // subscripts: v₁ -> "v 1"; ASCII u1, a2, x0 likewise (a lone letter with digits)
-  s = s.replace(/([A-Za-zλμθσαβωφ])([₀₁₂₃₄₅₆₇₈₉ᵢⱼₖₙₜ₋₊]+)/g, (m, v, d) => `${vname(v)} ${[...d].map((c) => SUB[c]).join("")}`);
-  s = s.replace(/([A-Za-zλμθσαβωφ])_\(([^()]*)\)/g, (m, v, d) => `${vname(v)} ${d.replace(/\s*[-−]\s*/g, " minus ").replace(/\s*\+\s*/g, " plus ")} `);
-  s = s.replace(/([A-Za-zλμθσαβωφ])_([A-Za-z0-9])/g, (m, v, d) => `${vname(v)} ${d} `);
+  s = s.replace(/([A-Za-zλμθσαβωφ])([₀₁₂₃₄₅₆₇₈₉ᵢⱼₖₙₜ₋₊]+)/g, (m, v, d) => `${vname(v)} ${subscript([...d].map((c) => SUB[c]).join(""))}`);
+  s = s.replace(/([A-Za-zλμθσαβωφ])_\(([^()]*)\)/g, (m, v, d) => `${vname(v)} ${subscript(d.replace(/\s*[-−]\s*/g, " minus ").replace(/\s*\+\s*/g, " plus "))} `);
+  s = s.replace(/([A-Za-zλμθσαβωφ])_([A-Za-z0-9])/g, (m, v, d) => `${vname(v)} ${subscript(d)} `);
   s = s.replace(/(?<![A-Za-z])([a-zA-Z])(\d{1,2})(?=[a-zA-Z])/g, (m, v, d) => `${vname(v)} ${d} `); // c1u1
   s = s.replace(/\b([a-zA-Z])(\d{1,2})\b/g, (m, v, d) => `${vname(v)} ${d}`);
   // linear-algebra shorthand

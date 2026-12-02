@@ -16,9 +16,10 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import export as exporter
 from . import llm, plans, secretary, tts
 from .config import ROOT, settings
-from .lessons import generate, grade, more_practice, stage_progress, store
+from .lessons import add_video, generate, grade, more_practice, stage_progress, store
 from .schema import Lesson
 from .srs import GRADES, srs
 from . import profile as vault_profile
@@ -178,6 +179,7 @@ class NewLesson(BaseModel):
     note: str
     section: str = ""
     focus: str = ""
+    video: bool = True  # False: guided problems and practice only
 
 
 @app.post("/api/lessons")
@@ -186,7 +188,7 @@ def create_lesson(req: NewLesson):
 
     def work():
         stage = lambda m: jobs[job_id].__setitem__("stage", m)
-        lesson = store.save(generate(_vault(), req.note, req.section, req.focus, log=stage))
+        lesson = store.save(generate(_vault(), req.note, req.section, req.focus, log=stage, video=req.video))
         _register(lesson)
         return {"id": lesson.id, "title": lesson.title}
 
@@ -260,13 +262,14 @@ class NewUnit(BaseModel):
     note: str  # a hub (with `unit`) or a note split by its lecture headings
     unit: str = ""
     focus: str = ""
+    video: bool = True  # False: every lecture with questions only
 
 
 @app.post("/api/units")
 def create_unit(req: NewUnit):
     """A whole unit note: a plan with a lesson per lecture and a unit test, built in the background."""
     try:
-        plan = plans.create_unit(_vault(), req.note, req.unit, req.focus)
+        plan = plans.create_unit(_vault(), req.note, req.unit, req.focus, videos=req.video)
     except KeyError:
         raise HTTPException(404, "note not found")
     except ValueError as e:
@@ -332,7 +335,94 @@ def mark_progress(lesson_id: str, req: Phase):
     if req.phase not in ("visualize", "guided", "practice"):
         raise HTTPException(400, "bad phase")
     srs.mark(lesson_id, req.phase)
+    # finishing a lesson's last phase closes its session, wherever the lesson was opened from
+    return {"ok": True, "closed": [{"plan": p, "session": sid} for p, sid in plans.close_finished_sessions(lesson_id)]}
+
+
+class Position(BaseModel):
+    beat: int
+    checks: dict[str, bool] = {}
+
+
+@app.get("/api/lessons/{lesson_id}/position")
+def get_position(lesson_id: str):
+    return srs.position(lesson_id)
+
+
+@app.put("/api/lessons/{lesson_id}/position")
+def set_position(lesson_id: str, req: Position):
+    _lesson(lesson_id)
+    srs.set_position(lesson_id, req.beat, req.checks)
     return {"ok": True}
+
+
+@app.post("/api/lessons/{lesson_id}/video")
+def make_lesson_video(lesson_id: str):
+    """Make the video for a lesson made with questions only (in the background, like a new lesson)."""
+    lesson = _lesson(lesson_id)
+    if not lesson.source_note:
+        raise HTTPException(400, "This lesson has no source note to make a video from.")
+    if any(j["status"] == "running" and (j.get("meta") or {}).get("kind") == "video" and j["meta"].get("lesson") == lesson_id for j in jobs.values()):
+        raise HTTPException(409, "This lesson's video is already being made.")
+    # a lesson in a unit is storyboarded with the unit's context, as when the unit made it
+    context = next((p.context for p in plans.all_plans() if any(l.lesson_id == lesson_id for l in p.lessons)), "")
+    job_id = ""
+
+    def work():
+        stage = lambda m: jobs[job_id].__setitem__("stage", m)
+        fresh = add_video(_vault(), lesson, context, log=stage)
+        return {"id": fresh.id, "title": fresh.title}
+
+    job_id = _run_job(work, meta={"kind": "video", "title": f"Video: {lesson.title}", "note": lesson.source_note, "lesson": lesson_id})
+    return {"job": job_id}
+
+
+class ExportReq(BaseModel):
+    voice: str = ""  # a narration provider; default: VoiceStudio while it's running, else the default voice
+    gender: str = "female"
+
+
+@app.post("/api/lessons/{lesson_id}/export")
+def export_lesson(lesson_id: str, req: ExportReq):
+    """Render the lesson's video to an MP4 (+ captions and a description with chapters) for YouTube."""
+    lesson = _lesson(lesson_id)
+    if not lesson.video:
+        raise HTTPException(400, "This lesson has no video to export.")
+    try:
+        exporter.ffmpeg()
+        voice = exporter.pick_provider(req.voice or None)
+    except exporter.ExportError as e:
+        raise HTTPException(400, str(e)) from e
+    job_id = ""
+
+    def work():
+        j = jobs[job_id]
+        res = exporter.export(lesson_id, voice, req.gender, log=lambda m: j.__setitem__("stage", m),
+                              progress=lambda p: j.__setitem__("pct", p))
+        return {"id": lesson_id, "title": f"{lesson.title} (video)", "files": _export_files(lesson_id)}
+
+    job_id = _run_job(work, meta={"kind": "export", "title": f"Exporting {lesson.title}", "note": lesson.source_note, "lesson": lesson_id})
+    return {"job": job_id, "voice": voice}
+
+
+def _export_files(lesson_id: str) -> list[dict]:
+    d = exporter.EXPORTS / lesson_id
+    kinds = {".mp4": "Video", ".srt": "Captions", ".txt": "Description + chapters"}
+    files = sorted((p for p in d.glob("*") if p.suffix in kinds), key=lambda p: list(kinds).index(p.suffix)) if d.exists() else []
+    return [{"name": p.name, "label": kinds[p.suffix], "url": f"/api/lessons/{lesson_id}/exports/{p.name}", "bytes": p.stat().st_size} for p in files]
+
+
+@app.get("/api/lessons/{lesson_id}/exports")
+def list_exports(lesson_id: str):
+    return _export_files(lesson_id)
+
+
+@app.get("/api/lessons/{lesson_id}/exports/{name}")
+def get_export(lesson_id: str, name: str):
+    path = exporter.EXPORTS / lesson_id / name
+    if "/" in name or "\\" in name or name.startswith(".") or not path.is_file() or path.suffix not in (".mp4", ".srt", ".txt"):
+        raise HTTPException(404, "no such export")
+    return FileResponse(path, filename=name)
 
 
 @app.post("/api/lessons/{lesson_id}/more-practice")

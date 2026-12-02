@@ -8,9 +8,11 @@
     ./engram.sh plan show <plan> | plan list | plan delete <plan>
     ./engram.sh sessions [--from today] [--to +7d] [--json]
     ./engram.sh exam import --file exam.json [--plan P] [--session S]
-    ./engram.sh lesson generate --note N [--section S] [--focus F] [--context C]
+    ./engram.sh lesson generate --note N [--section S] [--focus F] [--context C] [--no-video]
     ./engram.sh lesson import --file lesson.json
     ./engram.sh lesson upgrade [<lesson-id> ...] [--overwrite]   add scene checks + narration cues
+    ./engram.sh lesson export <lesson-id> [--voice voicestudio] [--gender female|male]
+                                                 the video as an MP4 for YouTube (+ .srt, chapters)
 """
 
 from __future__ import annotations
@@ -102,12 +104,15 @@ def main(argv: list[str] | None = None) -> None:
     lg = le.add_parser("generate")
     lg.add_argument("--note", required=True); lg.add_argument("--section", default="")
     lg.add_argument("--focus", default=""); lg.add_argument("--context", default="")
+    lg.add_argument("--no-video", action="store_true", help="guided problems and practice only")
     li = le.add_parser("import"); li.add_argument("--file", required=True)
     lv = le.add_parser("video", help="(re)make the motion-graphics video for lessons, from their source notes")
     lv.add_argument("lessons", nargs="+")
     lv.add_argument("--rounds", type=int, default=2, help="repair rounds after verification")
     lv.add_argument("--no-review", action="store_true", help="skip Claude's look at the contact sheets")
     lv.add_argument("--resume", action="store_true", help="keep repairing the last saved storyboard instead of starting over")
+    lx = le.add_parser("export", help="render a lesson's video to an MP4 for YouTube, with captions and chapters")
+    lx.add_argument("lesson"); lx.add_argument("--voice", default=None); lx.add_argument("--gender", default="female", choices=["female", "male"])
     lc = le.add_parser("upgrade", help="add scene checks and re-storyboard lessons whose pictures sit still")
     lc.add_argument("lessons", nargs="*", help="lesson ids (default: every lesson missing checks)")
     lc.add_argument("--overwrite", action="store_true")
@@ -233,9 +238,18 @@ def main(argv: list[str] | None = None) -> None:
                     done.append(lid)
             return _out({"updated": done})
 
+        if args.cmd == "lesson" and args.action == "export":
+            from . import export as exporter
+
+            try:
+                return _out(exporter.export(args.lesson, args.voice, args.gender, log=lambda m: print(m, file=sys.stderr)))
+            except exporter.ExportError as e:
+                print(f"engram: {e}", file=sys.stderr)
+                sys.exit(1)
+
         if args.cmd == "lesson":
             if args.action == "generate":
-                lesson = lessons.store.save(lessons.generate(Vault(), args.note, args.section, args.focus, args.context))
+                lesson = lessons.store.save(lessons.generate(Vault(), args.note, args.section, args.focus, args.context, video=not args.no_video))
                 srs.add_cards(lesson.id, [c.model_dump() for c in lesson.practice])
             else:
                 lesson = Lesson.model_validate_json(Path(args.file).read_text(encoding="utf-8"))

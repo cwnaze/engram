@@ -49,6 +49,8 @@ class SRS:
                   card_id TEXT, grade INTEGER, at TEXT);
                 CREATE TABLE IF NOT EXISTS progress (
                   lesson_id TEXT, phase TEXT, at TEXT, PRIMARY KEY (lesson_id, phase));
+                CREATE TABLE IF NOT EXISTS positions (
+                  lesson_id TEXT PRIMARY KEY, beat INTEGER NOT NULL, checks TEXT, at TEXT);
                 CREATE TABLE IF NOT EXISTS sessions_done (
                   plan_id TEXT, session_id TEXT, at TEXT, PRIMARY KEY (plan_id, session_id));
                 CREATE TABLE IF NOT EXISTS exam_attempts (
@@ -93,6 +95,7 @@ class SRS:
         with self.lock, self.db:
             self.db.execute("DELETE FROM cards WHERE lesson_id = ?", (lesson_id,))
             self.db.execute("DELETE FROM progress WHERE lesson_id = ?", (lesson_id,))
+            self.db.execute("DELETE FROM positions WHERE lesson_id = ?", (lesson_id,))
 
     def due(self, lesson_id: str | None = None, limit: int = 50, plan_id: str | None = None,
             lesson_ids: list[str] | None = None) -> list[dict]:
@@ -144,6 +147,21 @@ class SRS:
     def mark(self, lesson_id: str, phase: str) -> None:
         with self.lock, self.db:
             self.db.execute("INSERT OR REPLACE INTO progress VALUES (?, ?, ?)", (lesson_id, phase, now().isoformat()))
+
+    def set_position(self, lesson_id: str, beat: int, checks: dict | None = None) -> None:
+        """Where the learner is in a lesson's video (a beat index, and the quick checks answered so
+        far), so it resumes there. Beat 0 clears it."""
+        with self.lock, self.db:
+            if beat <= 0:
+                self.db.execute("DELETE FROM positions WHERE lesson_id = ?", (lesson_id,))
+            else:
+                self.db.execute("INSERT OR REPLACE INTO positions VALUES (?, ?, ?, ?)",
+                                (lesson_id, beat, json.dumps(checks or {}), now().isoformat()))
+
+    def position(self, lesson_id: str) -> dict:
+        with self.lock:
+            r = self.db.execute("SELECT beat, checks FROM positions WHERE lesson_id = ?", (lesson_id,)).fetchone()
+        return {"beat": r["beat"], "checks": json.loads(r["checks"] or "{}")} if r else {"beat": 0, "checks": {}}
 
     def session_done(self, plan_id: str, session_id: str, done: bool = True) -> None:
         with self.lock, self.db:

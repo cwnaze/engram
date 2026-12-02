@@ -6,7 +6,7 @@ import { buildFilm } from "./film.js";
 import { toSpeech } from "./speech.js";
 
 export function runVideo(lesson, root, d) {
-  const { h, rich, shuffle, stripMd, narrator, onFinish, markDone, genderToggle, safeSet, VOICE_NAMES } = d;
+  const { h, rich, shuffle, stripMd, narrator, onFinish, markDone, genderToggle, safeSet, VOICE_NAMES, resume, savePosition } = d;
   const video = lesson.video;
   const flat = [];
   video.scenes.forEach((sc, si) => sc.beats.forEach((b, bi) => flat.push({ si, bi, b })));
@@ -23,20 +23,55 @@ export function runVideo(lesson, root, d) {
   const mute = h("button", { class: "ctl small", "aria-pressed": String(narrator.muted), onclick: () => { narrator.muted = !narrator.muted; mute.setAttribute("aria-pressed", String(narrator.muted)); mute.textContent = narrator.muted ? "Captions only" : "Voice on"; } }, narrator.muted ? "Captions only" : "Voice on");
   const scrub = h("div", { class: "scrub" }, video.scenes.map((sc, si) =>
     h("button", { class: "scrub-seg", style: `flex:${sc.beats.length}`, title: sc.heading, "aria-label": `Scene ${si + 1}: ${sc.heading}`, onclick: () => jump(flat.findIndex((x) => x.si === si)) }, h("i"))));
+  // a lesson left partway through picks up at the beat it was on, quick-check answers included
+  const resumeBeat = resume?.beat > 0 && resume.beat < flat.length ? resume.beat : 0;
   const overlay = h("button", { class: "stage-start", onclick: () => toggle() },
-    h("span", { class: "big-play" }, "▶"), h("span", {}, "Start the lesson"),
+    h("span", { class: "big-play" }, "▶"), h("span", {}, resumeBeat ? `Resume at scene ${flat[resumeBeat].si + 1} of ${video.scenes.length}` : "Start the lesson"),
     h("span", { class: "muted small" }, `${video.scenes.length} scenes · ${VOICE_NAMES[narrator.provider] || narrator.provider}`));
+  const restart = resumeBeat ? h("button", { class: "btn ghost small stage-restart", onclick: () => { savePosition?.(0); jump(0, true); } }, "Start over") : null;
   const checkScore = h("span", { class: "check-score" });
   const finish = h("div", { class: "stage-finish", hidden: true },
     h("strong", {}, "You've seen it. Now do it."), checkScore,
     h("button", { class: "btn primary", onclick: onFinish }, "Continue to guided practice →"),
     h("button", { class: "btn ghost", onclick: () => { finish.hidden = true; jump(0); play(); } }, "Watch again"));
   stage.append(overlay, finish);
-  root.replaceChildren(h("div", { class: "player" }, stage, caption,
-    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, genderToggle(), rate, mute)));
+  if (restart) stage.append(restart);
+  // fullscreen takes the whole player (stage, captions, controls). iPhone Safari only fullscreens
+  // <video> elements, so there the player fills the window instead.
+  const fsBtn = h("button", { class: "ctl", "aria-label": "Full screen", title: "Full screen (F)", onclick: () => toggleFullscreen() }, "⛶");
+  const player = h("div", { class: "player" }, stage, caption,
+    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, genderToggle(), rate, mute, fsBtn));
+  root.replaceChildren(player);
+  const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
+  const isFull = () => fsElement() === player || player.classList.contains("filled");
+  function paintFs() {
+    fsBtn.setAttribute("aria-label", isFull() ? "Exit full screen" : "Full screen");
+    fsBtn.title = isFull() ? "Exit full screen (F)" : "Full screen (F)";
+    document.body.classList.toggle("player-filled", player.classList.contains("filled"));
+  }
+  function toggleFullscreen() {
+    if (isFull()) {
+      if (player.classList.contains("filled")) player.classList.remove("filled");
+      else (document.exitFullscreen || document.webkitExitFullscreen)?.call(document)?.catch?.(() => {});
+    } else {
+      const req = player.requestFullscreen || player.webkitRequestFullscreen;
+      const fill = () => player.classList.add("filled");
+      if (!req) fill();
+      else Promise.resolve(req.call(player)).catch(fill);
+    }
+    setTimeout(paintFs, 50);
+  }
+  document.addEventListener("fullscreenchange", paintFs);
+  document.addEventListener("webkitfullscreenchange", paintFs);
 
-  let idx = 0, playing = false, finished = false, token = 0, tl = null, entered = -1, speaking = false, resumeAt = 0, closeCheck = null;
-  const checked = new Map();
+  let idx = 0, playing = false, finished = false, token = 0, tl = null, entered = -1, speaking = false, resumeAt = 0, closeCheck = null, started = false;
+  const checked = new Map(Object.entries(resumeBeat ? resume.checks || {} : {}).map(([k, v]) => [Number(k), v]));
+  let savedBeat = -1;
+  function savePos(i) {
+    if (i === savedBeat) return;
+    savedBeat = i;
+    savePosition?.(i, Object.fromEntries(checked));
+  }
 
   function paintScrub() {
     const cur = flat[idx];
@@ -67,6 +102,7 @@ export function runVideo(lesson, root, d) {
     idx = i; resumeAt = i;
     const { si, bi, b } = flat[i];
     paintScrub();
+    savePos(i);
     if (entered !== si) {
       const t = gsap.timeline({ paused: true });
       motion.enterScene(t, si, 0, { instant: si === 0 });
@@ -112,7 +148,8 @@ export function runVideo(lesson, root, d) {
   const wait = (s) => new Promise((r) => setTimeout(r, (s * 1000) / narrator.rate));
 
   function play() {
-    overlay.hidden = true; finish.hidden = true;
+    if (!started && resumeBeat) jump(resumeBeat, false); // first play of a lesson left partway: rebuild up to that beat
+    overlay.hidden = true; finish.hidden = true; started = true; restart?.remove();
     playing = true;
     playBtn.textContent = "❚❚"; playBtn.setAttribute("aria-label", "Pause");
     if (closeCheck) return;
@@ -141,7 +178,7 @@ export function runVideo(lesson, root, d) {
     motion.sync();
     entered = target.si;
     idx = resumeAt = i; speaking = false; finished = false;
-    overlay.hidden = true; finish.hidden = true;
+    overlay.hidden = true; finish.hidden = true; started = true; restart?.remove();
     paintScrub();
     showCaption(target.b.narration, -1);
     playing = keepPlaying;
@@ -153,6 +190,7 @@ export function runVideo(lesson, root, d) {
     playBtn.textContent = "↺"; playBtn.setAttribute("aria-label", "Replay");
     finish.hidden = false;
     checkScore.textContent = checked.size ? `Quick checks: ${[...checked.values()].filter(Boolean).length} of ${checked.size} right` : "";
+    savedBeat = 0; savePosition?.(0); // watched to the end: next time starts fresh
     markDone(lesson.id, "visualize");
   }
 
@@ -202,6 +240,8 @@ export function runVideo(lesson, root, d) {
     if (e.code === "Space") { e.preventDefault(); toggle(); }
     else if (e.key === "ArrowRight") jump(idx + 1);
     else if (e.key === "ArrowLeft") jump(idx - 1);
+    else if (e.key.toLowerCase() === "f" && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); toggleFullscreen(); }
+    else if (e.key === "Escape" && player.classList.contains("filled")) toggleFullscreen();
   };
   document.addEventListener("keydown", onKey);
   // first frame: the opening scene's camera, nothing built yet
@@ -210,5 +250,10 @@ export function runVideo(lesson, root, d) {
   t0.seek(t0.duration(), false);
   entered = 0;
   paintScrub();
-  return () => { token++; playing = false; closeCheck?.(); narrator.stop(); tl?.kill(); motion.destroy(); document.removeEventListener("keydown", onKey); };
+  return () => {
+    token++; playing = false; closeCheck?.(); narrator.stop(); tl?.kill(); motion.destroy(); document.removeEventListener("keydown", onKey);
+    document.removeEventListener("fullscreenchange", paintFs); document.removeEventListener("webkitfullscreenchange", paintFs);
+    if (fsElement() === player) (document.exitFullscreen || document.webkitExitFullscreen)?.call(document)?.catch?.(() => {});
+    document.body.classList.remove("player-filled");
+  };
 }

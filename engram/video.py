@@ -59,6 +59,8 @@ OBJECTS (created with {"do": "add", "obj": {...}} or several at once, staggered,
 - arrow  {type, id, x1, y1, x2, y2, color?}                     a free arrow
 - axes   {type, id, x, y, unit?=90, x_range?=[-4, 4], y_range?=[-3, 3], step?=1, labels?=["x₁", "x₂"], grid?=true}
          a coordinate plane: x, y is where its origin goes; labeled axes, numbered ticks, faint grid.
+         It names its own axes at their arrow ends (labels): never add a text there too. To say
+         more than the letter ("x: across"), put it in labels or leave it to the narration.
          Any object (and a move) can take "on": "<axes id>": its x, y (or x1, y1, x2, y2) are then
          coordinates in that plane, not pixels: {"type": "arrow", "id": "v", "on": "ax", "x1": 0, "y1": 0,
          "x2": 1, "y2": -1} is the vector (1, -1); {"type": "node", "id": "p", "on": "ax", "x": 1, "y": -1, "r": 10}
@@ -67,7 +69,8 @@ OBJECTS (created with {"do": "add", "obj": {...}} or several at once, staggered,
 - plot   {type, id, x, y, w?=900, h?=520, x_range, y_range, fn, params, color?}
          fn is an expression in x and the param names (sin, cos, exp, log, sqrt, abs, pow, pi, e, ^)
 - code   {type, id, x, y, lines: [...], size?: S|M}             lines are "<id>:1", "<id>:2", ...
-Text sizes: S 44px, M 58px, L 86px, XL 132px (S is the smallest readable size; use it for labels).
+Text sizes: S 44px, M 58px, L 86px, XL 132px (S is the smallest readable size; use it for labels). Sizes are
+JSON strings: "size": "S", never a bare S.
 
 ACTIONS (each beat has a list; each action has "at": a 1-6 word phrase copied exactly from the
 beat's narration, and fires on the first word of that phrase; optional "offset" in seconds):
@@ -126,6 +129,10 @@ Continuity (no slideshow)
   to it (or move the whole tree/graph by its id), or the line stretches across the canvas.
   Don't leave a pile of dimmed leftovers on screen; at any moment the frame holds only what the
   current idea needs (plus what the next beat transforms).
+- Whatever the narration names is on screen and labeled while it's named: "multiply A by p" needs
+  A (as a term or tag "A =" beside the matrix, not a bare grid of numbers) and p (a labeled arrow
+  or term) in view during that beat. Don't exit or move away a matrix, vector, or eigenvalue the
+  next sentences still talk about; bring it back (or move it into the scene) before naming it again.
 - When a new idea relates to an old one, reuse the old object (move it into the new scene, morph it).
 - Equations: rearrange with the math action so terms move; keep a term's color the same throughout.
 - Diagrams build piece by piece in the order they're explained. Never show a finished diagram at once.
@@ -144,7 +151,10 @@ Attention
 - One color per concept for the whole video: declare it in "palette" and use it consistently.
 Design
 - Limited palette: c1-c4 at most. Flat, clean shapes; nothing that doesn't support the explanation.
-- Leave room around focal elements; don't crowd objects (keep ~40px between shapes).
+- Leave room around focal elements; don't crowd objects. Keep at least 48px between any two things
+  (shapes, labels, equations), 64px around the object the scene is about, and spread a scene's
+  objects over the frame's thirds instead of packing them in the middle. Leave a label's own
+  object clear: a tag sits beside its node or arrow, never touching it.
 - Color is scarce so it means something. Most objects are "ink" or "muted"; a palette color goes
   only on the objects that ARE the concept it names (the pivot, the visited set, the new term), and
   in any one moment usually just one thing carries the accent. If everything is colored, nothing is
@@ -400,7 +410,7 @@ def storyboard(note_name: str, body: str, lesson: Lesson, context: str = "", log
 SCENE_RX = re.compile(r"\b[Ss]cene (\d+)\b")
 FROM_RX = re.compile(r"\bfrom (\d+(?:\.\d+)?)s\b")
 REF_RX = re.compile(r"hasn't been added yet|isn't an axes object|not on screen")
-VISIBLE_RX = re.compile(r"overlaps|collides|runs off the frame|contrast against|too small|now stretches from")
+VISIBLE_RX = re.compile(r"overlaps|collides|runs off the frame|contrast against|too small|now stretches from|nothing on screen shows")
 
 
 def _scene_of(failure: str, beats: list[dict] | None) -> int | None:
@@ -679,6 +689,121 @@ def auto_fix(video: Video) -> tuple[Video, list[str]]:
     return video, done
 
 
+# what narration calls a symbol on screen: a matrix (capital letter), a vector or scalar (these
+# lowercase letters; "a" is the article), lambda
+SYMBOL_LOWER = set("bcpquvwxyk")
+# after a sentence-initial "A", these mean A is the matrix ("A has…"), not the article ("A matrix…")
+MATRIX_VERBS = {"has", "is", "times", "equals", "maps", "sends", "reflects", "rotates", "stretches", "acts", "and", "or",
+                "must", "can", "would", "will", "does", "gives", "becomes", "transpose", "inverse", "squared", "minus", "plus"}
+NOT_MATRIX = {"am", "will", "think", "have", "know", "said", "can", "need", "want", "mean", "was", "had"}  # "I" the pronoun
+
+
+def _narrated_symbols(narration: str) -> set[str]:
+    words = narration.split()
+    out = set()
+    for i, raw in enumerate(words):
+        w = re.sub(r"^[^\w]+|[^\w]+$", "", raw)
+        nxt = re.sub(r"[^\w]", "", words[i + 1]).lower() if i + 1 < len(words) else ""
+        start = i == 0 or words[i - 1][-1:] in ".?!:"
+        if w.lower() == "lambda":
+            out.add("λ")
+        elif len(w) == 1 and w.isupper():
+            if w == "A" and start and nxt.isalpha() and len(nxt) > 1 and nxt not in MATRIX_VERBS:
+                continue  # "A matrix is…": the article
+            if w == "I" and nxt in NOT_MATRIX:
+                continue
+            out.add(w)
+        elif len(w) == 1 and w in SYMBOL_LOWER:
+            out.add(w)
+    return out
+
+
+def _shown_symbols(text: str) -> set[str]:
+    """The letters an on-screen label or equation shows: "A", "\\mathbf x", "x_1", "Ax", "λ = 2"."""
+    t = re.sub(r"\\lambda\b", " λ ", str(text)).replace("ℝ", " R ").replace("\\mathbb{R}", " R ")
+    t = re.sub(r"\\(?:mathbf|vec|hat|bar|boldsymbol|mathrm|text)\b", " ", t)
+    t = re.sub(r"\\[A-Za-z]+", " ", t)
+    out = set("λ" if "λ" in t else "")
+    for tok in re.findall(r"[A-Za-z]+", t):
+        if len(tok) == 1:
+            out.add(tok)
+        elif len(tok) <= 3 and all(c in SYMBOL_LOWER or c.isupper() for c in tok):
+            out.update(tok)  # Ax, APx, cu: a product of symbols
+    return out
+
+
+def _unshown(video: Video) -> list[str]:
+    """Beats whose narration names a symbol (A, x, λ…) that nothing on screen shows during the beat:
+    a viewer can't follow "multiply A by x" with no A in sight."""
+    shows: dict[str, set[str]] = {}  # live object id -> symbols it shows
+    home: dict[str, int] = {}
+    parts: dict[str, list[str]] = {}
+    fails = []
+
+    def gone(i):
+        for m in parts.pop(i, [i]):
+            shows.pop(m, None)
+        shows.pop(i, None)
+
+    for si, sc in enumerate(video.scenes, 1):
+        view = si
+        for bi, b in enumerate(sc.beats, 1):
+            seen: set[str] = set()
+
+            def look():
+                seen.update(*(v for k, v in shows.items() if home.get(k) == view))
+
+            look()
+            for a in b.actions:
+                do = a.get("do")
+                if do == "add":
+                    for o in a.get("objs") or ([a["obj"]] if a.get("obj") else []):
+                        if not isinstance(o, dict) or not o.get("id"):
+                            continue
+                        i = o["id"]
+                        if o.get("type") == "math":
+                            parts[i] = [f"{i}.{t.get('id')}" for t in o.get("terms") or []]
+                            for t in o.get("terms") or []:
+                                shows[f"{i}.{t.get('id')}"] = _shown_symbols(t.get("tex", ""))
+                                home[f"{i}.{t.get('id')}"] = si
+                        elif o.get("type") == "axes":
+                            shows[i] = _shown_symbols(" ".join(map(str, o.get("labels") or [])))
+                        else:
+                            shows[i] = _shown_symbols(" ".join(str(o.get(k) or "") for k in ("text", "label", "tag"))
+                                                      + " " + " ".join(map(str, o.get("values") or [])))
+                        home[i] = si
+                elif do == "math" and a.get("id"):
+                    i = a["id"]
+                    gone(i)
+                    parts[i] = [f"{i}.{t.get('id')}" for t in a.get("terms") or []]
+                    for t in a.get("terms") or []:
+                        shows[f"{i}.{t.get('id')}"] = _shown_symbols(t.get("tex", ""))
+                        home[f"{i}.{t.get('id')}"] = home.get(i, si)
+                    shows[i] = set()
+                elif do == "morph" and a.get("id") in shows and (a.get("text") is not None or a.get("label") is not None):
+                    shows[a["id"]] = shows[a["id"]] | _shown_symbols(str(a.get("text") or a.get("label") or ""))
+                elif do == "exit" and a.get("id"):
+                    look()  # it was on screen until it left
+                    gone(a["id"])
+                elif do == "move" and a.get("id"):
+                    for m in parts.get(a["id"], []) + [a["id"]]:
+                        home[m] = si
+                elif do == "camera":
+                    if a.get("scene") is not None and isinstance(a.get("scene"), int):
+                        view = a["scene"]
+                    elif a.get("reset"):
+                        view = si
+                look()
+            missing = _narrated_symbols(b.narration) - seen
+            if missing:
+                names = ", ".join(sorted(missing))
+                fails.append(f"Scene {si} beat {bi}: the narration names {names} but nothing on screen shows or labels "
+                             f"{'it' if len(missing) == 1 else 'them'}, so a viewer can't tell what it means. While it's talked "
+                             f"about, keep {names} on screen and labeled (a matrix gets an \"A =\" term or tag beside it; "
+                             f"don't exit it yet, or move it into this scene).")
+    return fails
+
+
 def static_check(video: Video) -> list[str]:
     """The rules that can be checked from the storyboard alone."""
     fails = []
@@ -816,7 +941,7 @@ def static_check(video: Video) -> list[str]:
                     for m in terms:
                         home[m] = home.get(a.get("id"), si)
                     groups[a.get("id")] = [a.get("id"), *terms]
-    return fails
+    return fails + _unshown(video)
 
 
 # ---------------------------------------------------------------- rendering
@@ -982,12 +1107,14 @@ def layout_check(film: dict) -> list[str]:
                 continue
             seen.add(key)
             label = f"{f['id']} \"{f['text']}\""
-            if f["code"] == "small":
+            if f["code"] == "crowd":
+                fails.append(f"{MINOR}{where}: {label} sits {max(f['gap'], 0)}px from {f['other']}; give them ~48px so they read as separate.")
+            elif f["code"] == "small":
                 fails.append(f"{where}: {label} is {f['px']}px tall at 1080p, too small to read on a phone; use size S (44px) or larger, or a bigger node/box.")
             elif f["code"] == "cut":
                 fails.append(f"{where}: {label} {what['cut']}; keep it inside x 96-1824, y 54-1026 (or move the camera).")
             else:
-                fails.append(f"{where}: {label} {what[f['code']]} {f['other']}; move one of them so ~40px separates them.")
+                fails.append(f"{where}: {label} {what[f['code']]} {f['other']}; move one of them so ~48px separates them.")
         for tx in rest.get("texts", []):
             key = ("contrast", tx["id"])
             ratio = _contrast(rest["file"], tx["box"])

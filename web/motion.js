@@ -15,9 +15,9 @@ const W = 1920, H = 1080, FPS = 30;
 const FR = 1 / FPS;
 const DUR = { small: 12 * FR, standard: 20 * FR, big: 34 * FR };
 const STAGGER = 3 * FR;
+const HALF_HEAD = 3.5; // half an arrowhead's length, in stroke widths (7-wide marker, 10-unit viewBox)
 // Overshoot on everything reads as generated and makes nothing feel heavier than anything else, so
 // the default is a hard ease-out; `spring` is for things that trade places and `snap` for the payoff.
-const HALO_PAD = 10; // the focus glow's margin around its object
 const EASE = { enter: "expo.out", move: "power4.out", arc: "power3.out", exit: "power3.in", cam: "expo.inOut", spring: "back.out(1.4)", snap: "elastic.out(1, 0.45)" };
 const TEXT = { S: 44, M: 58, L: 86, XL: 132 };
 const NS = "http://www.w3.org/2000/svg";
@@ -38,7 +38,7 @@ const real = (v) => {
 };
 const realAttr = (attrs) => Object.fromEntries(Object.entries(attrs).map(([k, v]) => [k, typeof v === "string" ? real(v) : v]));
 
-const GLOW = 0.32; // focus glow strength
+const GLOW = 0.55; // focus glow strength (it hugs the shape, so it needs more than a box did)
 const DOT_GAP = 48; // background dot grid spacing, in canvas px
 
 // Math as native SVG (MathJax). KaTeX is HTML, which needs a foreignObject, and Safari draws
@@ -55,7 +55,8 @@ function texSvg(tex, size) {
       const vb = (svg.getAttribute("viewBox") || "").split(/[\s,]+/).map(Number);
       if (vb.length !== 4 || !vb[2]) return null;
       svg.removeAttribute("style"); svg.removeAttribute("width"); svg.removeAttribute("height");
-      hit = { markup: svg.outerHTML, w: vb[2] / 1000, h: vb[3] / 1000 };
+      // asc: how far the glyphs reach above the baseline (the viewBox's top is -ascent, in 1000ths of an em)
+      hit = { markup: svg.outerHTML, w: vb[2] / 1000, h: vb[3] / 1000, asc: -vb[1] / 1000 };
       texCache.set(tex, hit);
     } catch { return null; }
   }
@@ -64,17 +65,25 @@ function texSvg(tex, size) {
   const svg = holder.firstElementChild;
   const w = hit.w * size, h = hit.h * size;
   svg.setAttribute("width", w); svg.setAttribute("height", h);
-  svg.setAttribute("x", -w / 2); svg.setAttribute("y", -h / 2);
+  // every term sits on one line: its math axis (0.25em above the baseline, where = and − sit) at
+  // y 0. Centered on its own box instead, a term that is mostly below the baseline (", y = 3")
+  // rode up, and its comma floated beside the term before it.
+  svg.setAttribute("x", -w / 2); svg.setAttribute("y", (0.25 - hit.asc) * size);
   svg.setAttribute("overflow", "visible");
   svg.classList.add("m-math");
   svg.dataset.tex = tex;
   return { svg, w, h };
 }
 
-// Resolves once MathJax can typeset (or after a short wait, so a failed load falls back to KaTeX).
+// Resolves once MathJax can typeset and the video's fonts are loaded (or after a short wait, so a
+// failed load falls back). Labels are laid out word by word from measured widths: measured while
+// Manrope was still loading, they used the fallback font's widths and the words ran together
+// ("positionvector") once Manrope drew them.
 export function mathReady() {
-  const p = window.MathJax?.startup?.promise;
-  return p ? Promise.race([p, new Promise((r) => setTimeout(r, 4000))]) : Promise.resolve();
+  const wait = (p) => Promise.race([p, new Promise((r) => setTimeout(r, 4000))]);
+  const fonts = document.fonts?.load ? Promise.all(["500 44px Manrope", "600 44px Manrope", "650 44px Manrope", "700 44px Manrope", "750 44px Manrope",
+    "500 44px 'JetBrains Mono'", "600 44px 'JetBrains Mono'"].map((f) => document.fonts.load(f).catch(() => null))) : Promise.resolve();
+  return wait(Promise.all([window.MathJax?.startup?.promise, fonts]));
 }
 
 export function region(si) {
@@ -112,10 +121,20 @@ export class Motion {
     el("stop", { offset: "1", "stop-color": "var(--m-bg-b)" }, grad);
     this.arrowId = `m-arrow-${Math.random().toString(36).slice(2, 8)}`;
     this.dotsId = `m-dots-${this.arrowId.slice(8)}`;
-    // focus glow: a soft blur behind the object instead of an outline around it
+    // focus glow: the object's own outline (its letters, circle, or card), grown a little and blurred
+    // into the glow color, instead of a box behind it; grown only slightly, so the hole in a 0 and
+    // the gap in = stay open
     this.glowId = `m-glow-${this.arrowId.slice(8)}`;
-    const glow = el("filter", { id: this.glowId, x: "-50%", y: "-50%", width: "200%", height: "200%" }, defs);
-    el("feGaussianBlur", { stdDeviation: 24 }, glow);
+    // the region is fixed in the object's own units, not a share of its size: a 50% margin around a
+    // small glyph ("0", "=") cut the blur off in a hard-edged box
+    const glow = el("filter", { id: this.glowId, filterUnits: "userSpaceOnUse", x: -1600, y: -1000, width: 3200, height: 2000 }, defs);
+    el("feMorphology", { in: "SourceAlpha", operator: "dilate", radius: 3, result: "grown" }, glow);
+    el("feGaussianBlur", { in: "grown", stdDeviation: 6, result: "soft" }, glow);
+    el("feFlood", { style: "flood-color: var(--m-glow)", result: "tint" }, glow);
+    el("feComposite", { in: "tint", in2: "soft", operator: "in", result: "lit" }, glow);
+    // drawn over the object (a label's knockout outline would hide it underneath), so the object's
+    // own shape is cut out: the glow shows only around it and in its holes
+    el("feComposite", { in: "lit", in2: "SourceAlpha", operator: "out" }, glow);
     const dots = el("pattern", { id: this.dotsId, width: DOT_GAP, height: DOT_GAP, patternUnits: "userSpaceOnUse" }, defs);
     el("circle", { cx: DOT_GAP / 2, cy: DOT_GAP / 2, r: 2.4, fill: "var(--m-dot)" }, dots);
     this.defs = defs;
@@ -246,7 +265,7 @@ export class Motion {
     e.g.style.visibility = len > Math.hypot(W, H) ? "hidden" : "";
     if (len > Math.hypot(W, H)) return;
     const ux = dx / len, uy = dy / len;
-    const ra = this._radius(A, dx, dy), rb = this._radius(B, dx, dy) + (e.directed ? 6 : 0);
+    const ra = this._radius(A, dx, dy), rb = this._radius(B, dx, dy) + (e.directed ? 3 + HALF_HEAD * 5 : 0);
     const bend = e.bend || 0, nx = -uy, ny = ux;
     const sx = a.x + ux * ra, sy = a.y + uy * ra, ex = b.x - ux * rb, ey = b.y - uy * rb;
     const cx = (sx + ex) / 2 + nx * bend, cy = (sy + ey) / 2 + ny * bend;
@@ -298,26 +317,28 @@ export class Motion {
     o.tagEl.setAttribute("y", below);
   }
 
-  // An arrowhead in one color. Each color gets its own marker filled with that color: Safari
+  // An arrowhead in one color. Its middle sits on the line's end (refX 5 of 10), so the stem stops
+  // halfway into the head instead of poking its round cap out past the point; every line with a
+  // head is cut short by half a head (HALF_HEAD × its stroke width) so the tip lands where it did.
+  // Each color gets its own marker filled with that color: Safari
   // doesn't support fill="context-stroke", and draws those arrowheads black on the dark ground.
   _marker(c) {
     const key = COLOR_KEYS.includes(c) ? c : "ink";
     if (!this.markers.has(key)) {
       const id = `${this.arrowId}-${key}`;
-      const marker = el("marker", { id, viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" }, this.defs);
+      const marker = el("marker", { id, viewBox: "0 0 10 10", refX: "5", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" }, this.defs);
       el("path", { d: "M0,0 L10,5 L0,10 z", fill: color(key) }, marker);
       this.markers.set(key, id);
     }
     return this.markers.get(key);
   }
 
-  // The focus mark: a soft glow behind the object (shown at GLOW opacity), not a ring around it.
-  _halo(o, shape) {
-    const pad = HALO_PAD, look = { fill: "var(--m-glow)", filter: `url(#${this.glowId})`, opacity: 0, class: "m-halo" };
-    o.halo = shape === "circle"
-      ? el("circle", { r: o.r + pad, ...look }, o.inner)
-      : el("rect", { x: -o.w / 2 - pad, y: -o.h / 2 - pad, width: o.w + 2 * pad, height: o.h + 2 * pad, rx: 22, ...look }, o.inner);
-    o.inner.prepend(o.halo);
+  // The focus mark: a soft glow in the object's own shape (shown at GLOW opacity), not a ring or a
+  // box around it. It's a live copy of the object, laid over it with the object cut out, so it
+  // follows every scale, move, and text change without being resized.
+  _halo(o) {
+    if (!o.inner.id) o.inner.id = `m-in-${Math.random().toString(36).slice(2, 9)}`;
+    o.halo = el("use", { href: `#${o.inner.id}`, filter: `url(#${this.glowId})`, opacity: 0, class: "m-halo" }, o.g);
   }
 
   // Plane coordinates -> scene pixels for anything placed "on" an axes object: x, y (and x1…y2)
@@ -434,7 +455,9 @@ export class Motion {
       case "arrow": {
         const a = this.toWorld(spec.x1, spec.y1), b = this.toWorld(spec.x2, spec.y2);
         const g = el("g", { class: "m-edge", "data-id": spec.id }, this.edgesLayer);
-        const path = el("path", { d: `M${a.x},${a.y} L${b.x},${b.y}`, fill: "none", stroke: color(c || "ink"), "stroke-width": 6, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0, "marker-end": `url(#${this._marker(c || "ink")})` }, g);
+        const len = Math.hypot(b.x - a.x, b.y - a.y) || 1, cut = Math.min(HALF_HEAD * 6, len / 2);
+        const stem = { x: b.x - ((b.x - a.x) / len) * cut, y: b.y - ((b.y - a.y) / len) * cut };
+        const path = el("path", { d: `M${a.x},${a.y} L${stem.x},${stem.y}`, fill: "none", stroke: color(c || "ink"), "stroke-width": 6, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0, "marker-end": `url(#${this._marker(c || "ink")})` }, g);
         const o = { id: spec.id, type: "arrow", spec, g, inner: g, path, scene: this.scene, a, b };
         if (Math.hypot(b.x - a.x, b.y - a.y) > Math.hypot(W, H)) g.style.visibility = "hidden"; // same rule as edges
         this.objs.set(spec.id, o);
@@ -465,8 +488,8 @@ export class Motion {
           for (const t of ticks(xa, xb)) el("line", { x1: t * u, y1: -yb * u, x2: t * u, y2: -ya * u, stroke: muted, "stroke-width": 1.5, opacity: 0.22 }, g);
           for (const t of ticks(ya, yb)) el("line", { x1: xa * u, y1: -t * u, x2: xb * u, y2: -t * u, stroke: muted, "stroke-width": 1.5, opacity: 0.22 }, g);
         }
-        el("line", { x1: xa * u, y1: 0, x2: xb * u + 24, y2: 0, stroke: muted, "stroke-width": 4, "marker-end": `url(#${this._marker("muted")})` }, g);
-        el("line", { x1: 0, y1: -ya * u, x2: 0, y2: -yb * u - 24, stroke: muted, "stroke-width": 4, "marker-end": `url(#${this._marker("muted")})` }, g);
+        el("line", { x1: xa * u, y1: 0, x2: xb * u + 27 - HALF_HEAD * 4, y2: 0, stroke: muted, "stroke-width": 4, "marker-end": `url(#${this._marker("muted")})` }, g);
+        el("line", { x1: 0, y1: -ya * u, x2: 0, y2: -yb * u - 27 + HALF_HEAD * 4, stroke: muted, "stroke-width": 4, "marker-end": `url(#${this._marker("muted")})` }, g);
         const tx = ticks(xa, xb), ty = ticks(ya, yb), size = Math.round(TEXT.S * 0.72);
         tx.forEach((t, k) => {
           el("line", { x1: t * u, y1: -8, x2: t * u, y2: 8, stroke: muted, "stroke-width": 3 }, g);
@@ -549,17 +572,19 @@ export class Motion {
   // Lay math terms out left to right around the equation's center. Existing terms keep their
   // element and glide to their new slot; new terms are created hidden and enter on the action.
   _mathLayout(o, terms, initial) {
-    const gap = o.size * 0.22;
+    // no gap where a term starts with punctuation that hugs the term before it (", y = 3", ")")
+    const gaps = terms.map((t, i) => (i === 0 || /^\s*(?:[,;.:!)\]]|\\[})]|\\right)/.test(t.tex) ? 0 : o.size * 0.22));
     const sizes = terms.map((t) => this._mathWidth(t.tex, o.size));
-    const total = sizes.reduce((a, s) => a + s.w, 0) + gap * Math.max(0, terms.length - 1);
+    const total = sizes.reduce((a, s) => a + s.w, 0) + gaps.reduce((a, g) => a + g, 0);
     const base = this.pos(o.id) || { x: 0, y: 0 };
     let cx = -total / 2;
     const plan = [];
     terms.forEach((t, i) => {
       const tid = `${o.id}.${t.id}`;
+      cx += gaps[i];
       const dx = cx + sizes[i].w / 2;
       const x = base.x + dx, y = base.y;
-      cx += sizes[i].w + gap;
+      cx += sizes[i].w;
       let term = this.objs.get(tid);
       if (term && term.removed) term = null;
       const fresh = !term;
@@ -722,11 +747,12 @@ export class Motion {
 
   // Dim everything in view except the targets (~30%), ring the targets.
   _focus(tl, ids, t) {
-    const targets = new Set(), quiet = new Set(); // quiet: lit but no ring of their own
+    const targets = new Set(), quiet = new Set(); // quiet: lit but no pulse or glow of their own
+    const glowing = new Set(); // quiet but glowing: an equation glows in its terms' shapes (its own group is empty)
     for (const id of ids || []) for (const o of this._resolve(id)) {
       targets.add(o);
       if (o.type === "array") o.slots.concat(o.vals).forEach((s) => targets.add(this.objs.get(s)));
-      if (o.type === "math") o.terms.forEach((m) => { targets.add(m); quiet.add(m); });
+      if (o.type === "math") { quiet.add(o); o.terms.forEach((m) => { targets.add(m); quiet.add(m); glowing.add(m); }); }
       if (o.type === "edge") { targets.add(this.objs.get(o.from)); targets.add(this.objs.get(o.to)); }
     }
     // a focused code line keeps its block's dark ground at full strength, or its text loses contrast
@@ -741,7 +767,7 @@ export class Motion {
       const on = targets.has(o);
       const edgeOn = (o.type === "edge") && targets.has(this.objs.get(o.from)) && targets.has(this.objs.get(o.to));
       tl.to(o.g, { opacity: !targets.size || on || edgeOn ? 1 : this.dim, duration: 9 * FR, ease: "power2.out" }, t);
-      if (o.halo) tl.to(o.halo, { opacity: on && !quiet.has(o) ? GLOW : 0, duration: 9 * FR, ease: "power2.out" }, t);
+      if (o.halo) tl.to(o.halo, { opacity: on && (!quiet.has(o) || glowing.has(o)) ? GLOW : 0, duration: 9 * FR, ease: "power2.out" }, t);
       if (o.type === "edge") tl.to(o.path, { attr: { "stroke-width": edgeOn ? 8 : 5 }, duration: 9 * FR }, t);
     }
     let k = 0;
@@ -886,10 +912,9 @@ export class Motion {
           this._squashLabel(tl, o.words[0], String(a.text), t);
           o.words.slice(1).forEach((w) => tl.to(w, { opacity: 0, duration: 6 * FR }, t));
           // the new text goes in the first word's element, which sat left of center: center it, and
-          // fit the glow to it (it stayed on the old text, off center and the wrong width)
+          // its glow follows (it's a copy of the object)
           o.w = (o.font ? this._textWidth(String(a.text), ...o.font) : o.w - 30) + 30;
           tl.set(o.words[0], { attr: { x: 0 } }, t + 5 * FR);
-          if (o.halo) tl.set(o.halo, { attr: { x: -o.w / 2 - HALO_PAD, width: o.w + 2 * HALO_PAD } }, t + 5 * FR);
         }
         if (a.color && o.shape) {
           const fill = o.dot ? color(a.color) : tint(a.color); // a dot is its color; a card gets the soft tint
@@ -1021,7 +1046,7 @@ export class Motion {
         tl.to(o.inner, { scale: 1, duration: 28 * FR, ease: EASE.snap }, t + 7 * FR);
         const pc = COLOR_KEYS.includes(a.color) ? a.color : "c3";
         if (o.shape) tl.to(o.shape, { attr: { fill: real(o.dot ? color(pc) : `var(--m-${pc}-soft)`) }, duration: 8 * FR }, t);
-        if (o.halo) tl.to(o.halo, { opacity: GLOW, duration: 6 * FR }, t);
+        for (const m of o.type === "math" ? [...o.terms.values()] : [o]) if (m.halo) tl.to(m.halo, { opacity: GLOW, duration: 6 * FR }, t);
         this._burst(tl, o, t + 4 * FR);
         return t + 35 * FR;
       }
@@ -1069,23 +1094,27 @@ export class Motion {
       return t;
     }
     const heading = this.video?.scenes?.[si]?.heading || "";
+    // The camera glides to the new region (one smooth ease, a slight pull-back at the middle so the
+    // move reads as travel), and the heading lands as a title on the still-empty scene: the words
+    // rise in, an accent rule draws out from the center under them, it holds a beat, then clears
+    // upward before the first beat builds. No band sweeping over a moving camera.
     const card = el("g", { opacity: 0 }, this.overlay);
-    const band = el("rect", { x: -W, y: H / 2 - 110, width: W * 3, height: 220, fill: "var(--m-band)" }, card);
-    const label = this._label(card, heading, TEXT.L, "var(--m-band-ink)", 750, "var(--m-display)");
-    label.setAttribute("x", W / 2); label.setAttribute("y", H / 2);
-    tl.set(card, { opacity: 1 }, t);
-    tl.fromTo(band, { x: W * 1.2, skewX: -18 }, { x: 0, skewX: 0, duration: 12 * FR, ease: "expo.out", immediateRender: false }, t);
-    tl.fromTo(label, { x: W * 0.6, opacity: 0 }, { x: 0, opacity: 1, duration: 14 * FR, ease: EASE.enter, immediateRender: false }, t + 3 * FR);
-    // camera whip with a little zoom-out at the midpoint, parallax follows the camera
-    tl.to(this.cam, { s: 0.82, duration: 12 * FR, ease: "power2.in", onUpdate: () => this.applyCam() }, t);
-    tl.to(this.cam, { x: r.x + W / 2, y: r.y + H / 2, duration: 26 * FR, ease: EASE.cam, onUpdate: () => this.applyCam() }, t + 4 * FR);
-    tl.to(this.cam, { s: 1, duration: 16 * FR, ease: "expo.out", onUpdate: () => this.applyCam() }, t + 24 * FR);
-    tl.to(label, { x: -W * 0.5, opacity: 0, duration: 12 * FR, ease: "expo.in" }, t + 30 * FR);
-    tl.to(band, { x: -W * 1.4, skewX: 18, duration: 12 * FR, ease: "expo.in" }, t + 32 * FR);
-    tl.set(card, { opacity: 0 }, t + 44 * FR);
-    tl.call(() => card.remove(), null, t + 45 * FR);
+    const size = Math.min(TEXT.L, TEXT.L * (W * 0.78) / Math.max(1, this._textWidth(heading, TEXT.L, 750, "var(--m-display)")));
+    const label = this._label(card, heading, size, "var(--m-ink)", 750, "var(--m-display)");
+    label.setAttribute("x", W / 2); label.setAttribute("y", H / 2 - 12);
+    const ruleW = Math.min(W * 0.5, Math.max(160, this._textWidth(heading, size, 750, "var(--m-display)") * 0.35));
+    const rule = el("rect", { x: W / 2 - ruleW / 2, y: H / 2 + size * 0.55 + 10, width: ruleW, height: 8, rx: 4, fill: "var(--m-c1)" }, card);
+    const travel = 30 * FR, land = t + 20 * FR;
+    tl.to(this.cam, { keyframes: [{ s: 0.9, duration: travel / 2, ease: "sine.in" }, { s: 1, duration: travel / 2, ease: "sine.out" }], onUpdate: () => this.applyCam() }, t);
+    tl.to(this.cam, { x: r.x + W / 2, y: r.y + H / 2, duration: travel, ease: "power3.inOut", onUpdate: () => this.applyCam() }, t);
+    tl.set(card, { opacity: 1 }, land);
+    tl.fromTo(label, { y: 36, opacity: 0 }, { y: 0, opacity: 1, duration: 16 * FR, ease: EASE.enter, immediateRender: false }, land);
+    tl.fromTo(rule, { scaleX: 0, transformOrigin: "50% 50%" }, { scaleX: 1, duration: 14 * FR, ease: EASE.enter, immediateRender: false }, land + 5 * FR);
+    tl.to([label, rule], { y: -24, opacity: 0, duration: 10 * FR, ease: EASE.exit, stagger: 2 * FR }, land + 34 * FR);
+    tl.set(card, { opacity: 0 }, land + 47 * FR);
+    tl.call(() => card.remove(), null, land + 48 * FR);
     this.events.push({ at: t, beat: -1, do: "section", ids: [], word: heading });
-    return t + 46 * FR;
+    return land + 48 * FR;
   }
 }
 

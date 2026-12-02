@@ -86,7 +86,7 @@ function setGender(g) {
   toast(`Narrator: ${g === "male" ? "male" : "female"} voice${voiceName() ? ` (${voiceName()})` : ""}. The next line uses it.`, 2400);
 }
 
-const VOICE_NAMES = { elevenlabs: "ElevenLabs", kokoro: "Kokoro (free, open source)", say: "macOS voice (free)", browser: "Browser voice (free)" };
+const VOICE_NAMES = { elevenlabs: "ElevenLabs", voicestudio: "VoiceStudio (free, local)", kokoro: "Kokoro (free, open source)", say: "macOS voice (free)", browser: "Browser voice (free)" };
 
 function renderTree() {
   const el = document.getElementById("tree");
@@ -156,6 +156,7 @@ async function watchJobs() {
 
 function jobHref(j) {
   if (j.plan) return `#/plan/${j.plan}`;
+  if (j.lesson) return `#/lesson/${j.lesson}`;
   if (j.status === "done" && j.result?.id) return `#/lesson/${j.result.id}`;
   return `#/note/${encodeURIComponent(j.note)}`;
 }
@@ -256,7 +257,7 @@ function route() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   document.querySelectorAll(".note-link").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === location.hash));
   if (parts[0] === "note" && parts[1]) return viewNote(parts.slice(1).join("/"));
-  if (parts[0] === "lesson" && parts[1]) return viewLesson(parts[1], parts[2] || "visualize", parts[3] === "in" ? { planId: parts[4], sid: parts[5] } : null);
+  if (parts[0] === "lesson" && parts[1]) return viewLesson(parts[1], parts[2] || "", parts[3] === "in" ? { planId: parts[4], sid: parts[5] } : null);
   if (parts[0] === "review") return viewReview();
   if (parts[0] === "setup" || state.status?.setup) return viewSetup();
   if (parts[0] === "plan" && parts[1]) return viewPlan(parts[1]);
@@ -313,6 +314,7 @@ async function viewNote(name) {
   let section = n ? UNIT : "";
   const existing = state.lessons.filter((l) => l.source_note === name);
   const focus = h("input", { type: "text", placeholder: "Optional: anything to focus on, e.g. \"sift-up with duplicates\"", class: "input" });
+  const withVideo = videoToggle();
   const sectionList = h("div", { class: "sections", role: "radiogroup", "aria-label": "What to learn" },
     n ? sectionOption(UNIT, "The whole unit", `${n} lessons, one per lecture, then a unit test`, true) : null,
     sectionOption("", n ? "One lesson on the whole note" : "The whole note", "Claude picks the core idea", !n),
@@ -327,14 +329,14 @@ async function viewNote(name) {
     go.disabled = true;
     if (section === UNIT) {
       try {
-        const { plan } = await api("/api/units", { method: "POST", body: { note: name, focus: focus.value } });
+        const { plan } = await api("/api/units", { method: "POST", body: { note: name, focus: focus.value, video: withVideo.checked() } });
         await loadPlans(); watchJobs();
         location.hash = `#/plan/${plan}`;
       } catch (e) { toast(e.message); go.disabled = false; }
       return;
     }
     try {
-      const { job } = await api("/api/lessons", { method: "POST", body: { note: name, section, focus: focus.value } });
+      const { job } = await api("/api/lessons", { method: "POST", body: { note: name, section, focus: focus.value, video: withVideo.checked() } });
       jobSeen.set(job, "running");
       await watchJobs();
       showJob(job);
@@ -344,7 +346,7 @@ async function viewNote(name) {
   } }, section === UNIT ? "Make unit" : "Make lesson");
 
   const panel = note.units ? hubPanel(name, note.units) : h("div", { class: "panel" },
-    h("h3", {}, "What should this lesson cover?"), sectionList, focus, h("div", { class: "row" }, go));
+    h("h3", {}, "What should this lesson cover?"), sectionList, focus, h("div", { class: "row gap" }, go, withVideo));
 
   // A lesson from this note that's generating: follow it here (it keeps going if you leave).
   const here = location.hash;
@@ -390,6 +392,7 @@ function hubPanel(hub, units) {
   if (!units.length) return h("div", { class: "panel" }, h("p", { class: "muted" }, "This hub doesn't list any units (headings like \"### Unit 1\" with lecture notes under them)."));
   let pick = units[0].title;
   const focus = h("input", { type: "text", placeholder: "Optional: anything to focus on across the unit", class: "input" });
+  const withVideo = videoToggle();
   const list = h("div", { class: "sections", role: "radiogroup", "aria-label": "Which unit" }, units.map((u, i) =>
     h("label", { class: "section-opt lvl2" },
       h("input", { type: "radio", name: "unit", value: u.title, checked: i === 0, onchange: () => { pick = u.title; } }),
@@ -397,7 +400,7 @@ function hubPanel(hub, units) {
   const go = h("button", { class: "btn primary", onclick: async () => {
     go.disabled = true;
     try {
-      const { plan } = await api("/api/units", { method: "POST", body: { note: hub, unit: pick, focus: focus.value } });
+      const { plan } = await api("/api/units", { method: "POST", body: { note: hub, unit: pick, focus: focus.value, video: withVideo.checked() } });
       await loadPlans(); watchJobs();
       location.hash = `#/plan/${plan}`;
     } catch (e) { toast(e.message); go.disabled = false; }
@@ -405,7 +408,17 @@ function hubPanel(hub, units) {
   return h("div", { class: "panel" },
     h("h3", {}, "Which unit?"),
     h("p", { class: "muted small" }, "Each lecture becomes its own lesson with practice questions, and the unit ends with a test covering all of them."),
-    list, focus, h("div", { class: "row" }, go));
+    list, focus, h("div", { class: "row gap" }, go, withVideo));
+}
+
+// "Include the video": off makes the guided problems and practice only (minutes instead of most
+// of the time and cost); the video can be made later from the lesson's page
+function videoToggle() {
+  const box = h("input", { type: "checkbox", checked: safeGet("withVideo") !== "0", onchange: () => safeSet("withVideo", box.checked ? "1" : "0") });
+  const label = h("label", { class: "video-toggle", title: "Off: just the walkthrough and on-your-own questions. You can make the video later from the lesson." },
+    box, h("span", {}, "Include the video"));
+  label.checked = () => box.checked;
+  return label;
 }
 
 // ---------------------------------------------------------------- lesson shell
@@ -416,9 +429,12 @@ async function viewLesson(id, phase, unit = null) {
   catch (e) { return setMain(h("p", { class: "error" }, e.message)); }
   const meta = state.lessons.find((l) => l.id === id) || { done: [] };
   const tail = unit ? `/in/${unit.planId}/${unit.sid}` : "";
+  // made with questions only: it opens on the walkthrough, and its video tab offers to make one
+  const noVideo = !lesson.video && !lesson.visualize?.length;
+  phase = phase || (noVideo ? "guided" : "visualize");
 
   const tabs = h("nav", { class: "phase-tabs", "aria-label": "Lesson phases" }, PHASES.map((p) =>
-    h("a", { href: `#/lesson/${id}/${p.key}${tail}`, class: `phase-tab${p.key === phase ? " active" : ""}${meta.done.includes(p.key) ? " done" : ""}`, "aria-current": p.key === phase ? "step" : null },
+    h("a", { href: `#/lesson/${id}/${p.key}${tail}`, class: `phase-tab${p.key === phase ? " active" : ""}${meta.done.includes(p.key) ? " done" : ""}${noVideo && p.key === "visualize" ? " missing" : ""}`, "aria-current": p.key === phase ? "step" : null },
       h("span", { class: "phase-n" }, meta.done.includes(p.key) ? "✓" : p.n), h("span", {}, p.label))));
 
   const del = h("button", { class: "btn ghost small", onclick: async () => {
@@ -428,14 +444,36 @@ async function viewLesson(id, phase, unit = null) {
     location.hash = "#/";
   } }, "Delete");
 
+  // the video as an MP4 for YouTube: one button, then download links once a render exists
+  const downloads = h("div", { class: "export-files muted small" });
+  const paintExports = (files) => downloads.replaceChildren(...(files || []).flatMap((f, i) =>
+    [i ? " · " : "Exported: ", h("a", { href: f.url, download: f.name }, f.label)]));
+  const exporting = () => state.jobs.some((j) => j.kind === "export" && j.lesson === id && j.status === "running");
+  const exportBtn = lesson.video ? h("button", { class: "btn ghost small", disabled: exporting(), title: "Render the video with narration to an MP4, with captions and chapter timestamps", onclick: async () => {
+    try {
+      const r = await api(`/api/lessons/${id}/export`, { method: "POST", body: {} });
+      exportBtn.disabled = true;
+      toast(`Exporting with the ${VOICE_NAMES[r.voice] || r.voice} voice. It's in the sidebar while it renders.`, 3600);
+      watchJobs();
+    } catch (e) { toast(e.message, 5000); }
+  } }, "Export for YouTube") : null;
+  if (lesson.video) api(`/api/lessons/${id}/exports`).then(paintExports).catch(() => {});
+  const onJobs = () => {
+    if (!document.body.contains(downloads)) return document.removeEventListener("jobs", onJobs);
+    const done = state.jobs.find((j) => j.kind === "export" && j.lesson === id && j.status === "done");
+    if (done) paintExports(done.result?.files);
+    if (exportBtn) exportBtn.disabled = exporting();
+  };
+  document.addEventListener("jobs", onJobs);
+
   const body = h("div", { class: "phase-body" });
   setMain(h("section", { class: "lesson" },
     h("header", { class: "lesson-head" },
       h("div", {},
         h("div", { class: "eyebrow" }, unit ? h("a", { href: `#/plan/${unit.planId}` }, "Back to the unit") : lesson.source_note ? h("a", { href: `#/note/${encodeURIComponent(lesson.source_note)}` }, lesson.source_note + (lesson.source_section ? ` › ${lesson.source_section}` : "")) : "Lesson"),
         h("h1", { class: "display sm" }, lesson.title),
-        h("p", { class: "muted" }, lesson.summary)),
-      del),
+        h("p", { class: "muted" }, lesson.summary), downloads),
+      h("div", { class: "row gap", style: "margin-top: 0" }, exportBtn, del)),
     tabs, body));
 
   const next = (p) => () => markDone(id, phase).then(() => { location.hash = `#/lesson/${id}/${p}${tail}`; });
@@ -446,17 +484,52 @@ async function viewLesson(id, phase, unit = null) {
   } : null;
   if (phase === "guided") cleanup = runGuided(lesson, body, next("practice"));
   else if (phase === "practice") cleanup = runPractice(body, { lesson, onDone: finish, doneLabel: "Next lecture" });
+  else if (noVideo) cleanup = makeVideoPanel(lesson, body, `#/lesson/${id}/guided${tail}`, () => viewLesson(id, "visualize", unit));
   else if (lesson.video) {
     await mathReady(); // equations are drawn by MathJax; build the video once it can typeset
+    const resume = await api(`/api/lessons/${id}/position`).catch(() => null);
     if (location.hash.split("/")[2] !== id) return; // the learner left while it loaded
-    cleanup = runVideo(lesson, body, { h, rich, shuffle, stripMd, narrator, onFinish: next("guided"), markDone, genderToggle, safeSet, VOICE_NAMES });
+    const savePosition = (beat, checks) => api(`/api/lessons/${id}/position`, { method: "PUT", body: { beat, checks } }).catch(() => {});
+    cleanup = runVideo(lesson, body, { h, rich, shuffle, stripMd, narrator, onFinish: next("guided"), markDone, genderToggle, safeSet, VOICE_NAMES, resume, savePosition });
   }
   else cleanup = runVisualize(lesson, body, next("guided"));
 }
 
+// The video tab of a lesson made with questions only: make the video now (it runs in the background
+// like a new lesson; the sidebar shows it), and play it here once it's ready.
+function makeVideoPanel(lesson, body, walkthrough, onReady) {
+  const job = () => state.jobs.find((j) => j.kind === "video" && j.lesson === lesson.id && j.status !== "done");
+  const draw = () => {
+    if (!document.body.contains(body)) return document.removeEventListener("jobs", draw);
+    const j = job();
+    const done = state.jobs.find((x) => x.kind === "video" && x.lesson === lesson.id && x.status === "done");
+    if (done && !j) { document.removeEventListener("jobs", draw); return onReady(); }
+    if (j?.status === "running") {
+      return body.replaceChildren(h("div", { class: "panel gen-progress" },
+        h("strong", {}, `Making the video… ${j.progress}%`), progressBar(j.progress, !/paused/.test(j.stage)),
+        h("span", { class: "muted" }, jobStage(j)),
+        h("span", { class: "muted small" }, "Usually 10–20 minutes. The walkthrough and practice work meanwhile; it keeps going if you leave.")));
+    }
+    const btn = h("button", { class: "btn primary", onclick: async () => {
+      btn.disabled = true;
+      try { await api(`/api/lessons/${lesson.id}/video`, { method: "POST" }); await watchJobs(); draw(); }
+      catch (e) { toast(e.message); btn.disabled = false; }
+    } }, "Make the video");
+    body.replaceChildren(h("div", { class: "panel" },
+      h("h3", {}, "This lesson was made without its video"),
+      h("p", { class: "muted" }, "The walkthrough and on-your-own questions are ready. Make the narrated video whenever you want it."),
+      j?.status === "error" ? h("p", { class: "error" }, `The last try failed: ${j.error}`) : null,
+      h("div", { class: "row gap" }, btn, h("a", { class: "btn ghost", href: walkthrough }, "Go to the walkthrough"))));
+  };
+  document.addEventListener("jobs", draw);
+  draw();
+  return () => document.removeEventListener("jobs", draw);
+}
+
 async function markDone(id, phase) {
-  await api(`/api/lessons/${id}/progress`, { method: "POST", body: { phase } }).catch(() => {});
+  const r = await api(`/api/lessons/${id}/progress`, { method: "POST", body: { phase } }).catch(() => null);
   await loadLessons();
+  if (r?.closed?.length) { await loadPlans(); toast("Session done ✓"); } // the lesson's last phase closed its session
 }
 
 // ---------------------------------------------------------------- phase 1: visualize
@@ -1115,6 +1188,17 @@ async function viewSession(planId, sid) {
   const s = plan.sessions.find((x) => x.id === sid);
   if (!s) return setMain(h("p", { class: "error" }, "Session not found."));
   const unit = plan.kind === "unit";
+  // a learn session that is one lesson IS that lesson: open it at the next phase to do (replacing
+  // this URL, so Back returns to the unit), instead of a page with one more button to click
+  if (s.phase === "learn") {
+    const only = plan.lessons.filter((l) => s.lessons.includes(l.key));
+    if (only.length === 1 && only[0].status === "ready" && only[0].lesson_id) {
+      const l = only[0], phases = (unit ? ["visualize", "guided", "practice"] : ["visualize", "guided"]).filter((p) => p !== "visualize" || l.has_video);
+      const next = phases.find((p) => !l.done.includes(p)) || phases[0];
+      location.replace(`#/lesson/${l.lesson_id}/${next}${unit ? `/in/${planId}/${sid}` : ""}`);
+      return;
+    }
+  }
   const info = unit && s.phase === "learn" ? UNIT_LEARN : PHASE_INFO[s.phase] || {};
   const markDoneBtn = h("button", { class: `btn ${s.status === "done" ? "ghost" : "primary"} small`, onclick: async () => {
     await api(`/api/plans/${planId}/sessions/${sid}/done`, { method: "POST", body: { done: s.status !== "done" } });

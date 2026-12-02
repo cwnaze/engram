@@ -85,7 +85,13 @@ def _load_kokoro():
 # variable A isn't read as the article "uh") as "eye". "Eigh" comes out as "ay" in every position
 # (checked with the tokenizer: "Eigh reflects", "Eigh's", "Eigh-transpose", "the matrix Eigh.").
 # One word for one word, so word timings still line up with the caption.
-KOKORO_SPELLING = [(re.compile(r"\bAy\b"), "Eigh"), (re.compile(r"\bay\b"), "eigh")]
+KOKORO_SPELLING = [(re.compile(r"\bAy\b"), "Eigh"), (re.compile(r"\bay\b"), "eigh"),
+                   # differentials espeak reads as words: "dr" was "doctor", "dy" "die", "du" "do"
+                   (re.compile(r"\bdr\b"), "dee-ar"), (re.compile(r"\bdy\b"), "dee-why"), (re.compile(r"\bdu\b"), "dee-you"),
+                   # stressed on the first syllable ("PARE-uh-metrize", "PARE-uh-boloid"); said puh-RAM, puh-RAB
+                   (re.compile(r"\b([Pp])arametriz(e|es|ed|ing)\b"), r"\1uh-ramma-triz\2"),
+                   (re.compile(r"\b([Pp])araboloid"), r"\1uh-rabba-loid"),
+                   (re.compile(r"\bClairaut\b"), "Clair-oh")]
 
 # Letter names as espeak says them, for a matrix glued to a vector in a caption the pronunciation
 # pass left alone: "Ax" alone is "axe", "Av" is one syllable.
@@ -127,8 +133,10 @@ def _respell_verbs(text: str) -> str:
         nxt = re.sub(r"[^a-z]", "", words[i + 1].lower()) if i + 1 < len(words) else ""
         if prev in DETERMINERS or tail.strip(" ,.;:!?)\"'”") != "":
             continue
-        if low == "live":
-            new = "liv"  # a verb wherever no determiner comes first: "they live", "where vectors live"
+        if low in ("live", "lives"):  # a verb wherever no determiner comes first: "they live", "the field lives on"
+            new = "liv" + low[4:]
+        elif low == "close" and nxt == "in" and not tail.strip():
+            new = "cloze"  # "the paths close in on p"
         elif low in VERB_SPELLING and (nxt in OBJECTS or (len(nxt) == 1 and nxt.isalpha())) and not tail.strip():
             new = VERB_SPELLING[low]
         else:
@@ -155,9 +163,10 @@ def synthesize(text: str, provider: str, gender: str = "female") -> tuple[Path, 
     voice = settings.voices[provider].get(gender) or settings.voices[provider]["female"]
     text = speakable(text, provider)
     ext = {"elevenlabs": "mp3", "kokoro": "wav", "say": "m4a"}[provider]
-    # keyed on what's actually spoken: Kokoro's clips from before letter names were split are stale
+    # keyed on what's actually spoken: Kokoro's clips from before letter names were split are stale,
+    # and so are its word timings from before they were matched on the phonemes ("k2")
     said = LETTER_JOIN.sub(r"\1 ", text) if provider == "kokoro" else text
-    key = hashlib.sha256(json.dumps([provider, voice, said]).encode()).hexdigest()[:32]
+    key = hashlib.sha256(json.dumps([provider, voice, said] + (["k2"] if provider == "kokoro" else [])).encode()).hexdigest()[:32]
     CACHE.mkdir(parents=True, exist_ok=True)
     out, side = CACHE / f"{key}.{ext}", CACHE / f"{key}.json"
     if out.exists() and out.stat().st_size > 0 and (side.exists() or provider == "say"):
@@ -221,18 +230,54 @@ def _kokoro_tts(text: str, voice: str, out: Path) -> None:
     with _kokoro_lock:
         samples, rate, timings = kokoro.create_timed(spoken, voice=voice, speed=1.0, lang="en-us")
     sf.write(str(out), samples, rate, format="WAV")
-    # phoneme timings, grouped into words on the space phonemes
-    groups, word = [], False
-    for t in timings or []:
-        if t.phoneme == " ":
-            word = False
-        elif not word:
-            groups.append(t.start)
-            word = True
-    if not groups:
+    if not timings:
         return None
-    starts = _align(spoken, groups)
+    starts = _word_starts(kokoro, spoken.split(), timings)
     return {"starts": [starts[k] for k in firsts], "duration": round(len(samples) / rate, 3)}
+
+
+def _word_starts(kokoro, words: list[str], timings) -> list[float]:
+    """Each word's start, found on the phoneme timeline. espeak runs short words together ("on
+    the" is one group, "ɔnðə"), so counting space-separated groups put every later word a group
+    early and the animation drifted off the voice. Each word is phonemized alone and matched into
+    the spoken phonemes instead."""
+    import difflib
+
+    seq = [t for t in timings if t.phoneme.strip()]
+    spoken = "".join(t.phoneme for t in seq)
+    marks, flat = [], ""
+    for w in words:
+        marks.append(len(flat))
+        flat += re.sub(r"\s+", "", kokoro.tokenizer.phonemize(w, "en-us"))
+    marks.append(len(flat))
+    to_spoken = {}
+    for a, b, n in difflib.SequenceMatcher(None, flat, spoken, autojunk=False).get_matching_blocks():
+        for i in range(n):
+            to_spoken[a + i] = b + i
+    starts: list[float | None] = []
+    for i in range(len(words)):
+        hit = next((to_spoken[j] for j in range(marks[i], marks[i + 1]) if j in to_spoken), None)
+        starts.append(seq[hit].start if hit is not None else None)
+    # a word with no match sits between its neighbors; never before the word ahead of it
+    known = [(i, s) for i, s in enumerate(starts) if s is not None]
+    if not known:
+        groups, word = [], False
+        for t in timings:
+            if t.phoneme == " ":
+                word = False
+            elif not word:
+                groups.append(t.start)
+                word = True
+        return _align(" ".join(words), groups)
+    out, prev = [], 0.0
+    for i, s in enumerate(starts):
+        if s is None:
+            lo = max((k, v) for k, v in known if k < i) if any(k < i for k, _ in known) else (-1, seq[0].start)
+            hi = min((k, v) for k, v in known if k > i) if any(k > i for k, _ in known) else (len(words), seq[-1].start)
+            s = lo[1] + (hi[1] - lo[1]) * (i - lo[0]) / (hi[0] - lo[0])
+        prev = max(prev, s)
+        out.append(round(prev, 3))
+    return out
 
 
 def _say(text: str, voice: str, out: Path) -> None:
