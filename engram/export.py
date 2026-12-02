@@ -20,6 +20,8 @@ import re
 import shutil
 import subprocess
 import uuid
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
 from pathlib import Path
 
 from . import tts
@@ -225,7 +227,7 @@ def _slug(s: str) -> str:
 
 
 def export(lesson_id: str, provider: str | None = None, gender: str = "female", log=print,
-           progress=lambda pct: None) -> dict:
+           progress=lambda pct: None, *, output_root: Path | None = None) -> dict:
     """Render the lesson to EXPORTS/<id>/<title>.mp4 (+ .srt captions, + a description with chapters)."""
     import numpy as np
     from playwright.sync_api import sync_playwright
@@ -263,7 +265,7 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
     draft.write_text(json.dumps({"id": f"draft-{token}", "title": lesson.title, "summary": "",
                                  "video": video.model_dump(exclude_none=True),
                                  "export": {"timings": timings, "checks": film_checks}}), encoding="utf-8")
-    out_dir = EXPORTS / lesson.id
+    out_dir = (output_root or EXPORTS) / lesson.id
     out_dir.mkdir(parents=True, exist_ok=True)
     name = _slug(lesson.title)
     mp4, wav = out_dir / f"{name}.mp4", out_dir / f"{name}.wav"
@@ -342,3 +344,29 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
     log(f"Exported {mp4.name} ({duration / 60:.1f} min)")
     return {"mp4": str(mp4), "srt": str(out_dir / f"{name}.srt"), "description": str(out_dir / f"{name}.txt"),
             "duration": round(duration, 1), "voice": provider}
+
+
+def unit_archive(plan_id: str) -> Path:
+    return EXPORTS / "units" / f"{plan_id}.youtube.zip"
+
+
+def export_unit_videos(plan, voice: str, gender: str, job: dict) -> None:
+    archive = unit_archive(plan.id)
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    count = len(plan.lessons)
+    with TemporaryDirectory(dir=archive.parent) as directory:
+        work = Path(directory)
+        temporary = work / archive.name
+        with ZipFile(temporary, "w") as bundle:
+            for index, entry in enumerate(plan.lessons):
+                prefix = f"Lecture {index + 1} of {count}"
+                job["stage"] = prefix
+                job["pct"] = round(100 * index / count)
+                result = export(entry.lesson_id, voice, gender, output_root=work,
+                                log=lambda msg: job.update(stage=f"{prefix} · {msg}"),
+                                progress=lambda pct: job.update(pct=round((index * 100 + pct) / count)))
+                for key in ("mp4", "srt", "description"):
+                    path = Path(result[key])
+                    bundle.write(path, f"{index + 1:02d}-{path.name}")
+                    path.unlink()
+        temporary.replace(archive)

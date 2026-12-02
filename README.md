@@ -49,22 +49,24 @@ for a revised storyboard, up to two rounds; the loop stops early once only minor
 
 ## Sharing lessons
 
-Choose **Engram** in a lesson's export dropdown and click **Export** to download a JSON
+Open **Export** on a lesson and choose **Engram** to download a JSON
 file with the interactive video, guided exercises, and practice cards. On the receiving
 installation, use **Import lessons or units** in the sidebar and select one or more lesson JSON
 files. Imported videos use the receiving installation's narration settings.
 
-Use **Export unit** on a unit page to share its ordered lessons, sessions, and linked exams in one Engram file. Import it with the same sidebar control.
+Use **Export → Engram** on a unit page to share its ordered lessons, sessions, and linked exams in one Engram file. Import it with the same sidebar control.
 
 ### Exporting for YouTube
 
-Choosing **YouTube** and clicking **Export** (or running `./engram.sh lesson export <lesson-id> [--voice voicestudio] [--gender male]`)
+Choosing **Export → YouTube** on a lesson (or running `./engram.sh lesson export <lesson-id> [--voice voicestudio] [--gender male]`)
 renders its video to a 1080p MP4 with the narration mixed in. Each quick check becomes a
 pause-and-think card: the question and choices stay up for 10 seconds with a countdown, then the
 answer is revealed and the narrator says why it's right and why each other choice isn't. Next to
 the MP4 in `data/exports/<lesson>/` are captions (`.srt`, to upload with the video) and a
 description with chapter timestamps. The voice is VoiceStudio while it's running, otherwise the
 default narrator. Exporting needs ffmpeg (`brew install ffmpeg`).
+
+On a unit page, **Export → YouTube** renders every lecture in order and offers one ZIP download with numbered MP4s, captions, and descriptions.
 
 ## Study plans and practice exams
 

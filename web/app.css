@@ -159,9 +159,15 @@ code { font: .9em var(--mono); background: var(--paper-2); padding: .1em .35em; 
 .lesson { max-width: 1120px; }
 .lesson-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; }
 .lesson-head p { margin: 0; max-width: 70ch; }
-.lesson-actions, .lesson-export { display: flex; align-items: center; gap: 8px; }
-.lesson-actions { flex-wrap: wrap; justify-content: flex-end; }
-.export-format { padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); font-size: 13.5px; }
+.lesson-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.export-menu { position: relative; }
+.export-menu summary { list-style: none; }
+.export-menu summary::-webkit-details-marker { display: none; }
+.export-menu summary::after { content: "▾"; }
+.export-menu > div { position: absolute; z-index: 8; top: 100%; right: 0; min-width: 110px; padding: 4px; border: 1px solid var(--line); background: var(--card); border-radius: 8px; box-shadow: var(--shadow); }
+.export-menu button, .export-menu a { text-decoration: none; color: inherit; font: inherit; box-sizing: border-box; display: block; width: 100%; text-align: left; border: 0; padding: 6px 10px; background: transparent; cursor: pointer; }
+.export-menu button:hover, .export-menu a:hover { background: var(--paper-2); }
+.export-menu button:disabled { opacity: .5; cursor: default; }
 @media (max-width: 560px) {
   .lesson-head { flex-direction: column; gap: 12px; }
 }
@@ -608,3 +614,6 @@ a.status-row:hover { background: var(--card); }
 .video-toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 14.5px; font-weight: 600; color: var(--ink-2); cursor: pointer; }
 .video-toggle input { width: 17px; height: 17px; accent-color: var(--accent); }
 .phase-tab.missing { opacity: .6; }
+
+.export-progress { margin: 8px 0; color: var(--ink-2); font-size: 13px; }
+.export-progress progress { display: block; width: min(320px, 100%); accent-color: var(--accent); }

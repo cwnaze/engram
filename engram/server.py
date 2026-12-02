@@ -236,7 +236,7 @@ def active_jobs():
 
 def _unit_counts(j: dict) -> dict:
     """For a unit build: how many lessons are ready, and whether any is paused for the limit."""
-    if not j["meta"].get("plan") or j["status"] != "running" or j["meta"].get("kind") == "regen":
+    if not j["meta"].get("plan") or j["status"] != "running" or j["meta"].get("kind") in ("regen", "unit-export"):
         return {}
     try:
         ls = plans.resolve(plans.get(j["meta"]["plan"]))["lessons"]
@@ -506,6 +506,46 @@ def export_lesson(lesson_id: str, req: ExportReq):
     job_id = _run_job(work, meta={"kind": "export", "title": f"Exporting {lesson.title}", "note": lesson.source_note, "lesson": lesson_id},
                       with_status=True)
     return {"job": job_id, "voice": voice}
+
+
+@app.post("/api/plans/{plan_id}/export/youtube")
+def export_unit_youtube(plan_id: str, req: ExportReq):
+    plan = _plan(plan_id)
+    if plan.kind != "unit" or not plan.lessons:
+        raise HTTPException(400, "Choose a unit with lessons.")
+    for entry in plan.lessons:
+        if not entry.lesson_id or not _lesson(entry.lesson_id).video:
+            raise HTTPException(400, f'Make the video for "{entry.note}" before exporting this unit.')
+    try:
+        exporter.ffmpeg()
+        voice = exporter.pick_provider(req.voice or None)
+    except exporter.ExportError as e:
+        raise HTTPException(400, str(e)) from e
+
+    def work(job):
+        exporter.export_unit_videos(plan, voice, req.gender, job)
+        return {"title": plan.title, "files": unit_exports(plan_id)}
+
+    job_id = _run_job(work, with_status=True, meta={"kind": "unit-export", "plan": plan_id,
+                                                    "title": f"Exporting {plan.title}"})
+    return {"job": job_id, "voice": voice}
+
+
+@app.get("/api/plans/{plan_id}/exports")
+def unit_exports(plan_id: str):
+    _plan(plan_id)
+    path = exporter.unit_archive(plan_id)
+    return [{"name": path.name, "label": "YouTube videos (ZIP)",
+             "url": f"/api/plans/{plan_id}/exports/youtube"}] if path.is_file() else []
+
+
+@app.get("/api/plans/{plan_id}/exports/youtube")
+def download_unit_youtube(plan_id: str):
+    _plan(plan_id)
+    path = exporter.unit_archive(plan_id)
+    if not path.is_file():
+        raise HTTPException(404, "Export the unit for YouTube first.")
+    return FileResponse(path, filename=path.name)
 
 
 def _export_files(lesson_id: str) -> list[dict]:
