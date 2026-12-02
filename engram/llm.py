@@ -267,8 +267,8 @@ def _tex_safe(raw: str) -> str:
 
 def _repair_json(s: str) -> str:
     """The near-misses models write in long JSON: numbers without a leading zero (-.4, .5), stray
-    backslashes that aren't JSON escapes, and trailing commas. Fixed outside strings only where it
-    can't change a valid value."""
+    backslashes that aren't JSON escapes, trailing commas, and bare word values ("size": S). Fixed
+    outside strings only where it can't change a valid value."""
     out, i, n, in_str = [], 0, len(s), False
     while i < n:
         c = s[i]
@@ -291,6 +291,13 @@ def _repair_json(s: str) -> str:
                 j += 1
             if j < n and s[j] in "]}":
                 i += 1; continue  # trailing comma
+        if (c.isalpha() or c == "_") and not (out and out[-1][-1:].isalnum()):  # not the e in 1e5
+            j = i
+            while j < n and (s[j].isalnum() or s[j] == "_"):
+                j += 1
+            word = s[i:j]
+            if word not in ("true", "false", "null"):
+                out.append(f'"{word}"'); i = j; continue  # "size": S -> "size": "S"
         out.append(c); i += 1
     return "".join(out)
 
@@ -305,7 +312,44 @@ def extract_json(text: str) -> dict:
     try:
         return json.loads(raw)
     except json.JSONDecodeError:
-        return json.loads(_repair_json(raw))
+        try:
+            return json.loads(_repair_json(raw))
+        except json.JSONDecodeError as e:
+            err = e
+    # more than one object: a reply that broke off and started over ("Wait, corrected output:")
+    # means the last one that parses
+    for a, b in reversed(_top_objects(text)):
+        piece = _tex_safe(text[a:b])
+        for attempt in (piece, _repair_json(piece)):
+            try:
+                return json.loads(attempt)
+            except json.JSONDecodeError:
+                continue
+    raise err
+
+
+def _top_objects(text: str) -> list[tuple[int, int]]:
+    """The spans of the reply's top-level {...} objects (braces inside strings don't count)."""
+    spans, depth, start, in_str, esc = [], 0, -1, False, False
+    for i, c in enumerate(text):
+        if in_str:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+        elif c == '"' and depth:
+            in_str = True
+        elif c == "{":
+            if not depth:
+                start = i
+            depth += 1
+        elif c == "}" and depth:
+            depth -= 1
+            if not depth:
+                spans.append((start, i + 1))
+    return spans
 
 
 def complete_json_with_images(system: str, prompt: str, images: list[str], tier: str | None = "bulk") -> dict:

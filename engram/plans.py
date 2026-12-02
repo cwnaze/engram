@@ -11,6 +11,7 @@ import os
 import re
 import os
 import shutil
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -213,10 +214,13 @@ def resolve(plan: Plan) -> dict:
         })
     sessions.sort(key=lambda x: (x["start"] is None, x["start"] or ""))
     lessons = []
+    elsewhere = _live_elsewhere(plan.id)  # stages of a generation running in another process (the CLI)
     for l in plan.lessons:
+        stage = STAGES.get((plan.id, l.key)) or elsewhere.get(l.key, "")
         lessons.append({**l.model_dump(), "done": progress.get(l.lesson_id, []) if l.lesson_id else [],
-                        "stage": STAGES.get((plan.id, l.key), ""),
-                        "progress": lessons_mod.stage_progress(STAGES.get((plan.id, l.key), "")) if l.status == "generating" else 0})
+                        "has_video": _has_video(l.lesson_id) if l.lesson_id else plan.videos,
+                        "stage": stage,
+                        "progress": lessons_mod.stage_progress(stage) if l.status == "generating" else 0})
     exam_date = parse_time(plan.exam.date) if plan.exam and plan.exam.date else None
     return {
         **plan.model_dump(),
@@ -225,7 +229,7 @@ def resolve(plan: Plan) -> dict:
         "exam_days": (exam_date.date() - today).days if exam_date else None,
         "cards": srs.plan_card_stats(plan.id),
         "secretary": bool(events) or secretary.status().get("connected", False),
-        "building": plan.id in BUILDING,
+        "building": plan.id in BUILDING or bool(elsewhere),
         "regen": ({**REGEN[plan.id], "progress": lessons_mod.stage_progress(REGEN[plan.id]["stage"])} if plan.id in REGEN else None),
         "lesson_index": {k: v.lesson_id for k, v in lesson_by_key.items()},
     }
@@ -242,6 +246,34 @@ def summary(plan: Plan) -> dict:
         "next": nxt, "cards": r["cards"],
         "lessons_ready": sum(l.status == "ready" for l in plan.lessons), "lessons_total": len(plan.lessons),
     }
+
+
+def close_finished_sessions(lesson_id: str | None = None) -> list[tuple[str, str]]:
+    """Mark done every learn session whose lessons have all their phases done: video, guided and
+    practice in a unit; video and guided in an exam plan (its practice is the reps sessions).
+    Only sessions covering `lesson_id` are checked, or all of them without one. Returns the
+    (plan id, session id) pairs it closed."""
+    progress = srs.progress()
+    closed = []
+    for plan in all_plans():
+        phases = ("visualize", "guided", "practice") if plan.kind == "unit" else ("visualize", "guided")
+        ids = {l.key: l.lesson_id for l in plan.lessons}
+        done = srs.sessions_done(plan.id)
+        for s in plan.sessions:
+            lids = [ids.get(k) for k in s.lessons]
+            if s.phase != "learn" or s.id in done or not lids or (lesson_id and lesson_id not in lids):
+                continue
+            # a lesson made with questions only has no video to watch
+            need = lambda lid: [p for p in phases if p != "visualize" or _has_video(lid)]
+            if all(lid and all(p in progress.get(lid, []) for p in need(lid)) for lid in lids):
+                srs.session_done(plan.id, s.id)
+                closed.append((plan.id, s.id))
+    return closed
+
+
+def _has_video(lesson_id: str) -> bool:
+    lesson = lessons_mod.store.get(lesson_id)
+    return bool(lesson and (lesson.video or lesson.visualize))
 
 
 def sessions_between(start: datetime | None, end: datetime | None) -> list[dict]:
@@ -290,8 +322,10 @@ def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool 
         spec = next(l for l in plan.lessons if l.key == key)
         t0 = time.time()
         try:
-            stage = lambda m: STAGES.__setitem__((plan_id, key), m)
-            lesson = lessons_mod.generate(vault, spec.note, spec.section, spec.focus, context, log=stage)
+            def stage(m: str) -> None:
+                STAGES[(plan_id, key)] = m
+                _live_write(plan_id)
+            lesson = lessons_mod.generate(vault, spec.note, spec.section, spec.focus, context, log=stage, video=plan.videos)
             lessons_mod.store.save(lesson)
             due, deadline = _card_schedule(plan, key)
             srs.add_cards(lesson.id, [c.model_dump() for c in lesson.practice], due=due, deadline=deadline, plan_id=plan_id)
@@ -306,9 +340,13 @@ def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool 
             log(f"error  {key}  {spec.note} › {spec.section}: {e}")
         finally:
             STAGES.pop((plan_id, key), None)
+            _live_write(plan_id)
 
-    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-        list(pool.map(one, todo))
+    try:
+        with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+            list(pool.map(one, todo))
+    finally:
+        _live_path(plan_id).unlink(missing_ok=True)
     plan = get(plan_id)
     return {"ready": sum(l.status == "ready" for l in plan.lessons), "errors": sum(l.status == "error" for l in plan.lessons), "total": len(plan.lessons)}
 
@@ -320,9 +358,45 @@ def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool 
 BUILDING: set[str] = set()
 # (plan id, lesson key) -> the step a lesson being generated is on
 STAGES: dict[tuple[str, str], str] = {}
+_live_lock = threading.Lock()
 
 
-def create_unit(vault: Vault, note_name: str, unit: str = "", focus: str = "") -> Plan:
+# A generation run from the CLI is another process: the server can't see its STAGES or BUILDING,
+# so the plan page showed no progress and stopped refreshing. Each run also writes its lessons'
+# stages to a small file the server reads, tagged with its pid so a killed run doesn't look live.
+def _live_path(plan_id: str) -> Path:
+    return PLANS / f".{plan_id}.live.json"
+
+
+def _live_write(plan_id: str) -> None:
+    with _live_lock:
+        stages = {k: v for (p, k), v in STAGES.items() if p == plan_id}
+        path = _live_path(plan_id)
+        try:
+            if stages:
+                tmp = path.with_suffix(f".{os.getpid()}.tmp")
+                tmp.write_text(json.dumps({"pid": os.getpid(), "stages": stages}), encoding="utf-8")
+                tmp.replace(path)
+            else:
+                path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _live_elsewhere(plan_id: str) -> dict[str, str]:
+    """{lesson key: stage} of a generation in another live process, else {}."""
+    try:
+        data = json.loads(_live_path(plan_id).read_text(encoding="utf-8"))
+        pid = int(data["pid"])
+        if pid == os.getpid():
+            return {}
+        os.kill(pid, 0)  # still running?
+        return {str(k): str(v) for k, v in (data.get("stages") or {}).items()}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def create_unit(vault: Vault, note_name: str, unit: str = "", focus: str = "", videos: bool = True) -> Plan:
     """A plan for a whole unit: one learn session per lecture (watch, guided, practice), then a
     unit test covering every lecture and a debrief. The unit is either `unit`, a unit heading of
     the hub `note_name`, or (with no `unit`) the note itself split by its lecture headings."""
@@ -348,6 +422,7 @@ def create_unit(vault: Vault, note_name: str, unit: str = "", focus: str = "") -
         title=title,
         course=str(meta.get("course") or meta.get("certification") or (note_name if note["hub"] else "")),
         kind="unit",
+        videos=videos,
         context=f"This lesson is one lecture of the unit \"{title}\". The unit's lectures, in order:\n{outline}\n"
                 "Teach this lecture's material fully; the learner has seen the lectures before it.",
         lessons=[PlanLesson(note=sp["note"], section=sp["section"], focus=focus) for sp in specs],

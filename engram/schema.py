@@ -166,6 +166,7 @@ class Plan(BaseModel):
     exam: Optional[ExamInfo] = None
     # Conventions, traps, and calibration notes passed into every lesson this plan generates.
     context: str = ""
+    videos: bool = True  # False: its lessons are made with questions only (a video can be added later)
     lessons: list[PlanLesson] = []
     sessions: list[Session] = []
     created: str = ""

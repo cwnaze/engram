@@ -310,3 +310,23 @@ def test_scene_of_maps_time_spans_through_the_beats():
     assert V._scene_of("Nothing new happens from 12.0s to 16.0s; add a build step.", beats) == 2
     assert V._scene_of("The hook runs 14s; keep it under 10.", beats) == 1
     assert V._scene_of("On-screen text 'x y z w' repeats the narration.", beats) is None
+
+
+def test_narration_naming_an_unshown_symbol_fails():
+    from engram import video as V
+
+    video = Video.model_validate({"scenes": [{"heading": "h", "kind": "hook", "beats": [
+        {"narration": "Take A and the vector p.", "teach": "t", "actions": [
+            {"do": "add", "at": "Take A", "obj": {"type": "math", "id": "M", "x": 900, "y": 500, "terms": [{"id": "m", "tex": "\\begin{bmatrix}1&0\\\\0&1\\end{bmatrix}"}]}}]},
+        {"narration": "A matrix is a grid. A times p is new.", "teach": "t", "actions": [
+            {"do": "math", "at": "A times", "id": "M", "terms": [{"id": "a", "tex": "A"}, {"id": "p", "tex": "\\mathbf p"}]}]},
+        {"narration": "Then A moves on, and lambda is two.", "teach": "t", "actions": [
+            {"do": "exit", "at": "moves on", "id": "M"},
+            {"do": "add", "at": "lambda", "obj": {"type": "text", "id": "l", "x": 900, "y": 500, "text": "λ = 2"}}]},
+        {"narration": "Now multiply A by p.", "teach": "t", "actions": [{"do": "focus", "at": "Now", "ids": ["l"]}]},
+    ]}]})
+    fails = V._unshown(video)
+    assert len(fails) == 2
+    assert fails[0].startswith("Scene 1 beat 1: the narration names A, p")  # a bare grid isn't "A"
+    assert fails[1].startswith("Scene 1 beat 4: the narration names A, p")  # A left the screen in beat 3
+    assert V._rank(fails[0]) == 0  # counts as a broken frame, so the guaranteed fix round takes it

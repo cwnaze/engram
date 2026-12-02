@@ -237,3 +237,42 @@ def test_numeric_exam_answers_take_fractions_and_decimals():
         assert _to_number(s) is None, s
     assert _num_equal("2/3", "0.67") and _num_equal("2/3", "4/6") and _num_equal("0.6667", "2/3") and _num_equal("1.5", "3/2")
     assert not _num_equal("2/3", "0.6") and not _num_equal("2/3", "0.7") and not _num_equal("1/2", "1")
+
+
+def test_learn_session_closes_when_every_phase_of_its_lessons_is_done(env):
+    plan = Plan.model_validate({"id": "u-1", "title": "Unit", "course": "c", "kind": "unit",
+        "lessons": [{"key": "l1", "note": "L1", "lesson_id": "a", "status": "ready"},
+                    {"key": "l2", "note": "L2", "lesson_id": "b", "status": "ready"}],
+        "sessions": [{"id": "s1", "phase": "learn", "title": "L1", "lessons": ["l1"]},
+                     {"id": "s2", "phase": "learn", "title": "L2", "lessons": ["l2"]}]})
+    (env / "plans").mkdir()
+    (env / "plans" / "u-1.json").write_text(plan.model_dump_json())
+    srs = plans.srs
+    srs.mark("a", "visualize"); srs.mark("a", "guided")
+    assert plans.close_finished_sessions("a") == []  # practice isn't done yet
+    srs.mark("a", "practice")
+    assert plans.close_finished_sessions("a") == [("u-1", "s1")]
+    assert set(srs.sessions_done("u-1")) == {"s1"}
+    assert plans.close_finished_sessions("a") == []  # already closed
+
+
+def test_progress_of_a_generation_in_another_process_shows(tmp_path, monkeypatch):
+    """A CLI run's lesson stages reach the server's plan page through the live file."""
+    import os
+
+    from engram import plans
+
+    monkeypatch.setattr(plans, "PLANS", tmp_path)
+    plans.STAGES[("p1", "l2")] = "Rendering the video"
+    plans._live_write("p1")
+    assert plans._live_elsewhere("p1") == {}  # this process's own run isn't "elsewhere"
+    data = json.loads((tmp_path / ".p1.live.json").read_text())
+    data["pid"] = os.getppid()  # pretend another live process wrote it
+    (tmp_path / ".p1.live.json").write_text(json.dumps(data))
+    assert plans._live_elsewhere("p1") == {"l2": "Rendering the video"}
+    data["pid"] = 2**22 + 12345  # a run that died
+    (tmp_path / ".p1.live.json").write_text(json.dumps(data))
+    assert plans._live_elsewhere("p1") == {}
+    plans.STAGES.pop(("p1", "l2"))
+    plans._live_write("p1")
+    assert not (tmp_path / ".p1.live.json").exists()

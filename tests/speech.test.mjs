@@ -16,7 +16,7 @@ const cases = [
   ["T reflects ℝ² across the x₁-axis.", "T reflects R 2 across the x 1-axis."],
   ["‖y − ŷ‖ ≈ 2.45", "the length of y minus y hat is about 2.45"],
   ["U is 6×3.", "U is 6 by 3."],
-  ["Av_i = λ_i v_i", "Ay v i equals lambda i v i"],
+  ["Av_i = λ_i v_i", "Ay v sub i equals lambda sub i v sub i"],
   ["(λ − 1)(λ − ?)", "( lambda minus 1) ( lambda minus what?)"],
   ["Nonzero + orthogonal ⇒ independent.", "Nonzero plus orthogonal, so independent."],
   // LaTeX written for the page
@@ -32,13 +32,18 @@ const cases = [
   ["Why is $\\mathbf{v}_2 = \\mathbf{x}_2 - \\operatorname{proj}_{\\mathbf{v}_1} \\mathbf{x}_2$ orthogonal?", "Why is v 2 equals x 2 minus the projection of x 2 onto v 1 orthogonal?"],
   ["$\\hat{\\mathbf{y}}$ and $c_1\\mathbf{u}_1$", "y hat and c 1 u 1"],
   ["$AP = \\begin{bmatrix} A\\mathbf{v}_1 & A\\mathbf{v}_2 \\end{bmatrix}$", "AP equals the matrix with columns Ay v 1, Ay v 2"],
-  ["$A^k\\mathbf{v}_i = \\lambda_i^k\\mathbf{v}_i$", "Ay to the k v i equals lambda i to the k v i"],
-  ["$\\mathbf{x}_k - \\operatorname{proj}_{W_{k-1}} \\mathbf{x}_k$", "x k minus the projection of x k onto W k minus 1"],
+  ["$A^k\\mathbf{v}_i = \\lambda_i^k\\mathbf{v}_i$", "Ay to the k v sub i equals lambda sub i to the k v sub i"],
+  ["$\\mathbf{x}_k - \\operatorname{proj}_{W_{k-1}} \\mathbf{x}_k$", "x sub k minus the projection of x sub k onto W sub k minus 1"],
   // prose stays prose
   ["This is a dot plot, plus a little more.", "This is a dot plot, plus a little more."],
   ["A self-adjoint T-shirt: a well-known up-to-date result.", "A self-adjoint T-shirt: a well-known up-to-date result."],
   ["We write it as x = 2 or as y; do so by hand.", "We write it as x equals 2 or as y; do so by hand."],
   ["Gram–Schmidt", "Gram Schmidt"],
+  // partials are "sub" a letter; vectors in angle brackets are read as vectors, not "langle"
+  ["Is $P_y = Q_x$?", "Is P sub y equals Q sub x?"],
+  ["$q_y$ and $f_{xy}$", "q sub y and f sub x y"],
+  ["$\\mathbf{F} = \\langle 2x, -y, 3 \\rangle$", "F equals the vector 2 x, negative y, 3"],
+  ["F = ⟨P, Q⟩", "F equals the vector P, Q"],
 ];
 let failed = 0;
 for (const [input, want] of cases) {

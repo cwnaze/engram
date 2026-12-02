@@ -147,7 +147,13 @@ class LessonStore:
         for i, card in enumerate(lesson.practice):
             if not card.id:
                 card.id = f"{lesson.id}-{i}-{uuid.uuid4().hex[:6]}"
-        self._path(lesson.id).write_text(lesson.model_dump_json(indent=2), encoding="utf-8")
+        path = self._path(lesson.id)
+        temp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
+        try:
+            temp.write_text(lesson.model_dump_json(indent=2), encoding="utf-8")
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
         return lesson
 
     def get(self, lesson_id: str) -> Lesson | None:
@@ -198,9 +204,11 @@ def _ask_json(system: str, prompt: str, model_cls=None, *, effort: str | None = 
     raise llm.LLMError(f"Claude's reply didn't match the lesson format: {last_err[:300]}")
 
 
-def generate(vault: Vault, note_name: str, section: str = "", focus: str = "", context: str = "", log=lambda m: None) -> Lesson:
+def generate(vault: Vault, note_name: str, section: str = "", focus: str = "", context: str = "", log=lambda m: None,
+             video: bool = True) -> Lesson:
     """Make a lesson, and if the Claude usage limit hits partway, wait for it to reset and carry on
-    from what's saved (the written practice half and every storyboard) instead of starting over."""
+    from what's saved (the written practice half and every storyboard) instead of starting over.
+    Without `video`, only the guided problems and practice questions (add_video makes it later)."""
     # named by what's being made, so a restarted server picks the same draft (and its saved
     # storyboards) back up instead of starting over
     key = hashlib.sha1("\0".join((note_name, section, focus, context)).encode()).hexdigest()[:12]
@@ -215,7 +223,7 @@ def generate(vault: Vault, note_name: str, section: str = "", focus: str = "", c
     while True:
         try:
             with llm.usage_tag(f"{note_name} › {section}" if section else note_name):
-                lesson = _generate(vault, note_name, section, focus, context, step, draft)
+                lesson = _generate(vault, note_name, section, focus, context, step, draft, video)
             draft.unlink(missing_ok=True)
             return lesson
         except llm.LimitError as e:
@@ -226,6 +234,36 @@ def generate(vault: Vault, note_name: str, section: str = "", focus: str = "", c
             log(f"{last or 'Starting'} · resuming")
 
 
+def add_video(vault: Vault, lesson: Lesson, context: str = "", log=lambda m: None) -> Lesson:
+    """Make the video for a lesson that was made with questions only (or remake one), from its
+    source note. A usage limit pauses and resumes from the saved storyboards, like generate."""
+    from .video import make_video
+
+    note = vault.read(lesson.source_note)
+    if note is None:
+        raise KeyError(lesson.source_note)
+    body = strip_for_prompt(note["body"])
+    if lesson.source_section:
+        body = extract_section(body, lesson.source_section)
+    tag = f"{lesson.source_note} › {lesson.source_section}" if lesson.source_section else lesson.source_note
+    work = lesson.model_copy(deep=True)
+    work.video = None
+    resume = False
+    while True:
+        try:
+            with llm.usage_tag(tag):
+                video, _ = make_video(work, lesson.source_note, body, context, log=log, resume=resume)
+            break
+        except llm.LimitError as e:
+            wake = (e.reset + timedelta(minutes=2)) if e.reset else datetime.now().astimezone() + timedelta(minutes=30)
+            log(f"paused for the usage limit, resumes {wake.strftime('%I:%M %p').lstrip('0')}")
+            wait_until(wake)
+            resume = True
+    fresh = store.get(lesson.id) or lesson  # keep anything that changed meanwhile (more practice)
+    fresh.video, fresh.visualize = video, []
+    return store.save(fresh)
+
+
 def wait_until(when: datetime) -> None:
     """Sleep until a wall-clock time. time.sleep counts only time the Mac is awake, so a long
     sleep would overshoot by however long the lid was closed; short naps re-check the clock."""
@@ -233,7 +271,8 @@ def wait_until(when: datetime) -> None:
         time.sleep(min(30.0, left))
 
 
-def _generate(vault: Vault, note_name: str, section: str, focus: str, context: str, log, draft: Path) -> Lesson:
+def _generate(vault: Vault, note_name: str, section: str, focus: str, context: str, log, draft: Path,
+              video: bool = True) -> Lesson:
     note = vault.read(note_name)
     if note is None:
         raise KeyError(note_name)
@@ -262,6 +301,9 @@ def _generate(vault: Vault, note_name: str, section: str, focus: str, context: s
         lesson.source_section = section
         draft.parent.mkdir(parents=True, exist_ok=True)
         draft.write_text(lesson.model_dump_json(), encoding="utf-8")
+    if not video:
+        lesson.video, lesson.visualize = None, []
+        return lesson
     # phase 1: storyboard the motion-graphics video, render, verify, repair
     from .video import make_video
 

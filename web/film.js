@@ -5,7 +5,10 @@ import { Motion, estimateWords, actionTimes, mathReady, POST_REVEAL, SCENE_GAP }
 import { layoutFindings } from "./layout.js";
 
 // timings: optional { "si.bi": {starts, duration} } from the voice; otherwise ~150 wpm estimates.
-export function buildFilm(motion, video, timings = {}, { until = null } = {}) {
+// checks (an export): { si: {hold, reveal_dur} } puts a pause-and-think window after each of those
+// scenes: the card is up for `hold` seconds, then the answer for `reveal_dur`. Each gets its
+// window's {start, reveal_at, end} filled in.
+export function buildFilm(motion, video, timings = {}, { until = null, checks = null } = {}) {
   const tl = gsap.timeline({ paused: true });
   let t = 0, n = 0;
   const beats = [];
@@ -22,6 +25,11 @@ export function buildFilm(motion, video, timings = {}, { until = null } = {}) {
         teach: beat.teach || "", narration: beat.narration, kind: scene.kind || "concept",
         moves: (beat.actions || []).map((a, i) => ({ do: a.do, at: a.at || "", t: t + (Number.isFinite(times[i]) ? times[i] : 0) })) });
       t = stop;
+    }
+    const ck = checks?.[si];
+    if (ck) {
+      ck.start = t; ck.reveal_at = t + ck.hold; ck.end = ck.reveal_at + ck.reveal_dur;
+      t = ck.end;
     }
     t += SCENE_GAP;
   }
@@ -40,12 +48,93 @@ export async function mountFilm() {
   const host = document.getElementById("film");
   const motion = new Motion(host, lesson.video);
   gsap.ticker.remove(motion._tick); // frames are driven by seek(), not the clock
-  const film = buildFilm(motion, lesson.video);
+  const ex = lesson.export;
+  const timings = ex ? exportTimings(lesson.video, ex.timings) : {};
+  const film = buildFilm(motion, lesson.video, timings, { checks: ex?.checks || null });
+  const card = ex ? checkOverlay(host, ex.checks || {}) : null;
   window.__film = {
-    duration: film.duration, beats: film.beats, events: motion.events,
+    duration: film.duration, beats: film.beats, events: motion.events, checks: ex?.checks || null,
     texts: [...motion.objs.values()].filter((o) => o.words).map((o) => ({ id: o.id, text: o.words.map((w) => w.textContent).join(" "), scene: o.scene })),
-    seek(time) { film.tl.seek(time, false); motion.sync(); },
+    seek(time) { film.tl.seek(time, false); motion.sync(); card?.at(time); },
     layout: () => layoutFindings(motion),
     ready: true,
+  };
+}
+
+// ---------------------------------------------------------------- export: voice timings and quick-check cards
+
+// A voice that reports no word starts (macOS say) gets the estimate stretched over its real length.
+function exportTimings(video, given) {
+  const out = {};
+  video.scenes.forEach((sc, si) => sc.beats.forEach((b, bi) => {
+    const t = given[`${si}.${bi}`];
+    if (!t) return;
+    if (t.starts?.length === b.narration.split(/\s+/).filter(Boolean).length) { out[`${si}.${bi}`] = t; return; }
+    const est = estimateWords(b.narration), k = t.duration / (est.duration || 1);
+    out[`${si}.${bi}`] = { starts: est.starts.map((s) => s * k), duration: t.duration };
+  }));
+  return out;
+}
+
+// text with $…$ math, as HTML
+function texHtml(text) {
+  const esc = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+  return String(text ?? "").split(/(\$[^$]+\$)/g).map((part) => {
+    if (/^\$[^$]+\$$/.test(part) && window.katex) {
+      try { return window.katex.renderToString(part.slice(1, -1), { throwOnError: false }); } catch {}
+    }
+    return esc(part.replace(/\*\*/g, ""));
+  }).join("");
+}
+
+// The pause-and-think card for an exported video, drawn over the canvas and driven by the film's
+// clock (no CSS animation: every frame is a seek). Up for the hold with a countdown, then the right
+// choice turns green and each wrong one dims with its reason.
+function checkOverlay(host, checks) {
+  const root = document.createElement("div");
+  root.className = "x-check";
+  host.style.position = "relative";
+  host.append(root);
+  let shown = null;
+  const ease = (x) => 1 - Math.pow(1 - Math.min(1, Math.max(0, x)), 3);
+  function build(si, c) {
+    const letter = (k) => String.fromCharCode(65 + k);
+    const right = c.order.indexOf(c.answer);
+    const long = c.order.some((x) => x.length > 34);
+    root.innerHTML = `
+      <div class="x-card">
+        <div class="x-eyebrow">Pause and think</div>
+        <div class="x-q">${texHtml(c.question)}</div>
+        <div class="x-choices${long ? " one" : ""}">${c.order.map((x, k) => `
+          <div class="x-choice" data-k="${k}"><span class="x-key">${letter(k)}</span>
+            <span class="x-body"><span>${texHtml(x)}</span><span class="x-why">${k === right ? "" : texHtml(c.why?.[letter(k)] || "")}</span></span></div>`).join("")}
+        </div>
+        <div class="x-timer"><div class="x-bar"><i></i></div><b></b></div>
+      </div>`;
+    shown = { si, c, right, card: root.firstElementChild, bar: root.querySelector(".x-bar i"), num: root.querySelector(".x-timer b"),
+      timer: root.querySelector(".x-timer"), items: [...root.querySelectorAll(".x-choice")] };
+  }
+  return {
+    at(t) {
+      const hit = Object.entries(checks).find(([, c]) => t >= c.start && t < c.end);
+      if (!hit) { root.style.display = "none"; return; }
+      const [si, c] = hit;
+      if (shown?.si !== si) build(si, c);
+      root.style.display = "";
+      const k = ease((t - c.start) / 0.45), out = ease((c.end - t) / 0.35);
+      root.style.opacity = String(Math.min(k, out));
+      shown.card.style.transform = `translateY(${(1 - k) * 40}px)`;
+      const left = Math.max(0, c.reveal_at - t);
+      const revealed = t >= c.reveal_at;
+      shown.bar.style.transform = `scaleX(${left / c.hold})`;
+      shown.num.textContent = revealed ? "" : String(Math.ceil(left));
+      shown.timer.style.opacity = revealed ? "0" : "1";
+      const r = ease((t - c.reveal_at) / 0.3);
+      shown.items.forEach((el, i) => {
+        el.classList.toggle("right", revealed && i === shown.right);
+        el.classList.toggle("wrong", revealed && i !== shown.right);
+        el.style.opacity = revealed && i !== shown.right ? String(1 - 0.45 * r) : "1";
+      });
+    },
   };
 }

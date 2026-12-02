@@ -129,7 +129,7 @@ def test_generate_waits_out_the_limit_and_resumes(tmp_path, monkeypatch):
     monkeypatch.setattr(lessons, "wait_until", lambda when: None)
     calls, logs = [], []
 
-    def fake(vault, note, section, focus, context, log, draft):
+    def fake(vault, note, section, focus, context, log, draft, video=True):
         calls.append(draft)
         if len(calls) == 1:
             draft.write_text("{}", encoding="utf-8")  # the practice half got saved before the limit hit
@@ -236,6 +236,11 @@ def test_kokoro_says_verbs_as_verbs():
         "Separate the terms in a separate case.": "Sepper-ate the terms in a separate case.",
         "Get as close to b as you can, then close the gap.": "Get as close to b as you can, then cloze the gap.",
         "The project is done.": "The project is done.",
+        "This field lives on the whole plane.": "This field livs on the whole plane.",
+        "It changed their lives.": "It changed their lives.",
+        "Both paths close in on p.": "Both paths cloze in on p.",
+        "Work is F dot dr, so dy and du are next.": "Work is F dot dee-ar, so dee-why and dee-you are next.",
+        "Parametrize the paraboloid; Clairaut says so.": "Puh-ramma-trize the puh-rabba-loid; Clair-oh says so.",
     }
     for line, want in cases.items():
         assert speakable(line, "kokoro") == want
@@ -256,6 +261,48 @@ def test_extract_json_repairs_near_misses():
     assert extract_json('{"q": "$\\theta$, $\\nabla f$, $\\begin{bmatrix} 1 \\\\\\\\ 2 \\end{bmatrix}$, $\\frac{1}{2}$"}')["q"] == \
         "$\\theta$, $\\nabla f$, $\\begin{bmatrix} 1 \\\\ 2 \\end{bmatrix}$, $\\frac{1}{2}$"
     assert extract_json('{"q": "$\\\\theta$"}')["q"] == "$\\theta$"  # already escaped: unchanged
+    assert extract_json('{"obj": {"size":S, "x": 1e2, "on": true, "c": null}}') == \
+        {"obj": {"size": "S", "x": 100.0, "on": True, "c": None}}  # a bare size word gets quoted
+    # a reply that broke off and started over: the last whole object wins
+    assert extract_json('{"scenes": [{"a": 1}, "oops"]}]}\n\nWait, corrected:\n\n{"scenes": [{"a": "}"}]}') == {"scenes": [{"a": "}"}]}
+
+
+def test_kokoro_word_starts_survive_words_run_together():
+    from types import SimpleNamespace as NS
+
+    from engram import tts
+
+    sounds = {"lands": "lændz", "on": "ɔn", "the": "ðə", "line.": "laɪn."}
+    kokoro = NS(tokenizer=NS(phonemize=lambda w, lang: sounds[w]))
+    # espeak says "on the" as one group: "lændz ɔnðə laɪn."
+    timings, t = [], 0.0
+    for ch in "lændz ɔnðə laɪn.":
+        timings.append(NS(phoneme=ch, start=round(t, 2)))
+        t += 0.1
+    assert tts._word_starts(kokoro, ["lands", "on", "the", "line."], timings) == [0.0, 0.6, 0.8, 1.1]
+
+
+def test_add_video_to_a_questions_only_lesson(tmp_path, monkeypatch):
+    """A lesson made without its video gets one later, keeping its questions."""
+    from types import SimpleNamespace as NS
+
+    from engram import lessons, video
+    from engram.lessons import LessonStore
+
+    base = Lesson.model_validate(json.loads((ROOT / "examples" / "demo-heap-insertion.json").read_text(encoding="utf-8")))
+    from engram.schema import Video
+    from tests.test_video import GOOD
+
+    made = Video.model_validate(GOOD)
+    lesson = base.model_copy(update={"id": "q-only", "video": None, "visualize": [], "source_note": "Heaps", "source_section": ""})
+    store = LessonStore(tmp_path)
+    store.save(lesson)
+    monkeypatch.setattr(lessons, "store", store)
+    monkeypatch.setattr(video, "make_video", lambda work, note, body, context, log=None, resume=False: (made, {}))
+    vault = NS(read=lambda name: {"body": "# Heaps\nA heap keeps its minimum at the root.", "sections": []})
+    out = lessons.add_video(vault, lesson)
+    assert out.video == made and store.get("q-only").video == made and made is not None
+    assert [c.prompt for c in out.practice] == [c.prompt for c in lesson.practice]
 
 
 def test_voicestudio_word_timings_from_the_recognizer():

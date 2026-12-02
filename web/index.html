@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Engram</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='13' fill='%23e4572e'/><circle cx='16' cy='16' r='5' fill='%23fbf7ef'/></svg>">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='13' fill='%232d5be3'/><circle cx='16' cy='16' r='5' fill='%23f3f4f6'/></svg>">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400..800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
@@ -29,7 +29,11 @@
       <nav id="job-list" class="lesson-list" aria-live="polite"></nav>
     </div>
     <div class="side-section">
-      <div class="side-label">Lessons</div>
+      <div class="lesson-list-head">
+        <div class="side-label">Lessons</div>
+        <button id="import-lessons" class="btn ghost small" type="button" disabled>Import lessons or units</button>
+        <input id="lesson-files" type="file" accept=".json,application/json" multiple hidden>
+      </div>
       <nav id="lesson-list" class="lesson-list"></nav>
     </div>
     <div class="side-section grow">

@@ -50,9 +50,11 @@ export function layoutFindings(motion) {
     // while the camera pushes in or a focus is on, cropping what isn't in focus is the framing's choice
     if (off && !((zoomed || focused.size) && !focused.has(t.id))) out.push({ code: "cut", id: t.id, text: t.text });
     if (t.opaque && r.height * unit < 34) out.push({ code: "small", id: t.id, text: t.text, px: Math.round(r.height * unit) });
-    // what paints at five points inside the text, other than its own object
+    // what paints inside the text, other than its own object: the middle and, so a shape that
+    // only clips a corner or an end counts too, points out near the edges
     const hits = new Map();
-    for (const [fx, fy] of [[0.5, 0.5], [0.2, 0.3], [0.8, 0.3], [0.2, 0.7], [0.8, 0.7]]) {
+    for (const [fx, fy] of [[0.5, 0.5], [0.2, 0.3], [0.8, 0.3], [0.2, 0.7], [0.8, 0.7],
+      [0.04, 0.5], [0.96, 0.5], [0.5, 0.12], [0.5, 0.88], [0.06, 0.15], [0.94, 0.15], [0.06, 0.85], [0.94, 0.85]]) {
       const x = r.left + r.width * fx, y = r.top + r.height * fy;
       if (x < frame.left || y < frame.top || x >= W || y >= H) continue;
       for (const hit of document.elementsFromPoint(x, y)) {
@@ -69,6 +71,20 @@ export function layoutFindings(motion) {
       }
     }
     for (const [hid, kind] of hits) out.push({ code: kind === "text" ? "overlap-text" : "overlap-shape", id: t.id, text: t.text, other: hid });
+  }
+  // text that doesn't touch other text but sits too close to it to read as separate (under CROWD
+  // canvas px apart), reported once per pair
+  const CROWD = 28;
+  const solid = texts.filter((t) => t.opaque);
+  for (let i = 0; i < solid.length; i++) {
+    for (let j = i + 1; j < solid.length; j++) {
+      const a = solid[i], b = solid[j];
+      if (a.g === b.g || a.id === b.id) continue;
+      const gx = Math.max(a.r.left - b.r.right, b.r.left - a.r.right) * unit;
+      const gy = Math.max(a.r.top - b.r.bottom, b.r.top - a.r.bottom) * unit;
+      if (gx >= CROWD || gy >= CROWD || (gx < 0 && gy < 0)) continue; // apart, or overlapping (reported above)
+      out.push({ code: "crowd", id: a.id, text: a.text, other: b.id, gap: Math.round(Math.max(gx, gy)) });
+    }
   }
   style.remove();
   return {
