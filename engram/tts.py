@@ -346,6 +346,35 @@ def _heard_starts(text: str, heard: list[dict]) -> list[float]:
     return [round(s, 3) for s in starts]
 
 
+_MP3_KBPS = {1: [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320],  # MPEG-1 layer III
+             2: [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]}   # MPEG-2 and 2.5
+_MP3_RATES = {3: (44100, 48000, 32000), 2: (22050, 24000, 16000), 0: (11025, 12000, 8000)}
+
+
+def _mp3_duration(data: bytes) -> float | None:
+    """Length of an MP3 in seconds, from its frame headers (no audio library needed). Counts
+    every frame, so it's right for VBR too; a Xing/Info header frame holds no audio and is skipped."""
+    i = 0
+    if data[:3] == b"ID3" and len(data) >= 10:  # skip an ID3v2 tag (its size is syncsafe)
+        i = 10 + (data[6] << 21 | data[7] << 14 | data[8] << 7 | data[9]) + (10 if data[5] & 0x10 else 0)
+    samples = rate = 0
+    while i + 4 <= len(data):
+        b1, b2 = data[i + 1], data[i + 2]
+        ver, layer, kbps_i, rate_i = b1 >> 3 & 3, b1 >> 1 & 3, b2 >> 4, b2 >> 2 & 3
+        if data[i] != 0xFF or b1 & 0xE0 != 0xE0 or ver == 1 or layer != 1 or kbps_i in (0, 15) or rate_i == 3:
+            if samples:
+                break  # trailing ID3v1 tag or junk after the last frame
+            i += 1  # still looking for the first frame
+            continue
+        rate = _MP3_RATES[ver][rate_i]
+        per_frame = 1152 if ver == 3 else 576
+        size = per_frame // 8 * _MP3_KBPS[1 if ver == 3 else 2][kbps_i] * 1000 // rate + (b2 >> 1 & 1)
+        if not (samples == 0 and (b"Xing" in data[i + 4:i + 48] or b"Info" in data[i + 4:i + 48])):
+            samples += per_frame
+        i += size
+    return round(samples / rate, 3) if samples else None
+
+
 def _voicestudio(text: str, voice: str, out: Path) -> dict | None:
     audio = _vs_post("/v1/audio/speech", json.dumps({
         "model": settings.voicestudio_model, "input": text, "voice": voice,
@@ -359,7 +388,11 @@ def _voicestudio(text: str, voice: str, out: Path) -> dict | None:
     try:
         data = json.loads(_vs_post("/v1/audio/transcriptions", body, ctype))
     except (TTSError, ValueError):
-        return None  # audio is fine; the frontend falls back to spreading the words over the clip
+        # the audio is fine. Still return its length, so synthesize writes the sidecar and the cache
+        # serves this take next time instead of making a new one; empty starts make the frontend and
+        # export spread the words over the clip.
+        duration = _mp3_duration(audio)
+        return {"starts": [], "duration": duration} if duration else None
     heard = [w for w in data.get("words") or [] if "start" in w]
     duration = data.get("duration") or (heard[-1].get("end") if heard else None)
     return {"starts": _heard_starts(text, heard), "duration": round(float(duration), 3) if duration else None,
