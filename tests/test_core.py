@@ -303,3 +303,57 @@ def test_add_video_to_a_questions_only_lesson(tmp_path, monkeypatch):
     out = lessons.add_video(vault, lesson)
     assert out.video == made and store.get("q-only").video == made and made is not None
     assert [c.prompt for c in out.practice] == [c.prompt for c in lesson.practice]
+
+
+def test_voicestudio_word_timings_from_the_recognizer():
+    from engram.tts import _heard_starts, _match_key
+
+    # the recognizer writes digits and letters where the narration spells them out
+    assert _match_key("ex-one") == _match_key("x1") == "x1"
+    assert _match_key("three,") == _match_key("3,") == "3"
+    assert _match_key("Ay") == _match_key("A") == "a"
+    text = "Its top entry is called x one, and three, three is next."
+    heard = [{"word": w, "start": s, "end": s + 0.2} for w, s in
+             [("Its", 0.0), ("top", 0.3), ("entry", 0.6), ("is", 0.9), ("called", 1.1), ("x1", 1.5),
+              ("and", 2.2), ("is", 3.4), ("next.", 3.6)]]
+    starts = _heard_starts(text, heard)
+    assert len(starts) == len(text.split())
+    assert starts[5] == 1.5  # "x" takes the start of "x1"
+    assert starts == sorted(starts)  # dropped words are interpolated, never out of order
+    assert 2.2 < starts[8] < starts[9] < 3.4  # "three, three" fall between "and" and "is"
+
+
+def _mp3(frames: int, xing: bool = False) -> bytes:
+    """Silent MPEG-1 layer III frames, 128 kbps at 44.1 kHz (417 bytes each), behind an ID3v2 tag."""
+    frame = b"\xff\xfb\x90\x00" + bytes(413)
+    head = frame[:36] + b"Xing" + frame[40:] if xing else b""
+    return b"ID3\x04\x00\x00\x00\x00\x00\x05" + bytes(5) + head + frame * frames + b"TAG" + bytes(125)
+
+
+def test_mp3_duration_from_frame_headers():
+    from engram.tts import _mp3_duration
+
+    assert _mp3_duration(_mp3(100)) == round(100 * 1152 / 44100, 3)
+    assert _mp3_duration(_mp3(100, xing=True)) == round(100 * 1152 / 44100, 3)  # the Xing frame isn't audio
+    assert _mp3_duration(b"not audio") is None
+
+
+def test_voicestudio_take_is_cached_when_transcription_fails(tmp_path, monkeypatch):
+    from engram import tts
+
+    calls = []
+
+    def post(path, data, content_type, timeout=300):
+        calls.append(path)
+        if path.endswith("/speech"):
+            return _mp3(50)
+        raise tts.TTSError("VoiceStudio error 503 on /v1/audio/transcriptions: still loading")
+
+    monkeypatch.setattr(tts, "_vs_post", post)
+    monkeypatch.setattr(tts, "available", lambda: ["voicestudio"])
+    monkeypatch.setattr(tts, "CACHE", tmp_path)
+    path, timing = tts.synthesize("The heap property holds.", "voicestudio")
+    assert timing == {"starts": [], "duration": round(50 * 1152 / 44100, 3)}
+    again, cached = tts.synthesize("The heap property holds.", "voicestudio")
+    assert (again, cached) == (path, timing)
+    assert calls.count("/v1/audio/speech") == 1  # the second request reuses the take

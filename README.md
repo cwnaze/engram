@@ -130,6 +130,7 @@ voice in `data/audio/`.
 | Voice | Cost | Setup |
 |---|---|---|
 | **ElevenLabs** | paid | `ELEVENLABS_API_KEY=...` in `.env` (optional: `ELEVENLABS_VOICE_ID`) |
+| **VoiceStudio** | free, open source (AGPL-3.0), runs locally as a separate app | Install and start [VoiceStudio](https://github.com/debpalash/VoiceStudio); engram uses it while it's running (`VOICESTUDIO_URL`, default `http://127.0.0.1:3900`). Word timings come from transcribing each take, so its WhisperX recognizer should be active (`voicestudio engines select --type asr whisperx`). The first line after launch waits while its models load |
 | **Kokoro** | free, open source (Apache-2.0), runs locally | `./scripts/get-kokoro.sh` (about 350 MB). Female `af_heart`, male `am_michael` by default. Reports word timings, so motion lands on the spoken word |
 | **macOS voice** | free, built in | nothing; uses `say` |
 | **Browser voice** | free | nothing; uses the browser's speech engine |
@@ -144,7 +145,7 @@ Copy `.env.example` to `.env`. The main settings:
 - `ENGRAM_VAULT`: vault path (defaults to the iCloud vault `Notes`)
 - `ENGRAM_LLM`: `auto` | `api` | `cli`
 - `ENGRAM_TTS`: default voice provider
-- `KOKORO_VOICE_FEMALE` / `KOKORO_VOICE_MALE` (and the same pair for `SAY_` and `ELEVENLABS_`): which
+- `KOKORO_VOICE_FEMALE` / `KOKORO_VOICE_MALE` (and the same pair for `SAY_`, `ELEVENLABS_` and `VOICESTUDIO_`): which
   voice the female/male toggle uses for each provider
 
 The vault is read-only to engram: it never writes to your notes. `Daily/`, `Attachments/`, and
@@ -163,7 +164,7 @@ engram/
   lessons.py   prompt + validation for lesson generation, grading, fresh practice
   schema.py    the lesson format (visualize → guided → practice)
   llm.py       Anthropic API or `claude -p`
-  tts.py       ElevenLabs / Kokoro / say, cached
+  tts.py       ElevenLabs / VoiceStudio / Kokoro / say, cached
   srs.py       SM-2 scheduling (exam-aware), progress, sessions, exam attempts in SQLite
   plans.py     study plans, session resolution against the calendar, practice exam grading
   secretary.py read-only bridge to the secretary's calendar

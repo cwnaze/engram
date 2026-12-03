@@ -600,7 +600,7 @@ def _regen(plan, vault, todo, state, log) -> dict:
                 break
             except lessons_mod.llm.LimitError as e:
                 wake = (e.reset + timedelta(minutes=2)) if e.reset else datetime.now().astimezone() + timedelta(minutes=30)
-                step(f"paused for the usage limit, resumes {wake.strftime('%-I:%M %p')}")
+                step(f"paused for the usage limit, resumes {wake.strftime('%I:%M %p').lstrip('0')}")
                 wait_until(wake)
                 resume = True
             except Exception as e:  # anything else (an unrecognized limit message, a network drop):
@@ -609,7 +609,7 @@ def _regen(plan, vault, todo, state, log) -> dict:
                     step(f"skipped after {failures} failures: {str(e)[:160]}")
                     break
                 wake = datetime.now().astimezone() + timedelta(minutes=20)
-                step(f"failed ({str(e)[:100]}), retrying {wake.strftime('%-I:%M %p')} (try {failures + 1} of 5)")
+                step(f"failed ({str(e)[:100]}), retrying {wake.strftime('%I:%M %p').lstrip('0')} (try {failures + 1} of 5)")
                 wait_until(wake)
                 resume = True
         if video is None:

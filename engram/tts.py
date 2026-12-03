@@ -1,7 +1,11 @@
 """Narration audio. Providers, best first:
 
 - elevenlabs  paid, best voices; needs ELEVENLABS_API_KEY
-- kokoro      free and open source (Apache-2.0), runs locally; scripts/get-kokoro.sh installs it
+- voicestudio free, local; the separate VoiceStudio app (github.com/debpalash/VoiceStudio), reached
+              over its OpenAI-compatible API (/v1/audio/speech). Word timings come from
+              transcribing the clip with its speech recognizer (/v1/audio/transcriptions,
+              word timestamps; WhisperX by default on a GPU).
+- kokoro     free and open source (Apache-2.0), runs locally; scripts/get-kokoro.sh installs it
 - say         free, built into macOS, no setup
 - browser     free, the browser's own speechSynthesis; handled entirely in the frontend
 
@@ -37,10 +41,39 @@ def _kokoro_files() -> tuple[Path, Path]:
     return settings.kokoro_dir / "kokoro-v1.0.onnx", settings.kokoro_dir / "voices-v1.0.bin"
 
 
+_vs_probe: tuple[float, bool] = (0.0, False)
+
+
+def _voicestudio_up() -> bool:
+    """Whether the VoiceStudio app is answering; re-checked at most every 30 s."""
+    global _vs_probe
+    import time
+
+    checked, up = _vs_probe
+    if time.monotonic() - checked < 30:
+        return up
+    # its capabilities document: instant, where the voice list takes ~2 s
+    req = urllib.request.Request(f"{settings.voicestudio_url}/.well-known/voicestudio-speech", headers=_voicestudio_headers())
+    try:
+        with urllib.request.urlopen(req, timeout=2) as resp:
+            up = resp.status == 200
+    except (urllib.error.URLError, OSError, ValueError):
+        up = False
+    _vs_probe = (time.monotonic(), up)
+    return up
+
+
+def _voicestudio_headers() -> dict:
+    # no key needed on this computer; a remote VoiceStudio wants its API key as a bearer token
+    return {"Authorization": f"Bearer {settings.voicestudio_key}"} if settings.voicestudio_key else {}
+
+
 def available() -> list[str]:
     out = []
     if settings.elevenlabs_key:
         out.append("elevenlabs")
+    if _voicestudio_up():
+        out.append("voicestudio")
     model, voices = _kokoro_files()
     if model.exists() and voices.exists():
         try:
@@ -162,7 +195,7 @@ def synthesize(text: str, provider: str, gender: str = "female") -> tuple[Path, 
         raise TTSError(f"TTS provider '{provider}' isn't available")
     voice = settings.voices[provider].get(gender) or settings.voices[provider]["female"]
     text = speakable(text, provider)
-    ext = {"elevenlabs": "mp3", "kokoro": "wav", "say": "m4a"}[provider]
+    ext = {"elevenlabs": "mp3", "voicestudio": "mp3", "kokoro": "wav", "say": "m4a"}[provider]
     # keyed on what's actually spoken: Kokoro's clips from before letter names were split are stale,
     # and so are its word timings from before they were matched on the phonemes ("k2")
     said = LETTER_JOIN.sub(r"\1 ", text) if provider == "kokoro" else text
@@ -172,7 +205,7 @@ def synthesize(text: str, provider: str, gender: str = "female") -> tuple[Path, 
     if out.exists() and out.stat().st_size > 0 and (side.exists() or provider == "say"):
         return out, json.loads(side.read_text(encoding="utf-8")) if side.exists() else None
     tmp = out.with_suffix(f".tmp.{ext}")
-    timing = {"elevenlabs": _elevenlabs, "kokoro": _kokoro_tts, "say": _say}[provider](text, voice, tmp)
+    timing = {"elevenlabs": _elevenlabs, "voicestudio": _voicestudio, "kokoro": _kokoro_tts, "say": _say}[provider](text, voice, tmp)
     tmp.replace(out)
     if timing:
         side.write_text(json.dumps(timing), encoding="utf-8")
@@ -191,31 +224,179 @@ def _align(text: str, group_starts: list[float]) -> list[float]:
     return [round(group_starts[min(m - 1, round(i * (m - 1) / max(1, n - 1)))], 3) for i in range(n)]
 
 
-def _elevenlabs(text: str, voice: str, out: Path) -> dict | None:
+def _with_timestamps(base: str, headers: dict, model: str, name: str, text: str, voice: str, out: Path,
+                     timeout: int = 60) -> tuple[dict, dict]:
+    """POST an ElevenLabs-style /with-timestamps request; write the audio, return (timing, response headers)."""
     import base64
 
+    body = {"text": text}
+    if model:
+        body["model_id"] = model
     req = urllib.request.Request(
-        f"https://api.elevenlabs.io/v1/text-to-speech/{voice}/with-timestamps?output_format=mp3_44100_128",
-        data=json.dumps({"text": text, "model_id": settings.elevenlabs_model}).encode(),
-        headers={"xi-api-key": settings.elevenlabs_key, "Content-Type": "application/json"},
+        f"{base}/v1/text-to-speech/{voice}/with-timestamps?output_format=mp3_44100_128",
+        data=json.dumps(body).encode(), headers=headers,
     )
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read())
-        out.write_bytes(base64.b64decode(data["audio_base64"]))
-        al = data.get("alignment") or {}
-        chars, starts = al.get("characters", []), al.get("character_start_times_seconds", [])
-        ends = al.get("character_end_times_seconds", [])
-        word_starts, prev_space = [], True
-        for ch, st in zip(chars, starts):
-            if not ch.isspace() and prev_space:
-                word_starts.append(st)
-            prev_space = ch.isspace()
-        return {"starts": _align(text, word_starts), "duration": round(ends[-1], 3) if ends else None}
+            resp_headers = dict(resp.headers)
     except urllib.error.HTTPError as e:
-        raise TTSError(f"ElevenLabs error {e.code}: {e.read()[:300].decode(errors='replace')}") from e
+        raise TTSError(f"{name} error {e.code}: {e.read()[:300].decode(errors='replace')}") from e
     except urllib.error.URLError as e:
-        raise TTSError(f"Could not reach ElevenLabs: {e.reason}") from e
+        raise TTSError(f"Could not reach {name}: {e.reason}") from e
+    out.write_bytes(base64.b64decode(data["audio_base64"]))
+    al = data.get("alignment") or data.get("normalized_alignment") or {}
+    chars, starts = al.get("characters", []), al.get("character_start_times_seconds", [])
+    ends = al.get("character_end_times_seconds", [])
+    word_starts, prev_space = [], True
+    for ch, st in zip(chars, starts):
+        if not ch.isspace() and prev_space:
+            word_starts.append(st)
+        prev_space = ch.isspace()
+    return {"starts": _align(text, word_starts), "duration": round(ends[-1], 3) if ends else None}, resp_headers
+
+
+def _elevenlabs(text: str, voice: str, out: Path) -> dict | None:
+    headers = {"xi-api-key": settings.elevenlabs_key, "Content-Type": "application/json"}
+    timing, _ = _with_timestamps("https://api.elevenlabs.io", headers, settings.elevenlabs_model, "ElevenLabs",
+                                 text, voice, out)
+    return timing
+
+
+def _vs_post(path: str, data: bytes, content_type: str, timeout: int = 300) -> bytes:
+    req = urllib.request.Request(f"{settings.voicestudio_url}{path}", data=data,
+                                 headers={**_voicestudio_headers(), "Content-Type": content_type})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+    except urllib.error.HTTPError as e:
+        raise TTSError(f"VoiceStudio error {e.code} on {path}: {e.read()[:300].decode(errors='replace')}") from e
+    except urllib.error.URLError as e:
+        raise TTSError(f"Could not reach VoiceStudio: {e.reason}") from e
+    except (TimeoutError, OSError) as e:
+        raise TTSError(f"VoiceStudio didn't answer {path} within {timeout} s: {e}") from e
+
+
+def _multipart(fields: list[tuple[str, str]], file: tuple[str, bytes, str]) -> tuple[bytes, str]:
+    import uuid
+
+    b = uuid.uuid4().hex
+    parts = [f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode() for k, v in fields]
+    name, payload, mime = file
+    parts.append(f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+                 f"Content-Type: {mime}\r\n\r\n".encode() + payload + b"\r\n")
+    return b"".join(parts) + f"--{b}--\r\n".encode(), f"multipart/form-data; boundary={b}"
+
+
+# The recognizer writes "x1", "3" and "A" where the narration says "ex-one", "three" and "Ay".
+# Letter names that are also common words ("you", "eye", "see", "why") aren't mapped.
+_SPOKEN = {**dict(zip("zero one two three four five six seven eight nine ten eleven twelve".split(),
+                      map(str, range(13)))),
+           **{n: l for n, l in zip("ay eigh bee dee ef gee aitch jay kay el em en pee cue ar ess tee vee ve ex zee".split(),
+                                   "a a b d f g h j k l m n p q r s t v v x z".split())}}
+
+
+def _match_key(word: str) -> str:
+    parts = re.sub(r"[^a-z0-9-]", "", word.lower()).replace("double-you", "w").split("-")
+    return "".join(_SPOKEN.get(p, p) for p in parts)
+
+
+def _heard_starts(text: str, heard: list[dict]) -> list[float]:
+    """Start time for each word of `text`, from the recognizer's word timestamps. Words the
+    recognizer heard differently (math spoken aloud, numbers as digits) get times interpolated
+    between their matched neighbours."""
+    import difflib
+
+    words = text.split()
+    n = len(words)
+    if not heard or not n:
+        return []
+    starts: list[float | None] = [None] * n
+    a = [_match_key(w) for w in words]
+    b = [_match_key(str(h.get("word", ""))) for h in heard]
+    used = set()
+    for blk in difflib.SequenceMatcher(a=a, b=b, autojunk=False).get_matching_blocks():
+        for k in range(blk.size):
+            starts[blk.a + k] = float(heard[blk.b + k]["start"])
+            used.add(blk.b + k)
+    # one heard word for two spoken ones: "x1" for "x one", "R2" for "R two"
+    for j, key in enumerate(b):
+        if j in used or not key:
+            continue
+        for i in range(n - 1):
+            if starts[i] is None and starts[i + 1] is None and a[i] + a[i + 1] == key:
+                starts[i] = float(heard[j]["start"])
+                break
+    if starts[0] is None:
+        starts[0] = float(heard[0]["start"])
+    end = float(heard[-1].get("end") or heard[-1]["start"])
+    i = 0
+    while i < n:  # fill each run of unmatched words evenly up to the next known start
+        if starts[i] is None:
+            j = i
+            while j < n and starts[j] is None:
+                j += 1
+            lo, hi = starts[i - 1], (starts[j] if j < n else end)
+            for k in range(i, j):
+                starts[k] = lo + (hi - lo) * (k - i + 1) / (j - i + 1)
+            i = j
+        i += 1
+    for k in range(1, n):  # never step backwards
+        starts[k] = max(starts[k], starts[k - 1])
+    return [round(s, 3) for s in starts]
+
+
+_MP3_KBPS = {1: [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320],  # MPEG-1 layer III
+             2: [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]}   # MPEG-2 and 2.5
+_MP3_RATES = {3: (44100, 48000, 32000), 2: (22050, 24000, 16000), 0: (11025, 12000, 8000)}
+
+
+def _mp3_duration(data: bytes) -> float | None:
+    """Length of an MP3 in seconds, from its frame headers (no audio library needed). Counts
+    every frame, so it's right for VBR too; a Xing/Info header frame holds no audio and is skipped."""
+    i = 0
+    if data[:3] == b"ID3" and len(data) >= 10:  # skip an ID3v2 tag (its size is syncsafe)
+        i = 10 + (data[6] << 21 | data[7] << 14 | data[8] << 7 | data[9]) + (10 if data[5] & 0x10 else 0)
+    samples = rate = 0
+    while i + 4 <= len(data):
+        b1, b2 = data[i + 1], data[i + 2]
+        ver, layer, kbps_i, rate_i = b1 >> 3 & 3, b1 >> 1 & 3, b2 >> 4, b2 >> 2 & 3
+        if data[i] != 0xFF or b1 & 0xE0 != 0xE0 or ver == 1 or layer != 1 or kbps_i in (0, 15) or rate_i == 3:
+            if samples:
+                break  # trailing ID3v1 tag or junk after the last frame
+            i += 1  # still looking for the first frame
+            continue
+        rate = _MP3_RATES[ver][rate_i]
+        per_frame = 1152 if ver == 3 else 576
+        size = per_frame // 8 * _MP3_KBPS[1 if ver == 3 else 2][kbps_i] * 1000 // rate + (b2 >> 1 & 1)
+        if not (samples == 0 and (b"Xing" in data[i + 4:i + 48] or b"Info" in data[i + 4:i + 48])):
+            samples += per_frame
+        i += size
+    return round(samples / rate, 3) if samples else None
+
+
+def _voicestudio(text: str, voice: str, out: Path) -> dict | None:
+    audio = _vs_post("/v1/audio/speech", json.dumps({
+        "model": settings.voicestudio_model, "input": text, "voice": voice,
+        "response_format": "mp3", "language": "en"}).encode(), "application/json")
+    out.write_bytes(audio)
+    # time the words by transcribing the take (WhisperX aligns words to ±10-30 ms). It drops some
+    # numbers and lone letters ("of Ay, which is three, three" came back "of , which is ."), even
+    # with the script as a prompt; those words are interpolated between their timed neighbours.
+    body, ctype = _multipart([("model", "whisper-1"), ("language", "en"), ("response_format", "verbose_json"),
+                              ("timestamp_granularities[]", "word")], (out.name, audio, "audio/mpeg"))
+    try:
+        data = json.loads(_vs_post("/v1/audio/transcriptions", body, ctype))
+    except (TTSError, ValueError):
+        # the audio is fine. Still return its length, so synthesize writes the sidecar and the cache
+        # serves this take next time instead of making a new one; empty starts make the frontend and
+        # export spread the words over the clip.
+        duration = _mp3_duration(audio)
+        return {"starts": [], "duration": duration} if duration else None
+    heard = [w for w in data.get("words") or [] if "start" in w]
+    duration = data.get("duration") or (heard[-1].get("end") if heard else None)
+    return {"starts": _heard_starts(text, heard), "duration": round(float(duration), 3) if duration else None,
+            "heard": data.get("text", "")}
 
 
 def _kokoro_tts(text: str, voice: str, out: Path) -> None:
