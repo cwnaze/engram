@@ -162,7 +162,7 @@ def test_wait_until_follows_the_wall_clock(monkeypatch):
     monkeypatch.setattr(lessons, "datetime", Clock)
     monkeypatch.setattr(lessons.time, "sleep", naps.append)
     lessons.wait_until(target)
-    assert naps == [30.0]  # one short nap, then the clock (lid opened 2h later) says it's time
+    assert naps == [5.0]  # one short nap (short, so a Stop lands soon), then the clock (lid opened 2h later) says it's time
 
 
 def test_group_key_unwraps_wikilinks():
@@ -357,3 +357,75 @@ def test_voicestudio_take_is_cached_when_transcription_fails(tmp_path, monkeypat
     again, cached = tts.synthesize("The heap property holds.", "voicestudio")
     assert (again, cached) == (path, timing)
     assert calls.count("/v1/audio/speech") == 1  # the second request reuses the take
+
+
+def test_youtube_only_video_skips_the_questions(tmp_path, monkeypatch):
+    """A YouTube-only video is a title, a goal and a video: no guided problems or practice."""
+    from types import SimpleNamespace as NS
+
+    import pytest
+
+    from engram import export, lessons, video
+    from engram.lessons import LessonStore
+    from engram.schema import Video
+    from tests.test_video import GOOD
+
+    with pytest.raises(ValueError):
+        Lesson(title="t", summary="s")  # an ordinary lesson still needs its questions
+    store = LessonStore(tmp_path)
+    monkeypatch.setattr(lessons, "store", store)
+    asked = []
+
+    def ask(system, prompt, model_cls=None, **kw):
+        asked.append(system)
+        return {"title": "Heaps: Why the Minimum Sits on Top", "summary": "You will be able to insert into a heap."}
+
+    monkeypatch.setattr(lessons, "_ask_json", ask)
+    monkeypatch.setattr(video, "make_video", lambda work, note, body, context, log=None, resume=False: (Video.model_validate(GOOD), {}))
+    monkeypatch.setattr(export, "reveals", lambda lesson, log=None: {})
+    vault = NS(read=lambda name: {"body": "# Heaps\nA heap keeps its minimum at the root.", "sections": []})
+    out = lessons.generate_youtube(vault, "Heaps")
+    assert asked == [lessons.YOUTUBE_SYSTEM]  # one small call to name it; the lesson SYSTEM never runs
+    assert out.youtube and out.video and not out.guided and not out.practice
+    assert store.get(out.id).title == "Heaps: Why the Minimum Sits on Top"
+    assert next(l for l in store.list() if l["id"] == out.id)["youtube"] is True
+
+
+def test_revise_applies_notes_then_reverifies(tmp_path, monkeypatch):
+    from engram import video
+    from engram.schema import Video
+    from tests.test_video import GOOD
+
+    base = Lesson.model_validate(json.loads((ROOT / "examples" / "demo-heap-insertion.json").read_text(encoding="utf-8")))
+    lesson = base.model_copy(update={"id": "rev", "video": Video.model_validate(GOOD)})
+    monkeypatch.setattr(video, "FILM", tmp_path)
+    seen = {}
+    monkeypatch.setattr(video, "_repair_whole", lambda v, asks: seen.setdefault("asks", asks) and v)
+    monkeypatch.setattr(video, "make_video", lambda work, note, body, context="", log=None, resume=False: (seen.setdefault("resume", resume) and work.video, {}))
+    out = video.revise(lesson, "Heaps", "body", "Slow down the swap\n\nLabel the root", scene=2)
+    assert seen["asks"] == ["Scene 2: The video's creator watched it and wants this changed: Slow down the swap",
+                            "Scene 2: The video's creator watched it and wants this changed: Label the root"]
+    assert seen["resume"] is True and out == lesson.video
+    assert (tmp_path / "rev" / "storyboard-1.json").exists()  # saved, so the verify loop starts from it
+
+
+def test_tutor_is_grounded_in_the_lesson_and_hides_practice_answers(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    import pytest
+
+    from engram import chat
+
+    lesson = Lesson.model_validate(json.loads((ROOT / "examples" / "demo-heap-insertion.json").read_text(encoding="utf-8")))
+    sent = {}
+    monkeypatch.setattr(chat.llm, "complete", lambda system, prompt, **kw: sent.update(system=system, prompt=prompt) or "  Sift it up.  ")
+    vault = NS(read=lambda name: {"body": "# Heaps\nInsert at the end, then sift up.", "sections": []})
+    lesson.source_note = "Heaps"
+    reply = chat.answer(lesson, [{"role": "user", "text": "Why sift up?"}], "practice", "Card: insert 2 into [3, 5]", vault)
+    assert reply == "Sift it up."
+    p = sent["prompt"]
+    assert "Insert at the end, then sift up." in p and lesson.guided[0].setup in p  # the note and the problems
+    assert "practice (On your own)" in p and "Card: insert 2 into [3, 5]" in p and p.rstrip().endswith("next reply only.")
+    assert "don't give the answer to the card they're on" in sent["system"]
+    with pytest.raises(ValueError):
+        chat.answer(lesson, [{"role": "assistant", "text": "hi"}])  # nothing asked

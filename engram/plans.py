@@ -25,7 +25,7 @@ from pydantic import BaseModel
 from . import lessons as lessons_mod
 from . import secretary
 from .config import settings
-from .schema import Exam, Plan
+from .schema import Exam, Plan, PlanLesson
 from .srs import srs
 from .vault import Vault
 from .writing import MATH_TEXT, WRITING
@@ -218,7 +218,8 @@ def resolve(plan: Plan) -> dict:
     for l in plan.lessons:
         stage = STAGES.get((plan.id, l.key)) or elsewhere.get(l.key, "")
         lessons.append({**l.model_dump(), "done": progress.get(l.lesson_id, []) if l.lesson_id else [],
-                        "has_video": _has_video(l.lesson_id) if l.lesson_id else plan.videos,
+                        "has_video": _has_video(l.lesson_id) if l.lesson_id else make_of(plan, l) != "questions",
+                        "make": make_of(plan, l),
                         "stage": stage,
                         "progress": lessons_mod.stage_progress(stage) if l.status == "generating" else 0})
     exam_date = parse_time(plan.exam.date) if plan.exam and plan.exam.date else None
@@ -229,7 +230,7 @@ def resolve(plan: Plan) -> dict:
         "exam_days": (exam_date.date() - today).days if exam_date else None,
         "cards": srs.plan_card_stats(plan.id),
         "secretary": bool(events) or secretary.status().get("connected", False),
-        "building": plan.id in BUILDING or bool(elsewhere),
+        "building": plan.id in BUILDING or bool(elsewhere) or any(p == plan.id for p, _ in ACTIVE),
         "regen": ({**REGEN[plan.id], "progress": lessons_mod.stage_progress(REGEN[plan.id]["stage"])} if plan.id in REGEN else None),
         "lesson_index": {k: v.lesson_id for k, v in lesson_by_key.items()},
     }
@@ -263,12 +264,25 @@ def close_finished_sessions(lesson_id: str | None = None) -> list[tuple[str, str
             lids = [ids.get(k) for k in s.lessons]
             if s.phase != "learn" or s.id in done or not lids or (lesson_id and lesson_id not in lids):
                 continue
-            # a lesson made with questions only has no video to watch
-            need = lambda lid: [p for p in phases if p != "visualize" or _has_video(lid)]
+            # a lesson made with questions only has no video to watch; a YouTube-only one is just its video
+            need = lambda lid: ["visualize"] if _is_youtube(lid) else [p for p in phases if p != "visualize" or _has_video(lid)]
             if all(lid and all(p in progress.get(lid, []) for p in need(lid)) for lid in lids):
                 srs.session_done(plan.id, s.id)
                 closed.append((plan.id, s.id))
     return closed
+
+
+def make_of(plan: Plan, entry: PlanLesson | None = None) -> str:
+    """What a plan lesson is made as: its own choice, else the plan's ("full" | "questions" | "youtube")."""
+    for m in ((entry.make if entry else ""), plan.make):
+        if m in ("full", "questions", "youtube"):
+            return m
+    return "full" if plan.videos else "questions"
+
+
+def _is_youtube(lesson_id: str) -> bool:
+    lesson = lessons_mod.store.get(lesson_id)
+    return bool(lesson and lesson.youtube)
 
 
 def _has_video(lesson_id: str) -> bool:
@@ -307,39 +321,62 @@ def _card_schedule(plan: Plan, key: str) -> tuple[datetime | None, datetime | No
 # ---------------------------------------------------------------- generation
 
 
-def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool = True) -> dict:
-    """Generate every lesson in the plan that isn't ready yet. Safe to re-run."""
+def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool = True, keys: list[str] | None = None) -> dict:
+    """Generate every lesson in the plan that isn't ready yet (or just `keys`). Safe to re-run, and
+    to run alongside another: a lesson already being made in this process is left to that run."""
     vault = Vault()
     with editing(plan_id) as plan:
-        todo = [l.key for l in plan.lessons if l.status in ("pending", "generating") or (retry_errors and l.status == "error")]
+        with _active_lock:
+            todo = [l.key for l in plan.lessons if (l.status in ("pending", "generating") or (retry_errors and l.status == "error"))
+                    and (keys is None or l.key in keys) and (plan_id, l.key) not in ACTIVE]
+            ACTIVE.update((plan_id, k) for k in todo)
         for l in plan.lessons:
             if l.key in todo:
                 l.status, l.error = "generating", ""
         context = plan.context
 
+    stop = STOPS.setdefault(plan_id, threading.Event())
+
     def one(key: str):
         plan = get(plan_id)
         spec = next(l for l in plan.lessons if l.key == key)
+        what = make_of(plan, spec)
+        lessons_mod.stop_with(stop)
         t0 = time.time()
         try:
             def stage(m: str) -> None:
+                if stop.is_set():  # the plan's own flag: storyboard batches log from worker threads too
+                    raise lessons_mod.Stopped("stopped")
                 STAGES[(plan_id, key)] = m
                 _live_write(plan_id)
-            lesson = lessons_mod.generate(vault, spec.note, spec.section, spec.focus, context, log=stage, video=plan.videos)
+
+            lessons_mod.check_stop()  # stopped before this lesson's turn came
+            if what == "youtube":
+                lesson = lessons_mod.generate_youtube(vault, spec.note, spec.section, spec.focus, context, log=stage)
+            else:
+                lesson = lessons_mod.generate(vault, spec.note, spec.section, spec.focus, context, log=stage, video=what == "full")
             lessons_mod.store.save(lesson)
-            due, deadline = _card_schedule(plan, key)
-            srs.add_cards(lesson.id, [c.model_dump() for c in lesson.practice], due=due, deadline=deadline, plan_id=plan_id)
+            if lesson.practice:
+                due, deadline = _card_schedule(plan, key)
+                srs.add_cards(lesson.id, [c.model_dump() for c in lesson.practice], due=due, deadline=deadline, plan_id=plan_id)
             with editing(plan_id) as p:
                 entry = next(l for l in p.lessons if l.key == key)
                 entry.lesson_id, entry.status = lesson.id, "ready"
             log(f"ready  {key}  {lesson.title}  ({time.time() - t0:.0f}s)")
+        except lessons_mod.Stopped:  # back to not made yet; its saved draft and storyboards stay for next time
+            with editing(plan_id) as p:
+                entry = next(l for l in p.lessons if l.key == key)
+                entry.status, entry.error = "pending", ""
+            log(f"stopped  {key}")
         except Exception as e:  # recorded on the plan; re-run to retry
             with editing(plan_id) as p:
                 entry = next(l for l in p.lessons if l.key == key)
                 entry.status, entry.error = "error", str(e)[:500]
             log(f"error  {key}  {spec.note} › {spec.section}: {e}")
         finally:
+            lessons_mod.stop_with(None)
             STAGES.pop((plan_id, key), None)
+            ACTIVE.discard((plan_id, key))
             _live_write(plan_id)
 
     try:
@@ -347,6 +384,10 @@ def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool 
             list(pool.map(one, todo))
     finally:
         _live_path(plan_id).unlink(missing_ok=True)
+        # the last run of this plan to finish clears its stop, so the next Make starts fresh
+        with _active_lock:
+            if not any(p == plan_id for p, _ in ACTIVE):
+                STOPS.pop(plan_id, None)
     plan = get(plan_id)
     return {"ready": sum(l.status == "ready" for l in plan.lessons), "errors": sum(l.status == "error" for l in plan.lessons), "total": len(plan.lessons)}
 
@@ -358,6 +399,22 @@ def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool 
 BUILDING: set[str] = set()
 # (plan id, lesson key) -> the step a lesson being generated is on
 STAGES: dict[tuple[str, str], str] = {}
+# (plan id, lesson key) of every lesson a run in this process is making, so a whole-unit run and a
+# single-lesson run never make the same lesson twice
+ACTIVE: set[tuple[str, str]] = set()
+_active_lock = threading.Lock()
+# plan id -> its stop flag while lessons of it are being made (stop() sets it)
+STOPS: dict[str, threading.Event] = {}
+
+
+def stop(plan_id: str) -> int:
+    """Stop making a plan's lessons: each lesson in progress stops at its next step (its saved work
+    is kept for next time) and the ones not started yet are skipped. Returns how many were going."""
+    with _active_lock:
+        going = sum(1 for p, _ in ACTIVE if p == plan_id)
+        if going:
+            STOPS.setdefault(plan_id, threading.Event()).set()
+    return going
 _live_lock = threading.Lock()
 
 
@@ -396,7 +453,7 @@ def _live_elsewhere(plan_id: str) -> dict[str, str]:
         return {}
 
 
-def create_unit(vault: Vault, note_name: str, unit: str = "", focus: str = "", videos: bool = True) -> Plan:
+def create_unit(vault: Vault, note_name: str, unit: str = "", focus: str = "", videos: bool = True, make: str = "") -> Plan:
     """A plan for a whole unit: one learn session per lecture (watch, guided, practice), then a
     unit test covering every lecture and a debrief. The unit is either `unit`, a unit heading of
     the hub `note_name`, or (with no `unit`) the note itself split by its lecture headings."""
@@ -423,6 +480,7 @@ def create_unit(vault: Vault, note_name: str, unit: str = "", focus: str = "", v
         course=str(meta.get("course") or meta.get("certification") or (note_name if note["hub"] else "")),
         kind="unit",
         videos=videos,
+        make=make,
         context=f"This lesson is one lecture of the unit \"{title}\". The unit's lectures, in order:\n{outline}\n"
                 "Teach this lecture's material fully; the learner has seen the lectures before it.",
         lessons=[PlanLesson(note=sp["note"], section=sp["section"], focus=focus) for sp in specs],
@@ -506,16 +564,16 @@ def write_unit_exam(plan_id: str) -> Exam:
     return import_exam(exam, plan_id)
 
 
-def build(plan_id: str, jobs: int = 2, log=print) -> dict:
+def build(plan_id: str, jobs: int = 2, log=print, keys: list[str] | None = None) -> dict:
     """Generate the plan's lessons and, for a unit without one yet, write its unit test
     alongside them (the test is written from the note, so it doesn't wait for the lessons)."""
     BUILDING.add(plan_id)
     try:
         plan = get(plan_id)
-        needs_exam = plan.kind == "unit" and any(s.phase == "exam" and not s.exam_id for s in plan.sessions)
+        needs_exam = plan.kind == "unit" and make_of(plan) != "youtube" and any(s.phase == "exam" and not s.exam_id for s in plan.sessions)
         with ThreadPoolExecutor(max_workers=1) as pool:
             exam = pool.submit(write_unit_exam, plan_id) if needs_exam else None
-            result = generate_pending(plan_id, jobs=jobs, log=log)
+            result = generate_pending(plan_id, jobs=jobs, log=log, keys=keys)
             if exam:
                 try:
                     result["exam"] = exam.result().id

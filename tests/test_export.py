@@ -106,3 +106,23 @@ def test_export_lays_out_checks_audio_and_captions(tmp_path, monkeypatch):
     assert "Here is a heap" in srt and "Pause the video" in srt and "The answer is B" in srt
     desc = (tmp_path / "exports" / "tiny" / "tiny-heap.txt").read_text(encoding="utf-8")
     assert desc.startswith("Tiny Heap\n\nA heap.")
+
+
+def test_sound_effects_land_on_the_video_events():
+    """The export's sound cues: each engine action's sound at its moment, the card's tick, the last
+    three seconds ticking down and the reveal's chime; a burst of the same sound plays once."""
+    from engram import sfx
+
+    events = [{"at": 0.0, "do": "section"}, {"at": 1.0, "do": "add", "kind": "node"}, {"at": 1.02, "do": "add", "kind": "node"},
+              {"at": 1.5, "do": "add", "kind": "arrow"}, {"at": 1.7, "do": "add", "kind": "caption"},
+              {"at": 2.0, "do": "unfocus"}, {"at": 2.5, "do": "param"}, {"at": 3.0, "do": "payoff"}]
+    checks = {"1": {"start": 10.0, "reveal_at": 20.0}}
+    assert sfx.cues(events, checks) == [(0.0, "whoosh"), (1.0, "knock"), (1.5, "draw"), (1.7, "tap"), (2.5, "ratchet"),
+                                        (3.0, "pop"), (10.1, "tick"), (17.0, "tock"), (18.0, "tock"), (19.0, "tock"), (20.0, "chime")]
+    # focus is frequent: its thump is spaced out so it never becomes a rhythm
+    focus = [{"at": t, "do": "focus"} for t in (0.0, 1.0, 2.0, 3.0, 6.0)]
+    assert [t for t, _ in sfx.cues(focus)] == [0.0, 3.0, 6.0]
+    assert sfx.ducked(0.0) == 1.0 and sfx.ducked(0.2) == sfx.DUCK  # full in a pause, subtle under speech
+    folder = sfx.ensure()
+    assert all((folder / f"{n}-{k}.wav").exists() for n in sfx.SOUNDS for k in range(sfx.TAKES))
+    assert set(sfx.MAP.values()) | set(sfx.CARD.values()) <= set(sfx.SOUNDS)

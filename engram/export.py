@@ -169,6 +169,37 @@ def spoken(beat) -> str:
     return beat.narration
 
 
+def _mix_sfx(track, events: list[dict], checks: dict, seed: str) -> None:
+    """Add the video's sound effects to the soundtrack in place (a take of each, chosen with a fixed
+    seed so a re-export sounds the same)."""
+    import wave
+
+    import numpy as np
+
+    from . import sfx
+
+    folder = sfx.ensure()
+    cache: dict[str, list] = {}
+
+    def take(name: str, k: int):
+        key = f"{name}-{k}"
+        if key not in cache:
+            with wave.open(str(folder / f"{key}.wav")) as w:
+                cache[key] = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768
+        return cache[key]
+
+    rng = random.Random(seed)
+    voice = track.copy()  # the narration alone: each sound ducks under it where it's speaking
+    for at, name in sfx.cues(events, checks):
+        i = int(at * RATE)
+        if not 0 <= i < len(track):
+            continue
+        around = voice[max(0, i - RATE // 20) : i + RATE // 6]
+        level = float(np.sqrt(np.mean(around ** 2))) if len(around) else 0.0
+        s = take(name, rng.randrange(sfx.TAKES)) * sfx.GAIN.get(name, 0.15) * sfx.ducked(level)
+        track[i : i + len(s)] += s[: len(track) - i]
+
+
 # ---------------------------------------------------------------- captions and chapters
 
 
@@ -227,7 +258,8 @@ def _slug(s: str) -> str:
 
 
 def export(lesson_id: str, provider: str | None = None, gender: str = "female", log=print,
-           progress=lambda pct: None, *, output_root: Path | None = None) -> dict:
+           progress=lambda pct: None, *, output_root: Path | None = None, theme: str = "night",
+           sound_effects: bool = True) -> dict:
     """Render the lesson to EXPORTS/<id>/<title>.mp4 (+ .srt captions, + a description with chapters)."""
     import numpy as np
     from playwright.sync_api import sync_playwright
@@ -264,6 +296,7 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
     draft = DRAFTS / f"{token}.json"
     draft.write_text(json.dumps({"id": f"draft-{token}", "title": lesson.title, "summary": "",
                                  "video": video.model_dump(exclude_none=True),
+                                 "theme": theme if theme in ("night", "paper") else "night",
                                  "export": {"timings": timings, "checks": film_checks}}), encoding="utf-8")
     out_dir = (output_root or EXPORTS) / lesson.id
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -279,7 +312,7 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
             err = page.evaluate("window.__filmError")
             if err:
                 raise ExportError(f"the film page failed: {err[:300]}")
-            info = page.evaluate("({duration: __film.duration, beats: __film.beats, checks: __film.checks})")
+            info = page.evaluate("({duration: __film.duration, beats: __film.beats, checks: __film.checks, events: __film.events})")
             duration = info["duration"]
 
             # 3. the soundtrack: each clip at its moment on the film's clock
@@ -300,6 +333,8 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
                 place(f"reveal.{si}", c["reveal_at"])
                 cues += _cues(checks[int(si)]["ask"], c["start"] + 0.4, c["start"] + 0.4 + voiced[f"ask.{si}"]["duration"], [])
                 cues += _cues(checks[int(si)]["reveal"], c["reveal_at"], c["reveal_at"] + voiced[f"reveal.{si}"]["duration"], [])
+            if sound_effects:  # the player's sounds, on the same events
+                _mix_sfx(track, info.get("events") or [], info["checks"] or {}, lesson.id)
             peak = float(np.abs(track).max() or 1)
             if peak > 0.98:
                 track *= 0.98 / peak
@@ -350,7 +385,7 @@ def unit_archive(plan_id: str) -> Path:
     return EXPORTS / "units" / f"{plan_id}.youtube.zip"
 
 
-def export_unit_videos(plan, voice: str, gender: str, job: dict) -> None:
+def export_unit_videos(plan, voice: str, gender: str, job: dict, theme: str = "night", sound_effects: bool = True) -> None:
     archive = unit_archive(plan.id)
     archive.parent.mkdir(parents=True, exist_ok=True)
     count = len(plan.lessons)
@@ -362,7 +397,7 @@ def export_unit_videos(plan, voice: str, gender: str, job: dict) -> None:
                 prefix = f"Lecture {index + 1} of {count}"
                 job["stage"] = prefix
                 job["pct"] = round(100 * index / count)
-                result = export(entry.lesson_id, voice, gender, output_root=work,
+                result = export(entry.lesson_id, voice, gender, output_root=work, theme=theme, sound_effects=sound_effects,
                                 log=lambda msg: job.update(stage=f"{prefix} · {msg}"),
                                 progress=lambda pct: job.update(pct=round((index * 100 + pct) / count)))
                 for key in ("mp4", "srt", "description"):

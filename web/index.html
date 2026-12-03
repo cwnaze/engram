@@ -20,7 +20,7 @@
   <aside class="sidebar">
     <a class="brand" href="#/"><span class="brand-mark" aria-hidden="true"></span>engram</a>
     <a class="review-link" href="#/review">Review <span id="review-count" class="badge"></span></a>
-    <div class="side-section" id="plans-section" hidden>
+    <div class="side-section pane" id="plans-section" data-pane="plans" hidden>
       <div class="side-label">Study plans</div>
       <nav id="plan-list" class="lesson-list"></nav>
     </div>
@@ -28,7 +28,8 @@
       <div class="side-label">Generating</div>
       <nav id="job-list" class="lesson-list" aria-live="polite"></nav>
     </div>
-    <div class="side-section">
+    <div class="side-split" role="separator" aria-orientation="horizontal" aria-label="Resize sections" tabindex="0"></div>
+    <div class="side-section pane" id="lessons-section" data-pane="lessons">
       <div class="lesson-list-head">
         <div class="side-label">Lessons</div>
         <button id="import-lessons" class="btn ghost small" type="button" disabled>Import lessons or units</button>
@@ -36,12 +37,14 @@
       </div>
       <nav id="lesson-list" class="lesson-list"></nav>
     </div>
-    <div class="side-section grow">
+    <div class="side-split" role="separator" aria-orientation="horizontal" aria-label="Resize sections" tabindex="0"></div>
+    <div class="side-section pane" id="vault-section" data-pane="vault">
       <div class="side-label">Vault</div>
       <input id="search" class="input search" type="search" placeholder="Filter notes…" aria-label="Filter notes">
       <nav id="tree" class="tree"></nav>
     </div>
     <footer id="status" class="status"></footer>
+    <div class="side-resize" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" title="Drag to resize · double-click to reset" tabindex="0"></div>
   </aside>
   <main id="main" class="main" tabindex="-1"></main>
   <script type="module" src="app.js"></script>

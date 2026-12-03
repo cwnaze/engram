@@ -184,8 +184,10 @@ def test_hub_units(unit_vault):
     assert units[0]["lessons"] == [{"note": "PHY L1", "section": ""}, {"note": "PHY L2", "section": ""}]
     assert units[1]["lessons"][1:] == [{"note": "M5 — Heaps", "section": "L1 — Priority Queues"},
                                        {"note": "M5 — Heaps", "section": "L2 — Binary Heap Properties"}]
-    # a hub with no unit headings: each linked module note is a unit
-    assert [u["title"] for u in hub_units(unit_vault, "## Modules\n1. [[M5 — Heaps]]\n2. [[PHY L1]]\n")] == ["M5 — Heaps"]
+    # a hub with no unit headings: the class is one unit, each module note one lesson (a note
+    # without lectures, like PHY L1 here, isn't a module)
+    assert hub_units(unit_vault, "## Modules\n1. [[M5 — Heaps]]\n2. [[PHY L1]]\n") == \
+        [{"title": "All lessons", "flat": True, "lessons": [{"note": "M5 — Heaps", "section": ""}]}]
 
     plan = plans.create_unit(unit_vault, "PHY", "Unit 1 — Kinematics")
     assert plan.title == "PHY · Unit 1 — Kinematics" and plan.course == "PHY"
@@ -276,3 +278,33 @@ def test_progress_of_a_generation_in_another_process_shows(tmp_path, monkeypatch
     plans.STAGES.pop(("p1", "l2"))
     plans._live_write("p1")
     assert not (tmp_path / ".p1.live.json").exists()
+
+
+def test_stopping_a_unit_puts_its_lessons_back(unit_vault, monkeypatch):
+    """Stop: the lesson being made stops at its next step and goes back to not made yet (not
+    failed), the ones still waiting are skipped, and the next Make starts fresh."""
+    import threading
+    import time
+
+    from engram import plans
+
+    plan = plans.create_unit(unit_vault, "M5 — Heaps")
+    monkeypatch.setattr(plans, "Vault", lambda *a, **k: unit_vault)
+    started = threading.Event()
+
+    def slow(vault, note, section, focus, context, log, video=True):
+        started.set()
+        while True:  # a long video: logs a step now and then until stopped
+            log("Rendering and checking the video (round 1)")
+            time.sleep(0.02)
+
+    monkeypatch.setattr(plans.lessons_mod, "generate", slow)
+    run = threading.Thread(target=plans.generate_pending, args=(plan.id,), kwargs={"jobs": 1, "log": lambda m: None})
+    run.start()
+    assert started.wait(5)
+    assert plans.stop(plan.id) == 2  # one in progress, one waiting its turn
+    run.join(5)
+    assert not run.is_alive()
+    assert [l.status for l in plans.get(plan.id).lessons] == ["pending", "pending"]
+    assert plan.id not in plans.STOPS and not any(p == plan.id for p, _ in plans.ACTIVE)
+    assert plans.stop(plan.id) == 0  # nothing left to stop

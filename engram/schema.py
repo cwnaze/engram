@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 VisualKind = Literal["title", "text", "list", "equation", "code", "array", "tree", "graph", "compare", "callout"]
 
@@ -120,8 +120,16 @@ class Lesson(BaseModel):
     source_section: str = ""
     video: Optional[Video] = None  # when present, phase 1 plays this instead of `visualize`
     visualize: list[Scene] = []
-    guided: list[GuidedExercise] = Field(min_length=1)
-    practice: list[Card] = Field(min_length=1)
+    # a video made only to publish on YouTube: no guided problems or practice (see lessons.generate_youtube)
+    youtube: bool = False
+    guided: list[GuidedExercise] = []
+    practice: list[Card] = []
+
+    @model_validator(mode="after")
+    def _has_questions(self):
+        if not self.youtube and (not self.guided or not self.practice):
+            raise ValueError("a lesson needs at least one guided problem and one practice card")
+        return self
 
 
 # ---------------------------------------------------------------- study plans
@@ -137,6 +145,9 @@ class PlanLesson(BaseModel):
     lesson_id: str = ""
     status: Literal["pending", "generating", "ready", "error"] = "pending"
     error: str = ""
+    # what to make: "full" (lesson + video), "questions" (no video), "youtube" (only the video);
+    # empty means the plan's choice (Plan.make)
+    make: str = ""
 
 
 class Session(BaseModel):
@@ -167,6 +178,7 @@ class Plan(BaseModel):
     # Conventions, traps, and calibration notes passed into every lesson this plan generates.
     context: str = ""
     videos: bool = True  # False: its lessons are made with questions only (a video can be added later)
+    make: str = ""  # "full" | "questions" | "youtube" for every lesson; empty means by `videos`
     lessons: list[PlanLesson] = []
     sessions: list[Session] = []
     created: str = ""

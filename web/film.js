@@ -42,6 +42,7 @@ export async function mountFilm() {
   const id = decodeURIComponent(location.hash.slice(1));
   const url = id.startsWith("draft-") ? `/api/drafts/${encodeURIComponent(id.slice(6))}` : `/api/lessons/${encodeURIComponent(id)}`;
   const lesson = await (await fetch(url)).json();
+  document.documentElement.dataset.vtheme = lesson.theme === "paper" ? "paper" : "night";
   await document.fonts.ready;
   await mathReady();
   for (let i = 0; i < 50 && !window.katex && !window.MathJax?.tex2svg; i++) await new Promise((r) => setTimeout(r, 50));
@@ -90,10 +91,10 @@ function texHtml(text) {
 // The pause-and-think card for an exported video, drawn over the canvas and driven by the film's
 // clock (no CSS animation: every frame is a seek). Up for the hold with a countdown, then the right
 // choice turns green and each wrong one dims with its reason.
-function checkOverlay(host, checks) {
+export function checkOverlay(host, checks) {
   const root = document.createElement("div");
   root.className = "x-check";
-  host.style.position = "relative";
+  if (getComputedStyle(host).position === "static") host.style.position = "relative";
   host.append(root);
   let shown = null;
   const ease = (x) => 1 - Math.pow(1 - Math.min(1, Math.max(0, x)), 3);
@@ -115,12 +116,14 @@ function checkOverlay(host, checks) {
       timer: root.querySelector(".x-timer"), items: [...root.querySelectorAll(".x-choice")] };
   }
   return {
+    remove() { root.remove(); },
     at(t) {
       const hit = Object.entries(checks).find(([, c]) => t >= c.start && t < c.end);
       if (!hit) { root.style.display = "none"; return; }
       const [si, c] = hit;
       if (shown?.si !== si) build(si, c);
       root.style.display = "";
+      root.style.setProperty("--x-scale", String(host.clientWidth / 1920 || 1));
       const k = ease((t - c.start) / 0.45), out = ease((c.end - t) / 0.35);
       root.style.opacity = String(Math.min(k, out));
       shown.card.style.transform = `translateY(${(1 - k) * 40}px)`;

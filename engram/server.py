@@ -20,7 +20,7 @@ from pydantic import BaseModel, ValidationError
 from . import export as exporter
 from . import llm, plans, secretary, tts
 from .config import ROOT, settings
-from .lessons import add_video, generate, grade, more_practice, slug, stage_progress, store
+from .lessons import add_video, generate, generate_youtube, grade, more_practice, revise_video, slug, stage_progress, store
 from .schema import Exam, Lesson, Plan
 from .srs import GRADES, srs
 from . import profile as vault_profile
@@ -63,6 +63,7 @@ def _seed_examples() -> None:
 
 _seed_examples()
 tts.warm()
+threading.Thread(target=lambda: __import__("engram.sfx", fromlist=["ensure"]).ensure(), daemon=True).start()
 
 
 def _run_job(fn, *args, meta: dict | None = None, with_status: bool = False) -> str:
@@ -81,6 +82,27 @@ def _run_job(fn, *args, meta: dict | None = None, with_status: bool = False) -> 
 
     threading.Thread(target=work, daemon=True).start()
     return job_id
+
+
+@app.get("/api/sfx")
+def sfx_manifest():
+    """The video sound effects: which engine event plays which sound, and the files."""
+    from . import sfx
+
+    sfx.ensure()
+    return sfx.manifest()
+
+
+@app.get("/api/sfx/{name}")
+def sfx_file(name: str):
+    from . import sfx
+
+    if not re.fullmatch(r"[a-z-]+-\d\.wav", name):
+        raise HTTPException(404, "no such sound")
+    path = sfx.ensure() / name
+    if not path.is_file():
+        raise HTTPException(404, "no such sound")
+    return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "max-age=86400"})
 
 
 @app.get("/api/status")
@@ -225,8 +247,12 @@ def active_jobs():
     page that was elsewhere can still tell the learner it's ready)."""
     cutoff = time.time() - 600
     out = []
+    live_plans = {p.id for p in plans.all_plans()}
     for jid, j in list(jobs.items()):
         if not j.get("meta") or (j["status"] != "running" and j.get("ended", 0) < cutoff):
+            continue
+        # a finished job for a plan that was deleted since has nothing left to show
+        if j["status"] != "running" and j["meta"].get("plan") and j["meta"]["plan"] not in live_plans:
             continue
         unit = _unit_counts(j)
         out.append({"id": jid, **j["meta"], "status": j["status"], "stage": j.get("stage", ""),
@@ -236,7 +262,7 @@ def active_jobs():
 
 def _unit_counts(j: dict) -> dict:
     """For a unit build: how many lessons are ready, and whether any is paused for the limit."""
-    if not j["meta"].get("plan") or j["status"] != "running" or j["meta"].get("kind") in ("regen", "unit-export"):
+    if not j["meta"].get("plan") or j["status"] != "running" or j["meta"].get("kind") in ("regen", "unit-export", "plan-lesson"):
         return {}
     try:
         ls = plans.resolve(plans.get(j["meta"]["plan"]))["lessons"]
@@ -266,20 +292,78 @@ class NewUnit(BaseModel):
     unit: str = ""
     focus: str = ""
     video: bool = True  # False: every lecture with questions only
+    make: str = ""  # "full" | "questions" | "youtube" (overrides `video`)
+    generate: bool = True  # False: set the unit up; its lessons are made one at a time from its page
 
 
 @app.post("/api/units")
 def create_unit(req: NewUnit):
     """A whole unit note: a plan with a lesson per lecture and a unit test, built in the background."""
+    # the same unit again (e.g. picking more lessons of a class with no units) reuses its plan
+    title = f"{req.note} · {req.unit}" if req.unit else req.note
+    same = next((p for p in plans.all_plans() if p.kind == "unit" and p.title == title), None)
+    if same is not None and not req.generate:
+        return {"plan": same.id, "existing": True}
     try:
-        plan = plans.create_unit(_vault(), req.note, req.unit, req.focus, videos=req.video)
+        plan = plans.create_unit(_vault(), req.note, req.unit, req.focus, videos=req.video and req.make != "questions", make=req.make)
     except KeyError:
         raise HTTPException(404, "note not found")
     except ValueError as e:
         raise HTTPException(400, str(e))
+    if not req.generate:
+        return {"plan": plan.id}
     plans.BUILDING.add(plan.id)  # before the thread starts, so the plan page opens already polling
     _run_job(plans.build, plan.id, settings.jobs, lambda m: None, meta={"kind": "unit", "title": plan.title, "note": req.note, "plan": plan.id})
     return {"plan": plan.id}
+
+
+@app.post("/api/plans/{plan_id}/stop")
+def stop_plan(plan_id: str):
+    """Stop making this unit's lessons (each stops at its next step; nothing made so far is lost)."""
+    _plan(plan_id)
+    if not plans.stop(plan_id):
+        raise HTTPException(400, "Nothing in this unit is being made right now.")
+    return {"ok": True}
+
+
+class MakeLessons(BaseModel):
+    keys: list[str]  # the lessons picked on the unit page
+    make: str = ""  # "full" | "questions" | "youtube"; empty: the unit's choice
+
+
+@app.post("/api/plans/{plan_id}/make")
+def make_plan_lessons(plan_id: str, req: MakeLessons):
+    """Make the lessons picked on a unit's page, all as one kind (a full lesson, questions only, or
+    only the YouTube video). Picking every lesson also writes the unit test."""
+    p = _plan(plan_id)
+    if req.make and req.make not in ("full", "questions", "youtube"):
+        raise HTTPException(400, "make is full, questions or youtube")
+    if plans.STOPS.get(plan_id) and plans.STOPS[plan_id].is_set():
+        raise HTTPException(409, "This unit is still stopping; try again in a moment.")
+    todo = [l.key for l in p.lessons if l.key in req.keys and l.status != "ready" and (plan_id, l.key) not in plans.ACTIVE]
+    if not todo:
+        raise HTTPException(400, "Pick at least one lesson that isn't made yet.")
+    if req.make:
+        with plans.editing(plan_id) as plan:
+            for l in plan.lessons:
+                if l.key in todo:
+                    l.make = req.make
+    everything = all(l.status == "ready" or l.key in todo for l in p.lessons)
+    names = [l.section or l.note for l in p.lessons if l.key in todo]
+    title = p.title if everything else (names[0] if len(names) == 1 else f"{len(names)} lessons · {p.title}")
+    run = (lambda: plans.build(plan_id, jobs=settings.jobs, log=lambda m: None, keys=todo)) if everything else \
+        (lambda: plans.generate_pending(plan_id, jobs=settings.jobs, log=lambda m: None, keys=todo))
+    job_id = _run_job(run, meta={"kind": "plan-lesson", "title": title, "note": p.lessons[0].note if p.lessons else "", "plan": plan_id})
+    return {"job": job_id, "making": todo}
+
+
+@app.delete("/api/jobs/{job_id}")
+def dismiss_job(job_id: str):
+    """Hide a finished job (a failed one stays in the sidebar until dismissed or ten minutes pass)."""
+    j = jobs.get(job_id)
+    if j and j["status"] != "running":
+        jobs.pop(job_id, None)
+    return {"ok": True}
 
 
 @app.get("/api/jobs/{job_id}")
@@ -450,6 +534,85 @@ def set_position(lesson_id: str, req: Position):
     return {"ok": True}
 
 
+class ChatReq(BaseModel):
+    messages: list[dict]  # [{role: "user" | "assistant", text}]
+    phase: str = ""  # visualize | guided | practice
+    screen: str = ""  # what the learner sees right now
+
+
+@app.post("/api/lessons/{lesson_id}/chat")
+def lesson_chat(lesson_id: str, req: ChatReq):
+    """The lesson tutor: a reply to the learner's question about this lesson's material."""
+    from . import chat
+
+    lesson = _lesson(lesson_id)
+    try:
+        return {"reply": chat.answer(lesson, req.messages, req.phase, req.screen, _vault())}
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except llm.LimitError as e:
+        raise HTTPException(429, "The Claude usage limit is reached; the tutor can answer again once it resets.") from e
+    except llm.LLMError as e:
+        raise HTTPException(502, f"The tutor couldn't answer: {str(e)[:200]}") from e
+
+
+class NewYouTube(BaseModel):
+    note: str
+    section: str = ""
+    focus: str = ""
+
+
+@app.post("/api/youtube")
+def create_youtube(req: NewYouTube):
+    """Just a video for YouTube: no guided problems or practice. Preview it, revise it, then render it."""
+    job_id = ""
+
+    def work():
+        stage = lambda m: jobs[job_id].__setitem__("stage", m)
+        lesson = generate_youtube(_vault(), req.note, req.section, req.focus, log=stage)
+        return {"id": lesson.id, "title": lesson.title}
+
+    job_id = _run_job(work, meta={"kind": "lesson", "title": f"YouTube: {req.section or req.note}", "note": req.note})
+    return {"job": job_id}
+
+
+class Revision(BaseModel):
+    notes: str
+    scene: int | None = None  # 1-based; none means the whole video
+
+
+@app.post("/api/lessons/{lesson_id}/revise")
+def revise_lesson_video(lesson_id: str, req: Revision):
+    """Change a finished video from the creator's notes, then re-verify it."""
+    lesson = _lesson(lesson_id)
+    if not lesson.video:
+        raise HTTPException(400, "This lesson has no video to change.")
+    if not req.notes.strip():
+        raise HTTPException(400, "Say what should change.")
+    if req.scene is not None and not 1 <= req.scene <= len(lesson.video.scenes):
+        raise HTTPException(400, "No such scene.")
+    if any(j["status"] == "running" and (j.get("meta") or {}).get("kind") == "video" and j["meta"].get("lesson") == lesson_id for j in jobs.values()):
+        raise HTTPException(409, "This video is already being changed.")
+    job_id = ""
+
+    def work():
+        stage = lambda m: jobs[job_id].__setitem__("stage", m)
+        fresh = revise_video(_vault(), lesson, req.notes, req.scene, log=stage)
+        return {"id": fresh.id, "title": fresh.title}
+
+    job_id = _run_job(work, meta={"kind": "video", "title": f"Changing: {lesson.title}", "note": lesson.source_note, "lesson": lesson_id})
+    return {"job": job_id}
+
+
+@app.get("/api/lessons/{lesson_id}/reveals")
+def lesson_reveals(lesson_id: str):
+    """What the YouTube export says and shows at each quick check (written once, then cached)."""
+    lesson = _lesson(lesson_id)
+    if not lesson.video:
+        return {}
+    return {str(si): c for si, c in exporter.reveals(lesson, log=lambda m: None).items()}
+
+
 @app.post("/api/lessons/{lesson_id}/video")
 def make_lesson_video(lesson_id: str):
     """Make the video for a lesson made with questions only (in the background, like a new lesson)."""
@@ -474,6 +637,8 @@ def make_lesson_video(lesson_id: str):
 class ExportReq(BaseModel):
     voice: str = ""  # a narration provider; default: VoiceStudio while it's running, else the default voice
     gender: str = "female"
+    theme: str = "night"  # the video look: "night" (dark serif) or "paper" (light)
+    sound_effects: bool = True  # whooshes, ticks and chimes on the video's events
 
 
 @app.get("/api/lessons/{lesson_id}/export/engram")
@@ -500,7 +665,7 @@ def export_lesson(lesson_id: str, req: ExportReq):
 
     def work(job):
         exporter.export(lesson_id, voice, req.gender, log=lambda m: job.__setitem__("stage", m),
-                        progress=lambda p: job.__setitem__("pct", p))
+                        progress=lambda p: job.__setitem__("pct", p), theme=req.theme, sound_effects=req.sound_effects)
         return {"id": lesson_id, "title": f"{lesson.title} (video)", "files": _export_files(lesson_id)}
 
     job_id = _run_job(work, meta={"kind": "export", "title": f"Exporting {lesson.title}", "note": lesson.source_note, "lesson": lesson_id},
@@ -523,7 +688,7 @@ def export_unit_youtube(plan_id: str, req: ExportReq):
         raise HTTPException(400, str(e)) from e
 
     def work(job):
-        exporter.export_unit_videos(plan, voice, req.gender, job)
+        exporter.export_unit_videos(plan, voice, req.gender, job, theme=req.theme, sound_effects=req.sound_effects)
         return {"title": plan.title, "files": unit_exports(plan_id)}
 
     job_id = _run_job(work, with_status=True, meta={"kind": "unit-export", "plan": plan_id,
@@ -552,7 +717,13 @@ def _export_files(lesson_id: str) -> list[dict]:
     d = exporter.EXPORTS / lesson_id
     kinds = {".mp4": "Video", ".srt": "Captions", ".txt": "Description + chapters"}
     files = sorted((p for p in d.glob("*") if p.suffix in kinds), key=lambda p: list(kinds).index(p.suffix)) if d.exists() else []
-    return [{"name": p.name, "label": kinds[p.suffix], "url": f"/api/lessons/{lesson_id}/exports/{p.name}", "bytes": p.stat().st_size} for p in files]
+    # a render older than the lesson (its video was revised since) is out of date
+    try:
+        changed = store._path(lesson_id).stat().st_mtime
+    except (OSError, AttributeError):
+        changed = 0
+    return [{"name": p.name, "label": kinds[p.suffix], "url": f"/api/lessons/{lesson_id}/exports/{p.name}", "bytes": p.stat().st_size,
+             "stale": p.stat().st_mtime < changed} for p in files]
 
 
 @app.get("/api/lessons/{lesson_id}/exports")

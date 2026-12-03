@@ -1,0 +1,79 @@
+// Position visible text in screen coordinates, then convert the displacement back to SVG
+// coordinates. Animation owns the content transforms; layout owns only the enclosing group.
+export function placeLabels(labels, frame, gap) {
+  const groups = new Map();
+  const visible = new Map();
+  function shown(el) {
+    if (!el || el.tagName === "BODY") return true;
+    if (!visible.has(el)) visible.set(el, el.style?.opacity !== "0" && el.style?.visibility !== "hidden" && shown(el.parentElement));
+    return visible.get(el);
+  }
+  for (const item of labels) {
+    const { layer, content, key, priority } = item;
+    if (!shown(content)) continue;
+    const visual = key.type === "math" ? content.querySelector(".m-math") : content;
+    const r = (visual || content).getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    const m = layer.parentNode.getScreenCTM();
+    if (!m || Math.abs(m.a * m.d - m.b * m.c) < 1e-8) continue;
+    const x = r.left - m.a * item.dx - m.c * item.dy;
+    const y = r.top - m.b * item.dx - m.d * item.dy;
+    if (x >= frame.right || x + r.width <= frame.left || y >= frame.bottom || y + r.height <= frame.top) continue;
+    let group = groups.get(key);
+    if (!group) {
+      group = { left: x, top: y, right: x + r.width, bottom: y + r.height, priority, parts: [] };
+      groups.set(key, group);
+    }
+    group.left = Math.min(group.left, x);
+    group.top = Math.min(group.top, y);
+    group.right = Math.max(group.right, x + r.width);
+    group.bottom = Math.max(group.bottom, y + r.height);
+    group.parts.push({ item, m, x, y, width: r.width, height: r.height, shift: 0 });
+  }
+
+  const occupied = [];
+  for (const box of [...groups.values()].sort((a, b) => a.priority - b.priority)) {
+    if (box.parts[0].item.key.type === "math" && box.parts.length > 1) {
+      // During a rearrangement, or when a changed glyph overhangs its advance,
+      // keep terms on their own baseline and reserve their actual painted width.
+      const ordered = [...box.parts].sort((a, b) => a.x - b.x);
+      for (let i = 1; i < ordered.length; i++) {
+        const part = ordered[i];
+        for (const prev of ordered.slice(0, i)) {
+          if (prev.y + prev.height <= part.y || part.y + part.height <= prev.y) continue;
+          part.shift = Math.max(part.shift, prev.x + prev.shift + prev.width - part.x);
+        }
+        box.right = Math.max(box.right, part.x + part.shift + part.width);
+      }
+    }
+    const width = box.right - box.left, height = box.bottom - box.top;
+    const fits = (x, y) => occupied.every((b) => x >= b.right + gap || x + width <= b.left - gap ||
+      y >= b.bottom + gap || y + height <= b.top - gap);
+    let left = box.left, top = box.top;
+    if (!fits(left, top)) {
+      // A nearest free rectangle touches an obstacle or the frame on at least one axis.
+      const xs = [left, frame.left, frame.right - width], ys = [top, frame.top, frame.bottom - height];
+      for (const b of occupied) {
+        xs.push(b.left - gap - width, b.right + gap);
+        ys.push(b.top - gap - height, b.bottom + gap);
+      }
+      let best = Infinity;
+      for (const x of xs) {
+        if (x !== box.left && (x < frame.left || x + width > frame.right + 0.01)) continue;
+        for (const y of ys) {
+          if (y < frame.top || y + height > frame.bottom + 0.01) continue;
+          const cost = (x - box.left) ** 2 + (y - box.top) ** 2;
+          if (cost < best && fits(x, y)) { left = x; top = y; best = cost; }
+        }
+      }
+    }
+    occupied.push({ left, top, right: left + width, bottom: top + height });
+    for (const { item, m, shift } of box.parts) {
+      const x = left - box.left + shift, y = top - box.top, det = m.a * m.d - m.b * m.c;
+      const dx = (m.d * x - m.c * y) / det, dy = (m.a * y - m.b * x) / det;
+      if (Math.abs(dx - item.dx) + Math.abs(dy - item.dy) < 0.001) continue;
+      item.layer.setAttribute("transform", `translate(${dx} ${dy})`);
+      item.dx = dx; item.dy = dy;
+    }
+  }
+}

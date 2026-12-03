@@ -1,0 +1,42 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { placeLabels } from "../web/label-layout.js";
+
+const frame = { left: 0, top: 0, right: 500, bottom: 300 };
+function label(left, top, width, key, priority = 1) {
+  const matrix = { a: 2, b: 0, c: 0, d: 2 };
+  const layer = { parentNode: { getScreenCTM: () => matrix }, setAttribute() {} };
+  const content = {
+    style: {}, querySelector: () => null,
+    getBoundingClientRect() {
+      return { left: left + item.dx * 2, top: top + item.dy * 2, width, height: 25 };
+    },
+  };
+  const item = { content, layer, priority, key, dx: 0, dy: 0 };
+  return item;
+}
+
+test("tags clear anchored text and retain their position across repeated seeks", () => {
+  const fixed = label(100, 100, 176, {}, 0);
+  const tag = label(110, 100, 105, {}, 2);
+  placeLabels([tag, fixed], frame, 8);
+  const displacement = tag.dy;
+  assert.equal(Math.abs(displacement * 2), 33);
+  assert.equal(fixed.dy, 0);
+  placeLabels([tag, fixed], frame, 8);
+  assert.equal(tag.dy, displacement);
+  fixed.content.style.opacity = "0";
+  placeLabels([tag, fixed], frame, 8);
+  assert.equal(tag.dy, 0);
+});
+
+test("overhanging math terms retain a common baseline and clear adjacent captions", () => {
+  const equation = { type: "math" };
+  const first = label(70, 80, 60, equation);
+  const next = label(120, 80, 30, equation);
+  const caption = label(140, 80, 70, {}, 2);
+  placeLabels([first, next, caption], frame, 8);
+  assert.equal(next.dx * 2, 10);
+  assert.equal(next.dy, first.dy);
+  assert.ok(caption.dx || caption.dy);
+});

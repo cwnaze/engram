@@ -2,11 +2,15 @@
 // action fires on its word (exact when the voice reports word timings), scenes end with a check.
 /* global gsap */
 import { Motion, estimateWords, actionTimes, POST_REVEAL } from "./motion.js";
-import { buildFilm } from "./film.js";
+import { buildFilm, checkOverlay } from "./film.js";
+import { sfx, loadSfx, playSound, soundFor, cardSound } from "./sfx.js";
 import { toSpeech } from "./speech.js";
 
 export function runVideo(lesson, root, d) {
-  const { h, rich, shuffle, stripMd, narrator, onFinish, markDone, genderToggle, safeSet, VOICE_NAMES, resume, savePosition } = d;
+  const { h, rich, shuffle, stripMd, narrator, onFinish, markDone, genderToggle, safeSet, VOICE_NAMES, resume, savePosition, videoTheme, setVideoTheme } = d;
+  // youtube: {reveals, hold} plays each quick check the way the exported video does (a countdown,
+  // then the narrated answer) instead of asking the viewer to pick
+  const yt = d.youtube || null;
   const video = lesson.video;
   const flat = [];
   video.scenes.forEach((sc, si) => sc.beats.forEach((b, bi) => flat.push({ si, bi, b })));
@@ -14,6 +18,15 @@ export function runVideo(lesson, root, d) {
 
   const stage = h("div", { class: "video-stage" });
   const motion = new Motion(stage, video);
+  // sound effects on the engine's events while it plays (never while it fast-forwards to a seek)
+  loadSfx();
+  // under speech the sounds duck to a subtle pointer; in a pause they carry the moment
+  const talking = () => !narrator.muted && !!narrator.audio && !narrator.audio.paused;
+  const liveSfx = (action, kind) => { const s = soundFor(action, kind); if (s) playSound(s, narrator.rate, talking()); };
+  motion.sfx = liveSfx;
+  const sfxBtn = h("button", { class: "ctl small", "aria-pressed": String(sfx.enabled), title: "Sound effects", onclick: () => {
+    sfx.setEnabled(!sfx.enabled); sfxBtn.setAttribute("aria-pressed", String(sfx.enabled)); sfxBtn.textContent = sfx.enabled ? "♪ Sounds" : "♪ Off";
+  } }, sfx.enabled ? "♪ Sounds" : "♪ Off");
   const caption = h("p", { class: "caption", "aria-live": "polite" });
   const playBtn = h("button", { class: "ctl play", "aria-label": "Play", onclick: () => toggle() }, "▶");
   const prevBtn = h("button", { class: "ctl", "aria-label": "Previous", onclick: () => jump(idx - 1) }, "⏮");
@@ -26,21 +39,27 @@ export function runVideo(lesson, root, d) {
   // a lesson left partway through picks up at the beat it was on, quick-check answers included
   const resumeBeat = resume?.beat > 0 && resume.beat < flat.length ? resume.beat : 0;
   const overlay = h("button", { class: "stage-start", onclick: () => toggle() },
-    h("span", { class: "big-play" }, "▶"), h("span", {}, resumeBeat ? `Resume at scene ${flat[resumeBeat].si + 1} of ${video.scenes.length}` : "Start the lesson"),
+    h("span", { class: "big-play" }, "▶"), h("span", {}, resumeBeat ? `Resume at scene ${flat[resumeBeat].si + 1} of ${video.scenes.length}` : yt ? "Play the preview" : "Start the lesson"),
     h("span", { class: "muted small" }, `${video.scenes.length} scenes · ${VOICE_NAMES[narrator.provider] || narrator.provider}`));
   const restart = resumeBeat ? h("button", { class: "btn ghost small stage-restart", onclick: () => { savePosition?.(0); jump(0, true); } }, "Start over") : null;
   const checkScore = h("span", { class: "check-score" });
   const finish = h("div", { class: "stage-finish", hidden: true },
-    h("strong", {}, "You've seen it. Now do it."), checkScore,
-    h("button", { class: "btn primary", onclick: onFinish }, "Continue to guided practice →"),
+    h("strong", {}, yt ? "That's the whole video." : "You've seen it. Now do it."), checkScore,
+    onFinish ? h("button", { class: "btn primary", onclick: onFinish }, yt ? "Render it for YouTube →" : "Continue to guided practice →") : null,
     h("button", { class: "btn ghost", onclick: () => { finish.hidden = true; jump(0); play(); } }, "Watch again"));
   stage.append(overlay, finish);
   if (restart) stage.append(restart);
+  // the video's look (Night: dark serif; Paper: light sans). Switching redraws the page, and the
+  // saved watch position brings the learner back to where they were.
+  const themeBtn = videoTheme ? h("button", { class: "ctl small", title: "Switch the video's look", onclick: () => {
+    setVideoTheme(videoTheme() === "night" ? "paper" : "night");
+    d.onTheme?.();
+  } }, videoTheme() === "night" ? "☾ Night" : "☀ Paper") : null;
   // fullscreen takes the whole player (stage, captions, controls). iPhone Safari only fullscreens
   // <video> elements, so there the player fills the window instead.
   const fsBtn = h("button", { class: "ctl", "aria-label": "Full screen", title: "Full screen (F)", onclick: () => toggleFullscreen() }, "⛶");
   const player = h("div", { class: "player" }, stage, caption,
-    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, genderToggle(), rate, mute, fsBtn));
+    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, genderToggle(), rate, mute, sfxBtn, themeBtn, fsBtn));
   root.replaceChildren(player);
   const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
   const isFull = () => fsElement() === player || player.classList.contains("filled");
@@ -134,7 +153,10 @@ export function runVideo(lesson, root, d) {
     if (my !== token || !playing) return;
     const sceneEnds = flat[i + 1]?.si !== si;
     const check = video.scenes[si].check;
-    if (sceneEnds && check && !checked.has(si)) {
+    if (sceneEnds && check && yt) {
+      const outcome = await youtubeCheck(si);
+      if (outcome !== "continue" || !playing) return;
+    } else if (sceneEnds && check && !checked.has(si)) {
       const outcome = await askCheck(si, check);
       if (outcome === "rewatch") return jump(flat.findIndex((x) => x.si === si), true);
       if (outcome !== "continue" || !playing) return;
@@ -147,18 +169,25 @@ export function runVideo(lesson, root, d) {
 
   const wait = (s) => new Promise((r) => setTimeout(r, (s * 1000) / narrator.rate));
 
+  // the play button always shows what a press will do (pause while playing, play while not)
+  function paintPlay() {
+    if (finished) { playBtn.textContent = "↺"; playBtn.setAttribute("aria-label", "Replay"); return; }
+    playBtn.textContent = playing ? "❚❚" : "▶";
+    playBtn.setAttribute("aria-label", playing ? "Pause" : "Play");
+  }
+
   function play() {
     if (!started && resumeBeat) jump(resumeBeat, false); // first play of a lesson left partway: rebuild up to that beat
     overlay.hidden = true; finish.hidden = true; started = true; restart?.remove();
-    playing = true;
-    playBtn.textContent = "❚❚"; playBtn.setAttribute("aria-label", "Pause");
-    if (closeCheck) return;
+    playing = true; finished = false;
+    paintPlay();
+    if (closeCheck) { if (yt) narrator.resume(); return; }
     if (speaking && tl && tl.paused()) { tl.resume(); narrator.resume(); }
     else playFrom(resumeAt);
   }
   function pause() {
     playing = false;
-    playBtn.textContent = "▶"; playBtn.setAttribute("aria-label", "Play");
+    paintPlay();
     tl?.pause(); narrator.pause();
   }
   function toggle() { playing ? pause() : finished ? (finished = false, jump(0), play()) : play(); }
@@ -172,9 +201,11 @@ export function runVideo(lesson, root, d) {
     tl?.kill();
     motion.reset();
     const target = flat[i];
+    motion.sfx = null; // rebuilding up to the beat is silent
     const ff = buildFilm(motion, video, timings, { until: { scene: target.si, beat: target.bi } });
     ff.tl.seek(ff.tl.duration(), false);
     ff.tl.kill();
+    motion.sfx = liveSfx;
     motion.sync();
     entered = target.si;
     idx = resumeAt = i; speaking = false; finished = false;
@@ -182,12 +213,13 @@ export function runVideo(lesson, root, d) {
     paintScrub();
     showCaption(target.b.narration, -1);
     playing = keepPlaying;
+    paintPlay();
     if (playing) playFrom(i);
   }
 
   function end() {
     playing = false; finished = true;
-    playBtn.textContent = "↺"; playBtn.setAttribute("aria-label", "Replay");
+    paintPlay();
     finish.hidden = false;
     checkScore.textContent = checked.size ? `Quick checks: ${[...checked.values()].filter(Boolean).length} of ${checked.size} right` : "";
     savedBeat = 0; savePosition?.(0); // watched to the end: next time starts fresh
@@ -198,6 +230,45 @@ export function runVideo(lesson, root, d) {
   function checkLines(check) {
     const why = check.explanation || "";
     return [toSpeech(check.question), toSpeech(`Right. ${why}`), toSpeech(`Not quite. ${why}`)];
+  }
+
+  // The exported video's pause-and-think segment, played live: the card holds for the countdown
+  // while the question is read, then the reveal is narrated. It runs on its own clock that stops
+  // while paused, and follows the speed setting.
+  function youtubeCheck(si) {
+    return new Promise((resolve) => {
+      const r = yt.reveals?.[si];
+      if (!r) return resolve("continue");
+      const c = { ...r, hold: yt.hold, start: 0, reveal_at: yt.hold, end: Infinity };
+      const card = checkOverlay(stage, { [si]: c });
+      let t = 0, last = performance.now(), raf = 0, revealed = false, over = false, counted = 99;
+      const cue = (k) => { const s = cardSound(k); if (s) playSound(s, 1, talking()); };
+      cue("appear");
+      caption.replaceChildren(); caption.dataset.text = "";
+      narrator.speak(r.ask, (w) => showCaption(r.ask, w));
+      const finish = (outcome) => {
+        if (over) return;
+        over = true; cancelAnimationFrame(raf); card.remove(); closeCheck = null; narrator.stop(); resolve(outcome);
+      };
+      const tick = (now) => {
+        if (over) return;
+        if (playing) t += ((now - last) / 1000) * narrator.rate;
+        last = now;
+        const left = Math.ceil(c.reveal_at - t);
+        if (!revealed && left <= 3 && left < counted) { counted = left; cue("count"); } // the last seconds tick down
+        if (!revealed && t >= c.reveal_at) {
+          revealed = true;
+          cue("reveal");
+          narrator.stop();
+          narrator.speak(r.reveal, (w) => showCaption(r.reveal, w)).then(() => { if (!over) c.end = t + 1.2; });
+        }
+        card.at(t);
+        if (t >= c.end) return finish("continue");
+        raf = requestAnimationFrame(tick);
+      };
+      closeCheck = () => finish("closed");
+      raf = requestAnimationFrame(tick);
+    });
   }
 
   function askCheck(si, check) {

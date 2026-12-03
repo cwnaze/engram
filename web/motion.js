@@ -10,6 +10,8 @@
 // 3-frame staggers, anticipation on exits, arcs for travel, no linear or plain ease-in-out on
 // spatial motion, dimming of everything not in focus, and a plain dot grid behind it all.
 
+import { placeLabels } from "./label-layout.js";
+
 /* global gsap */
 const W = 1920, H = 1080, FPS = 30;
 const FR = 1 / FPS;
@@ -82,7 +84,7 @@ function texSvg(tex, size) {
 export function mathReady() {
   const wait = (p) => Promise.race([p, new Promise((r) => setTimeout(r, 4000))]);
   const fonts = document.fonts?.load ? Promise.all(["500 44px Manrope", "600 44px Manrope", "650 44px Manrope", "700 44px Manrope", "750 44px Manrope",
-    "500 44px 'JetBrains Mono'", "600 44px 'JetBrains Mono'"].map((f) => document.fonts.load(f).catch(() => null))) : Promise.resolve();
+    "500 44px 'JetBrains Mono'", "600 44px 'JetBrains Mono'", "400 44px KaTeX_Main", "italic 400 44px KaTeX_Main"].map((f) => document.fonts.load(f).catch(() => null))) : Promise.resolve();
   return wait(Promise.all([window.MathJax?.startup?.promise, fonts]));
 }
 
@@ -157,7 +159,10 @@ export class Motion {
     this.cam = { x: W / 2, y: H / 2, s: 1 };
     // how far unfocused objects fade: on a dark ground 30% of a color turns to mud, so dark mode fades less
     this.dim = parseFloat(real("var(--m-dim)")) || 0.3;
+    // a serif look sets its type in regular weight (the bold weights are for the sans look)
+    this.lightType = real("var(--m-type)") === "light";
     this.objs = new Map();
+    this.labels = [];
     this.focused = new Set();
     this.events = [];
     this.scene = 0;
@@ -182,6 +187,7 @@ export class Motion {
   reset() {
     for (const layer of [this.edgesLayer, this.objLayer, this.fxLayer, this.overlay]) layer.replaceChildren();
     this.objs.clear();
+    this.labels.length = 0;
     this.focused.clear();
     this.events = [];
     this.scene = 0;
@@ -209,6 +215,10 @@ export class Motion {
       else if (o.type === "pointer") this._syncPointer(o);
     }
     this._placeTags();
+    const view = this.svg.getScreenCTM();
+    if (view && view.a > 0) placeLabels(this.labels, {
+      left: view.e, top: view.f, right: view.e + W * view.a, bottom: view.f + H * view.d,
+    }, 8 * view.a);
   }
 
   // A node's or box's tag goes on the side no line touches. Below is the default; when an edge or
@@ -297,8 +307,17 @@ export class Motion {
     return o;
   }
 
+  _trackLabel(content, priority, key = content) {
+    const layer = el("g", { "data-label-layout": "" });
+    content.replaceWith(layer);
+    layer.append(content);
+    this.labels.push({ content, layer, priority, key, dx: 0, dy: 0 });
+  }
+
+  _weight(w) { return this.lightType ? (w >= 750 ? 500 : 400) : w; }
+
   _label(parent, text, size, fill = "var(--m-ink)", weight = 650, font = "var(--m-font)") {
-    const t = el("text", { "text-anchor": "middle", "dominant-baseline": "central", fill, style: `font: ${weight} ${size}px ${font}` }, parent);
+    const t = el("text", { "text-anchor": "middle", "dominant-baseline": "central", fill, style: `font: ${this._weight(weight)} ${size}px ${font}` }, parent);
     t.textContent = text ?? "";
     return t;
   }
@@ -315,6 +334,7 @@ export class Motion {
     const below = (o.h || o.r * 2 || 80) / 2 + 34;
     o.tagEl = this._free(this._label(o.inner, text, TEXT.S * 0.82, "var(--m-muted)", 600));
     o.tagEl.setAttribute("y", below);
+    this._trackLabel(o.tagEl, 2);
   }
 
   // An arrowhead in one color. Its middle sits on the line's end (refX 5 of 10), so the stem stops
@@ -373,6 +393,7 @@ export class Motion {
         o.shape = el("circle", { r: o.r, fill: dot ? color(c || "ink") : tint(c), stroke: color(c || "ink"), "stroke-width": dot ? 0 : 5 }, o.inner);
         this._halo(o, "circle");
         o.text = this._label(o.inner, spec.label, Math.round(o.r * 0.8));
+        this._trackLabel(o.text, 0);
         this._tag(o, spec.tag);
         return [o];
       }
@@ -382,6 +403,7 @@ export class Motion {
         o.shape = el("rect", { x: -o.w / 2, y: -o.h / 2, width: o.w, height: o.h, rx: 18, fill: tint(c), stroke: color(c || "ink"), "stroke-width": 5 }, o.inner);
         this._halo(o, "rect");
         o.text = this._label(o.inner, spec.label, Math.min(TEXT.M, o.h * 0.5));
+        this._trackLabel(o.text, 0);
         this._tag(o, spec.tag);
         return [o];
       }
@@ -402,8 +424,29 @@ export class Motion {
           cursor += widths[i] + space;
           o.words.push(t);
         });
+        this._trackLabel(group, 1);
         o.w = total + 30; o.h = size * 1.3;
         o.font = [size, spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)"];
+        this._halo(o, "rect");
+        return [o];
+      }
+      case "caption": {
+        // a short italic line under or beside the picture ("three colours; borders must differ"),
+        // muted, with its **key words** in an accent color
+        const o = this._base(spec, p);
+        const size = TEXT[spec.size] || TEXT.S;
+        const parts = String(spec.text || "").split(/(\*\*[^*]+\*\*)/g).filter(Boolean);
+        const plain = parts.map((s) => s.replace(/^\*\*|\*\*$/g, "")).join("");
+        const t = this._free(el("text", { "text-anchor": "middle", "dominant-baseline": "central", fill: color(c || "muted"),
+          style: `font: italic ${this._weight(500)} ${size}px var(--m-font)` }, o.inner));
+        for (const s of parts) {
+          const key = /^\*\*.*\*\*$/.test(s);
+          el("tspan", key ? { fill: color(spec.accent || "c2") } : {}, t).textContent = key ? s.slice(2, -2) : s;
+        }
+        o.words = [t];
+        this._trackLabel(t, 1);
+        o.w = this._textWidth(plain, size, 500, "var(--m-font)", true) + 30; o.h = size * 1.3;
+        o.font = [size, 500, "var(--m-font)"];
         this._halo(o, "rect");
         return [o];
       }
@@ -447,7 +490,7 @@ export class Motion {
         const path = el("path", { fill: "none", stroke: color(c || "muted"), "stroke-width": 5, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0, "marker-end": spec.directed ? `url(#${this._marker(c || "muted")})` : null }, g);
         const o = { id: spec.id, type: "edge", spec, g, inner: g, path, from: spec.from, to: spec.to, directed: spec.directed, bend: spec.bend || 0, scene: this.scene };
         if (spec.label != null && spec.label !== "") o.label = this._free(this._label(g, spec.label, TEXT.S * 0.85, "var(--m-muted)", 700));
-        if (o.label) gsap.set(o.label, { opacity: 0 });
+        if (o.label) { this._trackLabel(o.label, 2); gsap.set(o.label, { opacity: 0 }); }
         this.objs.set(spec.id, o);
         this._syncEdge(o);
         return [o];
@@ -469,6 +512,7 @@ export class Motion {
         const up = spec.side !== "bottom";
         el("path", { d: up ? "M-16,-6 L16,-6 L0,14 z" : "M-16,6 L16,6 L0,-14 z", fill: color(c || "c2") }, inner);
         const t = this._free(this._label(inner, spec.label || spec.id, TEXT.S * 0.85, color(c || "c2"), 750));
+        this._trackLabel(t, 2);
         t.setAttribute("y", up ? -34 : 34);
         gsap.set(inner, { scale: 0, opacity: 0, transformOrigin: "50% 50%" });
         const o = { id: spec.id, type: "pointer", spec, g, inner, target: spec.target, side: spec.side, k: 1, w: 60, h: 60, scene: this.scene };
@@ -502,6 +546,7 @@ export class Motion {
         const [lx, ly] = spec.labels || ["x₁", "x₂"];
         const xl = this._free(this._label(g, lx, TEXT.S, color("ink"), 700)); xl.setAttribute("x", xb * u + 62); xl.setAttribute("y", 0);
         const yl = this._free(this._label(g, ly, TEXT.S, color("ink"), 700)); yl.setAttribute("x", 0); yl.setAttribute("y", -yb * u - 58);
+        for (const label of g.querySelectorAll("text")) this._trackLabel(label, 2);
         o.w = (xb - xa) * u; o.h = (yb - ya) * u;
         return [o];
       }
@@ -540,6 +585,7 @@ export class Motion {
           const t = el("text", { x: -o.w / 2 + 30 - 0, y: 0, "dominant-baseline": "central", fill: "var(--m-code-ink)", style: `font: 500 ${size}px var(--m-mono); white-space: pre` }, lo.inner);
           t.textContent = line;
           t.setAttribute("x", -lo.w / 2 + 20);
+          this._trackLabel(t, 0, o);
           lo.text = t;
           lo.isLine = true;
           made.push(lo);
@@ -552,8 +598,8 @@ export class Motion {
     }
   }
 
-  _textWidth(text, size, weight = 650, font = "var(--m-font)") {
-    this.measure.style.font = `${weight} ${size}px ${getComputedStyle(this.host).getPropertyValue(font.slice(4, -1)) || "sans-serif"}`;
+  _textWidth(text, size, weight = 650, font = "var(--m-font)", italic = false) {
+    this.measure.style.font = `${italic ? "italic " : ""}${this._weight(weight)} ${size}px ${getComputedStyle(this.svg).getPropertyValue(font.slice(4, -1)) || "sans-serif"}`;
     this.measure.textContent = text;
     return this.measure.getBoundingClientRect().width || text.length * size * 0.55;
   }
@@ -598,8 +644,10 @@ export class Motion {
           term.svg = m.svg;
           m.svg.style.color = color(t.color || "ink");
           term.inner.append(m.svg);
+          this._trackLabel(term.inner, 1, o);
           term.size = o.size;
           this._halo(term, "rect");
+          term.inner.parentNode.append(term.halo);
           o.terms.set(tid, term);
           plan.push({ term, x, y, fresh, fx: () => (this.pos(o.id)?.x ?? x - dx) + dx, fy: () => this.pos(o.id)?.y ?? y });
           return;
@@ -611,9 +659,11 @@ export class Motion {
         if (window.katex) { try { window.katex.render(t.tex, div, { throwOnError: false }); } catch { div.textContent = t.tex; } }
         else div.textContent = t.tex;
         fo.append(div);
+        this._trackLabel(term.inner, 1, o);
         term.w = sizes[i].w; term.h = sizes[i].h;
         term.tex = t.tex; term.fo = fo; term.div = div;
         this._halo(term, "rect");
+        term.inner.parentNode.append(term.halo);
         o.terms.set(tid, term);
       }
       plan.push({ term, x, y, fresh, fx: () => (this.pos(o.id)?.x ?? x - dx) + dx, fy: () => this.pos(o.id)?.y ?? y });
@@ -673,6 +723,8 @@ export class Motion {
         tl.fromTo(o.path, { opacity: 0 }, { opacity: 1, duration: FR, immediateRender: false }, at + STAGGER);
         tl.fromTo(o.path, { attr: { "stroke-dashoffset": 1 } }, { attr: { "stroke-dashoffset": 0 }, duration: DUR.standard, ease: "power2.out", immediateRender: false }, at + STAGGER);
         if (o.label) tl.fromTo(o.label, { opacity: 0 }, { opacity: 1, duration: DUR.small, immediateRender: false }, at + DUR.standard * 0.6);
+      } else if (o.type === "caption") { // eases up into place, unhurried
+        tl.fromTo(o.inner, { opacity: 0, y: 18, scale: 1 }, { opacity: 1, y: 0, scale: 1, duration: DUR.big, ease: EASE.enter, immediateRender: false }, at);
       } else if (o.words?.length > 1 || o.type === "title") {
         tl.set(o.inner, { opacity: 1, scale: 1 }, at);
         o.words.forEach((w, i) => tl.fromTo(w, { opacity: 0, y: 44, transformOrigin: "50% 50%" },
@@ -834,8 +886,12 @@ export class Motion {
     (beat.actions || []).forEach((a, i) => {
       t = Number.isFinite(times[i]) ? offset + times[i] : t;
       const done = this.act(tl, a, t);
+      // what it acts on (an added arrow draws, a shape lands, a label appears), so its sound can differ
+      const kind = a.obj?.type || a.objs?.[0]?.type || this.objs.get(a.id)?.type || "";
+      // a sound on the action's moment (live playback sets this.sfx; seeking and the filmstrip don't)
+      if (this.sfx) tl.call(this.sfx, [a.do, kind], t);
       const ids = a.ids || (a.objs || []).map((o) => o.id).concat([a.id, a.obj?.id, a.a, a.b, a.array].filter(Boolean));
-      this.events.push({ at: t, end: done, beat: beatIndex, do: a.do, ids, word: a.at || "" });
+      this.events.push({ at: t, end: done, beat: beatIndex, do: a.do, kind, ids, word: a.at || "" });
       if (a.do === "payoff") payoff = true;
       end = Math.max(end, done);
       t = Math.max(t, done - (done - t) * 0.3); // the next unanchored move starts before this one finishes
@@ -906,7 +962,10 @@ export class Motion {
       case "morph": {
         const o = this._resolve(a.id)[0];
         if (!o) return t;
-        if (a.label != null && !o.text && (o.type === "node" || o.type === "box")) o.text = this._label(o.inner, "", Math.round((o.r || o.h / 2 || 50) * 0.8));
+        if (a.label != null && !o.text && (o.type === "node" || o.type === "box")) {
+          o.text = this._label(o.inner, "", Math.round((o.r || o.h / 2 || 50) * 0.8));
+          this._trackLabel(o.text, 0);
+        }
         if (a.label != null && o.text) this._squashLabel(tl, o.text, String(a.label), t);
         if (a.text != null && o.words?.[0]) {
           this._squashLabel(tl, o.words[0], String(a.text), t);
@@ -1114,6 +1173,7 @@ export class Motion {
     tl.set(card, { opacity: 0 }, land + 47 * FR);
     tl.call(() => card.remove(), null, land + 48 * FR);
     this.events.push({ at: t, beat: -1, do: "section", ids: [], word: heading });
+    if (this.sfx) tl.call(this.sfx, ["section"], t);
     return land + 48 * FR;
   }
 }

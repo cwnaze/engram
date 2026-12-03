@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta
@@ -170,7 +171,8 @@ class LessonStore:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except json.JSONDecodeError:
                 continue
-            out.append({k: data.get(k, "") for k in ("id", "title", "summary", "source_note", "source_section")})
+            out.append({**{k: data.get(k, "") for k in ("id", "title", "summary", "source_note", "source_section")},
+                        "youtube": bool(data.get("youtube"))})
         return out
 
 
@@ -264,11 +266,94 @@ def add_video(vault: Vault, lesson: Lesson, context: str = "", log=lambda m: Non
     return store.save(fresh)
 
 
+YOUTUBE_SYSTEM = """\
+You name a short educational YouTube video made from a student's lecture note. Reply with one
+JSON object and nothing else: {"title": str, "summary": str}.
+- title: what a viewer would search for, specific and plain, at most 70 characters, no clickbait,
+  no emoji ("Green's Theorem: Turning a Loop Integral into an Area Integral").
+- summary: one sentence starting "You will be able to", saying what the viewer can do after
+  watching. It is the video's teaching goal.
+Use American English."""
+
+
+def generate_youtube(vault: Vault, note_name: str, section: str = "", focus: str = "", context: str = "",
+                     log=lambda m: None) -> Lesson:
+    """Just a video, to publish on YouTube: a title and goal, then the motion-graphics video, with
+    no guided problems or practice (the most of a lesson's cost that YouTube doesn't need). The
+    quick-check reveals the export narrates are written last, so the preview can play them."""
+    note = vault.read(note_name)
+    if note is None:
+        raise KeyError(note_name)
+    body = strip_for_prompt(note["body"])
+    if section:
+        body = extract_section(body, section)
+    log("Naming the video")
+    prompt = f"Note: {note_name}\n" + (f"Section: {section}\n" if section else "") + \
+        (f"The video should focus on: {focus}\n" if focus else "") + f"\n<note>\n{body[:6000]}\n</note>"
+    with llm.usage_tag(f"{note_name} › {section}" if section else note_name):
+        named = _ask_json(YOUTUBE_SYSTEM, prompt, tier="light")
+    lesson = Lesson(title=str(named.get("title") or section or note_name)[:90],
+                    summary=str(named.get("summary") or f"You will be able to explain {section or note_name}."),
+                    source_note=note_name, source_section=section, youtube=True)
+    lesson.id = slug(lesson.title)
+    lesson = add_video(vault, lesson, context, log=log)
+    from . import export
+
+    log("Writing the quick-check reveals")
+    export.reveals(lesson, log=lambda m: None)
+    return lesson
+
+
+def revise_video(vault: Vault, lesson: Lesson, notes: str, scene: int | None = None, log=lambda m: None) -> Lesson:
+    """Apply the creator's notes to a lesson's finished video, then verify and repair it like a new one."""
+    from .video import revise
+
+    note = vault.read(lesson.source_note)
+    if note is None:
+        raise KeyError(lesson.source_note)
+    body = strip_for_prompt(note["body"])
+    if lesson.source_section:
+        body = extract_section(body, lesson.source_section)
+    while True:
+        try:
+            with llm.usage_tag(f"{lesson.source_note} › revise"):
+                video = revise(lesson, lesson.source_note, body, notes, scene, log=log)
+            break
+        except llm.LimitError as e:
+            wake = (e.reset + timedelta(minutes=2)) if e.reset else datetime.now().astimezone() + timedelta(minutes=30)
+            log(f"paused for the usage limit, resumes {wake.strftime('%I:%M %p').lstrip('0')}")
+            wait_until(wake)
+    fresh = store.get(lesson.id) or lesson
+    fresh.video, fresh.visualize = video, []
+    return store.save(fresh)
+
+
+class Stopped(Exception):
+    """The learner stopped this generation (a unit's Stop button)."""
+
+
+# The stop flag of the generation running on this thread (set by plans for a unit's lessons):
+# checked by the stage log and by the usage-limit wait, so a stop lands at the next step.
+_stop = threading.local()
+
+
+def stop_with(event: threading.Event | None) -> None:
+    _stop.event = event
+
+
+def check_stop() -> None:
+    event = getattr(_stop, "event", None)
+    if event is not None and event.is_set():
+        raise Stopped("stopped")
+
+
 def wait_until(when: datetime) -> None:
     """Sleep until a wall-clock time. time.sleep counts only time the Mac is awake, so a long
-    sleep would overshoot by however long the lid was closed; short naps re-check the clock."""
+    sleep would overshoot by however long the lid was closed; short naps re-check the clock (and
+    whether this generation was stopped)."""
     while (left := (when - datetime.now().astimezone()).total_seconds()) > 0:
-        time.sleep(min(30.0, left))
+        check_stop()
+        time.sleep(min(5.0, left))
 
 
 def _generate(vault: Vault, note_name: str, section: str, focus: str, context: str, log, draft: Path,

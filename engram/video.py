@@ -48,6 +48,10 @@ OBJECTS (created with {"do": "add", "obj": {...}} or several at once, staggered,
 - node   {type, id, x, y, label, r?=58, color?, tag?}          circle with a label; tag = small label under it
 - box    {type, id, x, y, w?=170, h?=120, label, color?, tag?} rounded box
 - text   {type, id, x, y, text, size?: S|M|L|XL, color?}       a key term or label, at most 5 words
+- caption {type, id, x, y, text, size?: S|M, color?, accent?}  one quiet italic line under or beside
+         the picture, at most 12 words, lowercase like a margin note ("regions that share a border
+         must differ", "is this right?"); wrap its key words in **double stars** to color them
+         with accent (default c2). A credit is a caption too ("Bernhard Riemann, 1859").
 - title  {type, id, x, y, text, size?: L|XL, color?}           kinetic type, hook / recap only
 - math   {type, id, x, y, terms: [{id, tex, color?}], size?: M|L|XL}
          an equation as separately movable terms (KaTeX, no $). Term ids are addressed as "<id>.<termId>".
@@ -139,8 +143,9 @@ Continuity (no slideshow)
 - Graphs: change parameters with param so the curve morphs; don't add a new plot.
 Sync with narration
 - Each visual event's "at" is the word that names it. Visuals and narration happen together.
-- On-screen text is only key terms, labels, and short equations: at most 5 words, never a sentence,
-  never a copy of the narration.
+- On-screen text is key terms, labels, and short equations (at most 5 words), plus at most one
+  caption at a time: a short italic line that names what the picture is doing or asks the
+  question it raises, never a copy of the narration.
 - A payoff is followed by a short pause automatically; don't stack another reveal right after it.
 Attention
 - Whenever the narration discusses something on screen, focus it (others dim to 30%). Use camera
@@ -151,6 +156,12 @@ Attention
 - One color per concept for the whole video: declare it in "palette" and use it consistently.
 Design
 - Limited palette: c1-c4 at most. Flat, clean shapes; nothing that doesn't support the explanation.
+- Quiet and spacious, like a well-made math explainer: one focal object near the middle with lots of
+  empty space around it, a caption under it, and a small legend or credit off to the side. When
+  the story moves on, the old picture doesn't vanish: it dims to a ghost (unfocus) or shrinks to a
+  corner while the new idea builds beside it, so the viewer sees where it came from.
+- Make the comparison visible: two bars racing ("finding" vs "checking"), a curve outgrowing
+  another, the same shape before and after. Prefer a picture the viewer could redraw from memory.
 - Leave room around focal elements; don't crowd objects. Keep at least 48px between any two things
   (shapes, labels, equations), 64px around the object the scene is about, and spread a scene's
   objects over the frame's thirds instead of packing them in the middle. Leave a label's own
@@ -557,6 +568,29 @@ def _keep_better(old: tuple, new: tuple, log=lambda m: None) -> Video:
     return out
 
 
+def revise(lesson: Lesson, note_name: str, body: str, notes: str, scene: int | None = None, log=lambda m: None) -> Video:
+    """The creator's notes on a finished video ("scene 3 is too fast", "label the axes"): the
+    storyboard is rewritten to apply them, saved as the newest storyboard, and then rendered,
+    verified and repaired like a new video."""
+    if not lesson.video:
+        raise ValueError("this lesson has no video to revise")
+    where = f"Scene {scene}: " if scene else ""
+    asks = [f"{where}The video's creator watched it and wants this changed: {line.strip()}"
+            for line in notes.splitlines() if line.strip()]
+    if not asks:
+        raise ValueError("say what should change")
+    log("Revising the storyboard")
+    video = _repair_whole(lesson.video, asks)
+    out = FILM / lesson.id
+    out.mkdir(parents=True, exist_ok=True)
+    nums = [int(p.stem.split("-")[1]) for p in out.glob("storyboard-*.json") if p.stem.split("-")[1].isdigit()]
+    (out / f"storyboard-{max(nums, default=0) + 1}.json").write_text(video.model_dump_json(indent=1, exclude_none=True), encoding="utf-8")
+    # resume picks up the storyboard just saved and takes it through render, verify, repair
+    work = lesson.model_copy(deep=True)
+    work.video = video
+    return make_video(work, note_name, body, log=log, resume=True)[0]
+
+
 def _repair_whole(video: Video, failures: list[str]) -> Video:
     failures = sorted(failures, key=_rank)  # the ones that matter first
     prompt = (f"Storyboard:\n{video.model_dump_json(exclude_none=True)}\n\nFailures to fix (minor ones last, "
@@ -869,7 +903,9 @@ def static_check(video: Video) -> list[str]:
                         if not isinstance(obj, dict):
                             continue
                         if obj.get("type") in ("text", "title") and len(str(obj.get("text", "")).split()) > 5:
-                            fails.append(f"{where}: on-screen text {obj.get('text')!r} is a sentence; keep labels to 5 words.")
+                            fails.append(f"{where}: on-screen text {obj.get('text')!r} is a sentence; keep labels to 5 words (a caption can hold a short line).")
+                        if obj.get("type") == "caption" and len(str(obj.get("text", "")).replace("**", "").split()) > 12:
+                            fails.append(f"{where}: caption {obj.get('text')!r} is too long; keep captions to 12 words.")
                         if obj.get("type") == "title" and sc.kind == "concept":
                             fails.append(f"{where}: kinetic titles belong in the hook or recap, not an explanation scene.")
                         for k, lo, hi in (("x", 96, 1824), ("y", 54, 1026)):

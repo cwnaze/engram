@@ -189,10 +189,11 @@ def hub_units(vault: Vault, body: str, hub: str = "") -> list[dict]:
     """The units a hub lists, each as the lessons it splits into, in order.
 
     A unit is a heading like "### Unit 1 — Kinematics" or "#### 2. Getting Started": every note
-    linked under it (sub-headings included) is a lecture. A hub without such headings (a list of
-    module notes) makes each linked note that holds several lectures (## L1, ## L2 …) a unit. With
-    the profile's unit_folders, a hub's sub-folders are its units. A note that holds several
-    lectures splits into one lesson per lecture either way. (The patterns come from the profile.)"""
+    linked under it (sub-headings included) is a lecture. With the profile's unit_folders, a hub's
+    sub-folders are its units. Under a unit, a note that holds several lectures splits into one
+    lesson per lecture. A hub with neither (a list of module notes, each holding its own lectures
+    as ## L1, ## L2 …) is one unit, "All lessons" (flagged flat: the class has no units), with each
+    module note as one lesson. (The patterns come from the profile.)"""
     files = {p.stem: p for p in vault._files()}
     unit_rx = vault.profile.unit_re()
 
@@ -227,10 +228,11 @@ def hub_units(vault: Vault, body: str, hub: str = "") -> list[dict]:
             if names:
                 units.append({"title": sub.name, "lessons": lessons_for(names)})
     if not units:
-        for name in linked(body):
-            parts = note_lectures(name)
-            if parts:
-                units.append({"title": name, "lessons": [{"note": name, "section": t} for t in parts]})
+        # no units at all: the class is one unit, and each module note it links (a note holding
+        # its own lectures) is one lesson. Linked notes that hold no lectures (a syllabus) stay out.
+        modules = [name for name in linked(body) if name != hub and note_lectures(name)]
+        if modules:
+            units.append({"title": "All lessons", "flat": True, "lessons": [{"note": name, "section": ""} for name in modules]})
     return units
 
 

@@ -22,6 +22,23 @@ Requires [uv](https://docs.astral.sh/uv/) (it installs Python 3.12 and the depen
 Pick a note in the sidebar, choose the whole note or one section, and press **Make lesson**.
 A built-in demo lesson on heap insertion is ready to play right away.
 
+## The look
+
+Videos default to **Night**: typeset-math serif on a near-black ground, lots of empty space, pastel
+concept colors (teal, gold, coral, lavender) with a soft glow on what's in focus, and past material
+fading to a gray ghost instead of vanishing. Short italic **captions** sit under the picture with
+their key words in color. **☾ Night / ☀ Paper** in the player switches to the original light look;
+the YouTube export renders whichever one you're watching.
+
+Videos also have **sound effects**, synthesized by `engram/sfx.py` (nothing recorded, nothing to
+license), chosen by what's happening on screen: a whoosh on scene changes and a lighter one on camera
+moves, a zip as an arrow or curve draws, a soft marimba knock as a shape lands, a tap as a label
+appears, a ratchet of clicks as a dial or curve turns, swishes for moves and swaps, a soft thump on focus (at most every few seconds),
+a pop on the payoff, and in a YouTube video's quick checks a tick-down and a chime on the answer.
+They play at full level in pauses and duck under the narration to a subtle pointer at the visual
+it's describing. **♪ Sounds / ♪ Off** in the player turns them off; the export follows the same
+setting.
+
 ## How the videos are made
 
 `engram/video.py` follows the production rules in order: Claude writes the narration script first
@@ -67,6 +84,13 @@ description with chapter timestamps. The voice is VoiceStudio while it's running
 default narrator. Exporting needs ffmpeg (`brew install ffmpeg`).
 
 On a unit page, **Export → YouTube** renders every lecture in order and offers one ZIP download with numbered MP4s, captions, and descriptions.
+
+**YouTube video only** (the "What to make" menu on a note) makes just the video, skipping the guided
+problems and practice. Its page is a small studio: **preview** it exactly as it will publish (each
+quick check counts down, then the answer is narrated), **request changes** in plain words for the
+whole video or one scene (the storyboard is rewritten, then rendered and checked again), then
+**render the MP4**, watch the rendered file right there, and download it with its captions and
+description.
 
 ## Study plans and practice exams
 

@@ -79,10 +79,17 @@ export function layoutFindings(motion) {
   for (let i = 0; i < solid.length; i++) {
     for (let j = i + 1; j < solid.length; j++) {
       const a = solid[i], b = solid[j];
-      if (a.g === b.g || a.id === b.id) continue;
+      if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
       const gx = Math.max(a.r.left - b.r.right, b.r.left - a.r.right) * unit;
       const gy = Math.max(a.r.top - b.r.bottom, b.r.top - a.r.bottom) * unit;
-      if (gx >= CROWD || gy >= CROWD || (gx < 0 && gy < 0)) continue; // apart, or overlapping (reported above)
+      if (gx < -1 && gy < -1) {
+        // Hit-testing skips a common owner and can miss thin glyphs. Two different
+        // labels on the same axes or equation can still cover one another.
+        if (!out.some((f) => f.code === "overlap-text" && f.id === a.id && f.other === b.id && f.text === a.text))
+          out.push({ code: "overlap-text", id: a.id, text: a.text, other: b.id });
+        continue;
+      }
+      if (a.g === b.g || a.id === b.id || gx >= CROWD || gy >= CROWD) continue;
       out.push({ code: "crowd", id: a.id, text: a.text, other: b.id, gap: Math.round(Math.max(gx, gy)) });
     }
   }
