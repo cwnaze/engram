@@ -533,3 +533,70 @@ def test_qwen_lists_presets_and_cloned_voices_and_keeps_the_chosen_one(tmp_path,
     tts.synthesize("One line.", "qwen", voice="nobody")  # not a Qwen voice: the gender's default
     tts.synthesize("One line.", "qwen", gender="male")
     assert spoken == ["clone:the-explainer", "serena", "ryan"]
+
+
+def test_qwen_on_cuda_speaks_presets_and_reuses_a_clips_clone_prompt(tmp_path):
+    """The CUDA adapter answers the mlx-audio calls: presets by speaker, clones from one prompt per clip."""
+    from engram import tts
+
+    calls = []
+
+    class FakeQwen:  # stands in for qwen_tts.Qwen3TTSModel
+        def generate_custom_voice(self, text, speaker, **kw):
+            calls.append(("preset", speaker, kw))
+            return [[0.1, 0.2]], 24000
+
+        def create_voice_clone_prompt(self, ref_audio, ref_text, x_vector_only_mode):
+            calls.append(("prompt", ref_text, x_vector_only_mode))
+            return {"clip": ref_audio}
+
+        def generate_voice_clone(self, text, voice_clone_prompt, **kw):
+            calls.append(("clone", voice_clone_prompt["clip"], kw))
+            return [[0.3]], 24000
+
+    ref = tmp_path / "the-explainer.wav"
+    ref.write_bytes(b"RIFF")
+    model = tts._CudaQwen.__new__(tts._CudaQwen)  # skip loading weights onto a GPU
+    model.tts, model.sample_rate, model._prompts = FakeQwen(), 24000, {}
+
+    parts = model.generate(text="Hi.", voice="ryan", lang_code="english", temperature=0.5)
+    assert list(parts[0].audio) == [0.1, 0.2] and parts[0].audio.dtype.name == "float32"
+    for _ in range(2):
+        model.generate(text="Hi.", ref_audio=str(ref), ref_text="What it says.", lang_code="english", temperature=0.5)
+    assert calls[0] == ("preset", "ryan", {"language": "English", "temperature": 0.5, "max_new_tokens": tts._qwen_cap("Hi.")})
+    assert [c[0] for c in calls[1:]] == ["prompt", "clone", "clone"]  # the prompt is worked out once
+    assert calls[1] == ("prompt", "What it says.", False)
+    model.generate(text="Hi.", ref_audio=str(ref), ref_text=None)  # no transcript: voice features only
+    assert calls[-2] == ("prompt", None, True)
+
+
+def test_rendering_qwen_ahead_batches_uncached_lines_into_the_playback_cache(tmp_path, monkeypatch):
+    import numpy as np
+
+    from engram import tts
+
+    monkeypatch.setattr(tts, "CACHE", tmp_path / "audio")
+    monkeypatch.setattr(tts, "available", lambda: ["qwen", "browser"])
+    monkeypatch.setattr(tts, "QWEN_BATCH", 2)
+    batches = []
+    monkeypatch.setattr(tts, "_qwen_batch", lambda texts, voice: (batches.append((list(texts), voice)),
+                                                                  ([np.full(2400, 0.1, np.float32) for _ in texts], 24000))[1])
+    lines = ["One.", "Two.", "One.", "Three.", "  "]
+    assert tts.render_qwen(lines, voice="ryan") == {"made": 3, "already": 0, "failed": 0}
+    assert batches == [(["One.", "Two."], "ryan"), (["Three."], "ryan")]  # duplicates and blanks skipped
+    path, timing = tts.synthesize("Two.", "qwen", voice="ryan", cached_only=True)  # playback finds it
+    assert path.exists() and timing == {"starts": [], "duration": 0.1}
+    assert tts.render_qwen(lines + ["Four."], voice="ryan") == {"made": 1, "already": 3, "failed": 0}
+
+
+def test_a_qwen_take_that_runs_on_is_capped_and_caught():
+    import numpy as np
+
+    from engram import tts
+
+    line = "Six words make up this line."
+    cap = tts._qwen_cap(line)  # frames: 4 s plus three times the line at 120 words a minute
+    assert cap == 12 * (4 + 9)
+    rate = 24000
+    assert not tts._qwen_ran_on(line, np.zeros(3 * rate), rate)  # a normal 3 s take
+    assert tts._qwen_ran_on(line, np.zeros(cap // 12 * rate), rate)  # ran to the cap

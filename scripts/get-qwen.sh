@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
-# Install Qwen3-TTS, the free open-source (Apache-2.0) voice, on an Apple Silicon Mac, and download its
-# two 0.6B models (8-bit, about 1 GB each): preset speakers, and cloning from a reference clip.
+# Install Qwen3-TTS, the free open-source (Apache-2.0) voice, on an Apple Silicon Mac (MLX, 8-bit, about
+# 1 GB a model) or Linux with an NVIDIA GPU (qwen-tts on CUDA), and download its two 0.6B models: preset
+# speakers, and cloning from a reference clip. On Windows, run scripts/get-qwen.ps1.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [ "$(uname -s)-$(uname -m)" != "Darwin-arm64" ]; then echo "Qwen3-TTS here runs on MLX, which needs an Apple Silicon Mac." >&2; exit 1; fi
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64) ;;  # MLX
+  Linux-*) command -v nvidia-smi >/dev/null || { echo "Qwen3-TTS on Linux needs an NVIDIA GPU (nvidia-smi wasn't found)." >&2; exit 1; } ;;
+  *) echo "Qwen3-TTS here runs on an Apple Silicon Mac (MLX) or an NVIDIA GPU (on Windows: scripts/get-qwen.ps1)." >&2; exit 1 ;;
+esac
 uv sync --inexact --extra qwen  # --inexact keeps the other voices' packages (Kokoro)
 uv run python - <<'PY'
 from huggingface_hub import snapshot_download
