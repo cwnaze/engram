@@ -1,7 +1,7 @@
 // Build a whole lesson video on one GSAP timeline. Used by the filmstrip renderer (frame-exact
 // seeking for verification) and by the player to fast-forward to a beat.
 /* global gsap */
-import { Motion, estimateWords, actionTimes, mathReady, POST_REVEAL, SCENE_GAP } from "./motion.js";
+import { Motion, estimateWords, actionTimes, spokenStarts, mathReady, POST_REVEAL, SCENE_GAP } from "./motion.js";
 import { layoutFindings } from "./layout.js";
 
 // timings: optional { "si.bi": {starts, duration} } from the voice; otherwise ~150 wpm estimates.
@@ -18,8 +18,10 @@ export function buildFilm(motion, video, timings = {}, { until = null, checks = 
     for (const [bi, beat] of scene.beats.entries()) {
       if (until && si === until.scene && bi >= until.beat) return { tl, beats, duration: t };
       const timing = timings[`${si}.${bi}`] || estimateWords(beat.narration);
-      const times = actionTimes(beat, timing.starts);
-      const { payoff, end } = motion.addActions(tl, beat, times, n, t);
+      // the voice's word timings, or an estimate over the clip when it gave none (Qwen)
+      const starts = spokenStarts(beat.narration, timing);
+      const times = actionTimes(beat, starts);
+      const { payoff, end } = motion.addActions(tl, beat, times, n, t, starts);
       const stop = Math.max(t + timing.duration, end) + (payoff ? POST_REVEAL : 0.12);
       beats.push({ n: n++, scene: si, beat: bi, start: t, speech_end: t + timing.duration, end: stop, payoff,
         teach: beat.teach || "", narration: beat.narration, kind: scene.kind || "concept",
@@ -55,6 +57,7 @@ export async function mountFilm() {
   const card = ex ? checkOverlay(host, ex.checks || {}) : null;
   window.__film = {
     duration: film.duration, beats: film.beats, events: motion.events, checks: ex?.checks || null,
+    warnings: motion.warnings, // storyboard actions the engine couldn't show (the export lists them)
     texts: [...motion.objs.values()].filter((o) => o.words).map((o) => ({ id: o.id, text: o.words.map((w) => w.textContent).join(" "), scene: o.scene })),
     seek(time) { film.tl.seek(time, false); motion.sync(); card?.at(time); },
     layout: () => layoutFindings(motion),

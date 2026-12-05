@@ -210,7 +210,9 @@ def warm_qwen(voice: str = "") -> None:
 
     def load():
         with _qwen_lock:
-            _load_qwen(QWEN_CLONE_MODEL if voice.startswith("clone:") else QWEN_MODEL)
+            if not voice.startswith("clone:") and voice:
+                _qwen_anchor(voice)  # made once per speaker (loads the preset model for it)
+            _load_qwen(QWEN_CLONE_MODEL)
 
     threading.Thread(target=load, daemon=True).start()
 
@@ -313,7 +315,10 @@ def _entry(text: str, provider: str, gender: str, voice: str) -> tuple[str, str,
     # keyed on what's actually spoken: Kokoro's clips from before letter names were split are stale,
     # and so are its word timings from before they were matched on the phonemes ("k2")
     said = LETTER_JOIN.sub(r"\1 ", text) if provider == "kokoro" else text
-    key = hashlib.sha256(json.dumps([provider, voice, said] + (["k2"] if provider == "kokoro" else [])).encode()).hexdigest()[:32]
+    # a version tag where how a provider's clips are made changed, so older clips aren't served:
+    # Kokoro's word timings matched on phonemes ("k2"); Qwen's anchored, evened-out voice ("q2")
+    tag = {"kokoro": ["k2"], "qwen": ["q2"]}.get(provider, [])
+    key = hashlib.sha256(json.dumps([provider, voice, said] + tag).encode()).hexdigest()[:32]
     return voice, text, CACHE / f"{key}.{ext}", CACHE / f"{key}.json"
 
 
@@ -602,30 +607,160 @@ def _load_qwen(repo: str):
     return _qwen["model"]
 
 
-def _qwen_tts(text: str, voice: str, out: Path) -> dict:
+# For a YouTube video the narrator has to sound like one person, so lines aren't independent takes.
+# A preset speaker gets one anchor clip, made once (the best of a few takes), and every line is then
+# cloned from it with a fixed seed: in a test of five lines, the speaker's pitch varied by 12 Hz this
+# way against 76 Hz for separate takes (one line came out a noticeably higher voice). Then each line
+# is evened out: pace pulled toward a brisk ~160 words a minute (keeping some natural variation),
+# one loudness, and the same short lead-in and tail.
+QWEN_SEED = 7
+QWEN_ANCHOR_TEXT = ("Here is a steady, clear explanation, one idea at a time, "
+                    "so every step makes sense before we move on to the next.")
+QWEN_PACE = 160  # words a minute
+QWEN_PACE_KEEP = 0.4  # how much of a line's own pace difference survives
+ANCHORS = VOICES_DIR / ".anchors"
+
+
+def _qwen_generate(model, text: str, seed: int = QWEN_SEED, **kw):
+    import mlx.core as mx
+    import numpy as np
+
+    mx.random.seed(seed)
+    parts = [np.array(r.audio, dtype=np.float32).reshape(-1)
+             for r in model.generate(text=" ".join(text.split()), lang_code="english", temperature=QWEN_TEMPERATURE, **kw)]
+    return np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
+
+
+def _pitch(audio, rate: int) -> float:
+    """The median pitch of the voiced parts, in Hz (autocorrelation; 0 when none is found)."""
+    import numpy as np
+
+    n, found = 1024, []
+    for at in range(0, len(audio) - n, 512):
+        f = audio[at:at + n]
+        if np.sqrt(np.mean(f ** 2)) < 0.02:
+            continue
+        f = f - f.mean()
+        ac = np.correlate(f, f, "full")[n - 1:]
+        lo, hi = rate // 300, rate // 60
+        k = lo + int(np.argmax(ac[lo:hi]))
+        if ac[k] > 0.4 * ac[0]:
+            found.append(rate / k)
+    return float(np.median(found)) if found else 0.0
+
+
+def _speech_span(audio, rate: int) -> tuple[int, int]:
+    """First and last sample above a speech level (its leading and trailing silence excluded)."""
+    import numpy as np
+
+    env = np.convolve(np.abs(audio), np.ones(rate // 50) / (rate // 50), mode="same")
+    on = np.where(env > 0.01)[0]
+    return (int(on[0]), int(on[-1])) if len(on) else (0, len(audio))
+
+
+def _words_a_minute(text: str, audio, rate: int) -> float:
+    lo, hi = _speech_span(audio, rate)
+    return 60 * len(re.findall(r"[\w'’-]+", text)) / max(0.2, (hi - lo) / rate)
+
+
+def _qwen_anchor(speaker: str) -> Path:
+    """The preset speaker's reference clip, made once: of three takes, the one closest to the pace."""
+    path = ANCHORS / f"{speaker}.wav"
+    if path.exists():
+        return path
+    import mlx.core as mx
+    import numpy as np
+
+    model = _load_qwen(QWEN_MODEL)
+    takes = []
+    for seed in (QWEN_SEED, QWEN_SEED + 1, QWEN_SEED + 2):
+        mx.random.seed(seed)
+        audio = np.concatenate([np.array(r.audio, dtype=np.float32).reshape(-1) for r in model.generate(
+            text=QWEN_ANCHOR_TEXT, voice=speaker, lang_code="english", temperature=QWEN_TEMPERATURE)])
+        takes.append((abs(_words_a_minute(QWEN_ANCHOR_TEXT, audio, model.sample_rate) - QWEN_PACE), audio))
+    ANCHORS.mkdir(parents=True, exist_ok=True)
+    _write_wav(path, min(takes, key=lambda t: t[0])[1], model.sample_rate)
+    path.with_suffix(".txt").write_text(QWEN_ANCHOR_TEXT, encoding="utf-8")
+    return path
+
+
+def _write_wav(path: Path, audio, rate: int) -> None:
     import wave
 
     import numpy as np
 
+    pcm = (np.clip(audio, -1, 1) * 32767).astype("<i2")
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate); w.writeframes(pcm.tobytes())
+
+
+def _even_out(text: str, audio, rate: int):
+    """One loudness, the same lead-in and tail, and the pace pulled toward QWEN_PACE (pitch kept)."""
+    import numpy as np
+
+    lo, hi = _speech_span(audio, rate)
+    audio = audio[max(0, lo - int(0.05 * rate)):min(len(audio), hi + int(0.15 * rate))]
+    voiced = audio[np.abs(audio) > 0.01]
+    if len(voiced):
+        audio = audio * min(4.0, 10 ** (-20 / 20) / np.sqrt(np.mean(voiced ** 2)))  # -20 dB RMS of speech
+    pace = _words_a_minute(text, audio, rate)
+    want = QWEN_PACE + (pace - QWEN_PACE) * QWEN_PACE_KEEP
+    tempo = min(1.3, max(0.8, want / pace))
+    exe = os.environ.get("ENGRAM_FFMPEG") or shutil.which("ffmpeg")
+    if exe and abs(tempo - 1) > 0.03:  # atempo changes speed and keeps the pitch
+        raw = subprocess.run([exe, "-v", "error", "-f", "f32le", "-ar", str(rate), "-ac", "1", "-i", "-",
+                              "-af", f"atempo={tempo:.4f}", "-f", "f32le", "-"],
+                             input=audio.astype("<f4").tobytes(), capture_output=True)
+        if raw.returncode == 0 and raw.stdout:
+            audio = np.frombuffer(raw.stdout, dtype="<f4")
+    return np.clip(audio, -1, 1)
+
+
+_ref_pitch: dict = {}
+
+
+def _voice_pitch(ref: Path, rate: int) -> float:
+    """The reference clip's pitch, measured once per clip."""
+    import wave
+
+    import numpy as np
+
+    key = (str(ref), ref.stat().st_mtime)
+    if key not in _ref_pitch:
+        with wave.open(str(ref)) as w:
+            pcm = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").astype(np.float32) / 32768
+        _ref_pitch[key] = _pitch(pcm, rate) if w.getframerate() == rate else 0.0
+    return _ref_pitch[key]
+
+
+def _qwen_tts(text: str, voice: str, out: Path) -> dict:
     if voice.startswith("clone:"):
         ref = VOICES_DIR / f"{voice.split(':', 1)[1]}.wav"
         if not ref.exists():
             raise TTSError(f"No reference clip for the cloned voice {voice} ({ref})")
-        said = ref.with_suffix(".txt")
-        repo, kw = QWEN_CLONE_MODEL, {"ref_audio": str(ref), "ref_text": said.read_text(encoding="utf-8").strip() if said.exists() else None}
-    else:
-        repo, kw = QWEN_MODEL, {"voice": voice}
     with _qwen_lock:
-        model = _load_qwen(repo)
-        # one segment: a line has no newlines, and split_pattern would otherwise break on them
-        parts = [np.array(r.audio, dtype=np.float32).reshape(-1) for r in model.generate(text=" ".join(text.split()), lang_code="english", temperature=QWEN_TEMPERATURE, **kw)]
+        if not voice.startswith("clone:"):
+            ref = _qwen_anchor(voice)  # a preset speaker: cloned from its anchor, so every line is the same voice
+        said = ref.with_suffix(".txt")
+        model = _load_qwen(QWEN_CLONE_MODEL)
         rate = model.sample_rate
-    audio = np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
+        kw = {"ref_audio": str(ref), "ref_text": said.read_text(encoding="utf-8").strip() if said.exists() else None}
+        audio = _qwen_generate(model, text, **kw)
+        # a take whose pitch drifted from the voice's own (a short punchy line came out 25% higher,
+        # like a different speaker) gets up to two more tries; the closest one is kept
+        target = _voice_pitch(ref, rate)
+        if target:
+            off = lambda a: abs(_pitch(a, rate) - target) / target if len(a) else 9
+            for seed in (QWEN_SEED + 1, QWEN_SEED + 2):
+                if off(audio) <= 0.15:
+                    break
+                again = _qwen_generate(model, text, seed=seed, **kw)
+                if off(again) < off(audio):
+                    audio = again
     if not len(audio):
         raise TTSError("Qwen3-TTS returned no audio")
-    pcm = (np.clip(audio, -1, 1) * 32767).astype("<i2")
-    with wave.open(str(out), "wb") as w:
-        w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate); w.writeframes(pcm.tobytes())
+    audio = _even_out(text, audio, rate)
+    _write_wav(out, audio, rate)
     # no word timings from this model: the player and the export spread the words over the clip
     return {"starts": [], "duration": round(len(audio) / rate, 3)}
 

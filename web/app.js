@@ -111,7 +111,8 @@ async function boot() {
     missedAt = Date.now();
     toast(`Some lines aren't rendered in ${voiceName() || "this voice"} yet, so ${VOICE_NAMES[narrator.fast].split(" (")[0]} reads them for now.`, 3600);
   };
-  narrator.rate = Number(safeGet("rate")) || 1;
+  // unless a speed was picked, the player matches the exported video's (a touch faster than 1×)
+  narrator.rate = Number(safeGet("rate")) || state.status.video_speed || 1;
   renderStatus();
   setupSidebar();
   await Promise.all([loadTree(), loadLessons(), loadPlans()]);
@@ -341,6 +342,9 @@ function setGender(g) {
 function exportVoice() {
   return narrator.provider === "browser" ? { voicestudio_voice: narrator.voices.voicestudio || "" } : { voice: narrator.provider, voicestudio_voice: narrator.voice };
 }
+
+// the player's speeds, with the exported video's own among them
+function speeds() { return [...new Set([0.8, 1, state.status.video_speed || 1, 1.15, 1.3, 1.5])].sort((a, b) => a - b); }
 
 const VOICE_NAMES = { elevenlabs: "ElevenLabs", voicestudio: "VoiceStudio (free, local)", qwen: "Qwen3-TTS (free, local)", kokoro: "Kokoro (free, open source)", say: "macOS voice (free)", browser: "Browser voice (free)" };
 
@@ -820,8 +824,20 @@ function exportControls(id, unit, hasVideo) {
   const downloads = h("div", { class: "export-files muted small" });
   const renderStatus = h("div", { class: "export-progress", hidden: true });
   let starting = false;
+  // a video exported with its timing plan can take the sidebar's voice without rendering the picture again
+  const revoiceBtn = (file) => h("button", { type: "button", class: "link-btn", title: "Swap in the voice picked in the sidebar; only the audio is redone",
+    onclick: async (e) => {
+      e.target.disabled = true;
+      try {
+        const r = await api(`${base}/exports/${encodeURIComponent(file.name)}/revoice`, { method: "POST", body: exportVoice() });
+        jobSeen.set(r.job, "running");
+        toast(`Putting the ${VOICE_NAMES[r.voice]?.split(" (")[0] || r.voice}${voiceName() ? ` · ${voiceName()}` : ""} voice on the video. Only the audio is redone.`, 4200);
+        await watchJobs();
+      } catch (err) { toast(err.message); e.target.disabled = false; }
+    } }, `New voice: ${voiceName() || VOICE_NAMES[narrator.provider]?.split(" (")[0] || "sidebar voice"}`);
   const paint = (files) => downloads.replaceChildren(...files.flatMap((file, index) =>
-    [index ? " · " : "", h("a", { href: file.url, download: file.name }, file.label)]));
+    [index ? " · " : "", h("a", { href: file.url, download: file.name }, file.label),
+      !unit && file.revoice && narrator.provider !== "browser" ? [" (", revoiceBtn(file), ")"] : ""]));
   const youtube = h("button", { type: "button", disabled: !hasVideo, onclick: async () => {
     menu.open = false;
     starting = true;
@@ -987,7 +1003,7 @@ async function viewStudio(lesson) {
     stage.replaceChildren(h("p", { class: "muted pad" }, "Preparing the quick-check reveals (only slow the first time)…"));
     const reveals = await api(`/api/lessons/${id}/reveals`).catch(() => ({}));
     if (location.hash.split("/")[2] !== id) return;
-    cleanup = runVideo(lesson, stage, { h, rich, shuffle, stripMd, narrator, onFinish: () => render.scrollIntoView({ behavior: "smooth" }),
+    cleanup = runVideo(lesson, stage, { h, rich, shuffle, stripMd, narrator, speeds, onFinish: () => render.scrollIntoView({ behavior: "smooth" }),
       markDone: () => {}, safeSet, VOICE_NAMES, videoTheme, setVideoTheme, onTheme: route, youtube: { reveals, hold: 10 } });
   } else stage.replaceChildren(h("p", { class: "muted pad" }, "The video isn't made yet."));
 
@@ -1104,7 +1120,7 @@ async function viewLesson(id, phase, unit = null) {
     const resume = await api(`/api/lessons/${id}/position`).catch(() => null);
     if (location.hash.split("/")[2] !== id) return; // the learner left while it loaded
     const savePosition = (beat, checks) => api(`/api/lessons/${id}/position`, { method: "PUT", body: { beat, checks } }).catch(() => {});
-    cleanup = runVideo(lesson, body, { h, rich, shuffle, stripMd, narrator, onFinish: next("guided"), markDone, safeSet, VOICE_NAMES, videoTheme, setVideoTheme, onTheme: route, resume, savePosition });
+    cleanup = runVideo(lesson, body, { h, rich, shuffle, stripMd, narrator, speeds, onFinish: next("guided"), markDone, safeSet, VOICE_NAMES, videoTheme, setVideoTheme, onTheme: route, resume, savePosition });
   }
   else cleanup = runVisualize(lesson, body, next("guided"));
 }
@@ -1163,7 +1179,7 @@ function runVisualize(lesson, root, onFinish) {
   const prevBtn = h("button", { class: "ctl", "aria-label": "Previous", onclick: () => jump(idx - 1) }, "⏮");
   const nextBtn = h("button", { class: "ctl", "aria-label": "Next", onclick: () => jump(idx + 1) }, "⏭");
   const rate = h("select", { class: "rate", "aria-label": "Speed", onchange: (e) => { narrator.rate = Number(e.target.value); safeSet("rate", e.target.value); } },
-    [0.8, 1, 1.15, 1.3, 1.5].map((r) => h("option", { value: r, selected: r === narrator.rate }, `${r}×`)));
+    speeds().map((r) => h("option", { value: r, selected: r === narrator.rate }, `${r}×`)));
   const mute = h("button", { class: "ctl small", "aria-pressed": String(narrator.muted), onclick: () => { narrator.muted = !narrator.muted; mute.setAttribute("aria-pressed", String(narrator.muted)); mute.textContent = narrator.muted ? "Captions only" : "Voice on"; } }, narrator.muted ? "Captions only" : "Voice on");
   const scrub = h("div", { class: "scrub" }, lesson.visualize.map((sc, si) => {
     const count = sc.beats.length;

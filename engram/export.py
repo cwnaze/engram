@@ -35,6 +35,9 @@ FPS = 30
 RATE = 48000  # audio sample rate of the mixed track
 CHECK_HOLD = 10.0  # seconds a quick check stays up before its answer is revealed
 REVEAL_TAIL = 1.2  # seconds the revealed answer stays up after the narrator finishes
+# An exported video plays this much faster than the film's own clock (picture, voice, captions and
+# chapters together; the voice keeps its pitch). At 1.0 the YouTube render felt a hair slow.
+SPEED = float(os.environ.get("ENGRAM_VIDEO_SPEED", "1.07"))
 
 
 class ExportError(RuntimeError):
@@ -190,13 +193,13 @@ def _mix_sfx(track, events: list[dict], checks: dict, seed: str) -> None:
 
     rng = random.Random(seed)
     voice = track.copy()  # the narration alone: each sound ducks under it where it's speaking
-    for at, name in sfx.cues(events, checks):
+    for at, name, glide in sfx.cues(events, checks):
         i = int(at * RATE)
         if not 0 <= i < len(track):
             continue
         around = voice[max(0, i - RATE // 20) : i + RATE // 6]
         level = float(np.sqrt(np.mean(around ** 2))) if len(around) else 0.0
-        s = take(name, rng.randrange(sfx.TAKES)) * sfx.GAIN.get(name, 0.15) * sfx.ducked(level)
+        s = sfx.bend(take(name, rng.randrange(sfx.TAKES)), glide) * sfx.GAIN.get(name, 0.15) * sfx.ducked(level)
         track[i : i + len(s)] += s[: len(track) - i]
 
 
@@ -257,6 +260,50 @@ def _slug(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:60] or "lesson"
 
 
+def _tempo(samples, factor: float, exe: str):
+    """Play samples `factor` times faster without changing their pitch (ffmpeg's atempo)."""
+    import numpy as np
+
+    if abs(factor - 1) < 0.002 or not len(samples):
+        return samples
+    chain = []
+    while factor > 2.0:  # atempo takes 0.5..2 per stage
+        chain.append(2.0); factor /= 2.0
+    while factor < 0.5:
+        chain.append(0.5); factor /= 0.5
+    chain.append(factor)
+    run = subprocess.run([exe, "-v", "error", "-f", "f32le", "-ar", str(RATE), "-ac", "1", "-i", "-",
+                          "-af", ",".join(f"atempo={f:.5f}" for f in chain), "-f", "f32le", "-"],
+                         input=np.asarray(samples, dtype="<f4").tobytes(), capture_output=True)
+    if run.returncode != 0:
+        raise ExportError(f"ffmpeg couldn't change the tempo: {run.stderr.decode(errors='replace')[-300:]}")
+    return np.frombuffer(run.stdout, dtype="<f4").copy()
+
+
+def _soundtrack(lines: list[dict], duration: float, events: list, checks: dict, sound_effects: bool,
+                seed: str, exe: str, wav: Path, speed: float = SPEED) -> None:
+    """Mix the narration (each line's samples at its start on the film clock) and the sound effects,
+    speed it all up by `speed`, and write it to `wav`."""
+    import numpy as np
+    import soundfile as sf
+
+    track = np.zeros(int((duration + 1) * RATE), dtype=np.float32)
+    for line in lines:
+        s, i = line["samples"], int(line["start"] * RATE)
+        track[i : i + len(s)] += s[: max(0, len(track) - i)]
+    if sound_effects:  # the player's sounds, on the same events
+        _mix_sfx(track, events or [], checks or {}, seed)
+    peak = float(np.abs(track).max() or 1)
+    if peak > 0.98:
+        track *= 0.98 / peak
+    sf.write(str(wav), _tempo(track, speed, exe), RATE, subtype="PCM_16")
+
+
+def _plan_path(mp4: Path) -> Path:
+    """Where an export keeps the timing plan its voice can be swapped by (see revoice)."""
+    return mp4.with_suffix(".voice.json")
+
+
 def export(lesson_id: str, provider: str | None = None, gender: str = "female", log=print,
            progress=lambda pct: None, *, output_root: Path | None = None, theme: str = "night",
            sound_effects: bool = True, voicestudio_voice: str = "") -> dict:
@@ -277,6 +324,7 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
     # 1. narration: every beat, and each check's question and reveal
     log(f"Recording the narration ({provider})")
     beats = [(si, bi, b) for si, sc in enumerate(video.scenes) for bi, b in enumerate(sc.beats)]
+    beats_by = {f"{si}.{bi}": b for si, bi, b in beats}
     voiced = {}
     for n, (si, bi, b) in enumerate(beats):
         voiced[f"{si}.{bi}"] = _voice(spoken(b), provider, gender, voicestudio_voice)
@@ -312,45 +360,45 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
             err = page.evaluate("window.__filmError")
             if err:
                 raise ExportError(f"the film page failed: {err[:300]}")
-            info = page.evaluate("({duration: __film.duration, beats: __film.beats, checks: __film.checks, events: __film.events})")
+            info = page.evaluate("({duration: __film.duration, beats: __film.beats, checks: __film.checks, events: __film.events, warnings: __film.warnings || []})")
             duration = info["duration"]
+            # what the storyboard asked for that the engine couldn't show: listed in the job log and
+            # kept next to the video, so a picture that doesn't match its narration is never silent
+            warnings = info.get("warnings") or []
+            if warnings:
+                log(f"{len(warnings)} storyboard step{'s' if len(warnings) != 1 else ''} couldn't be shown: "
+                    + "; ".join(f"scene {w['scene']} {w['do']} {w['id']}: {w['why']}" for w in warnings[:3])
+                    + (" …" if len(warnings) > 3 else ""))
 
-            # 3. the soundtrack: each clip at its moment on the film's clock
-            track = np.zeros(int((duration + 1) * RATE), dtype=np.float32)
-
-            def place(key: str, at: float):
-                s = voiced[key]["samples"]
-                i = int(at * RATE)
-                track[i : i + len(s)] += s[: max(0, len(track) - i)]
-
-            cues = []
+            # 3. the soundtrack: each clip at its moment on the film's clock. The plan of where every
+            # line goes is kept next to the MP4, so the voice can be swapped later without
+            # rendering the picture again (revoice).
+            lines = []
             for b in info["beats"]:
                 key = f"{b['scene']}.{b['beat']}"
-                place(key, b["start"])
-                cues += _cues(b["narration"], b["start"], b["start"] + voiced[key]["duration"], voiced[key]["starts"])
+                lines.append({"key": key, "text": spoken(beats_by[key]), "caption": b["narration"], "start": b["start"]})
             for si, c in (info["checks"] or {}).items():
-                place(f"ask.{si}", c["start"] + 0.4)
-                place(f"reveal.{si}", c["reveal_at"])
-                cues += _cues(checks[int(si)]["ask"], c["start"] + 0.4, c["start"] + 0.4 + voiced[f"ask.{si}"]["duration"], [])
-                cues += _cues(checks[int(si)]["reveal"], c["reveal_at"], c["reveal_at"] + voiced[f"reveal.{si}"]["duration"], [])
-            if sound_effects:  # the player's sounds, on the same events
-                _mix_sfx(track, info.get("events") or [], info["checks"] or {}, lesson.id)
-            peak = float(np.abs(track).max() or 1)
-            if peak > 0.98:
-                track *= 0.98 / peak
-            import soundfile as sf
+                lines.append({"key": f"ask.{si}", "text": checks[int(si)]["ask"], "caption": checks[int(si)]["ask"], "start": c["start"] + 0.4})
+                lines.append({"key": f"reveal.{si}", "text": checks[int(si)]["reveal"], "caption": checks[int(si)]["reveal"], "start": c["reveal_at"]})
+            for line in lines:
+                line.update(samples=voiced[line["key"]]["samples"], duration=voiced[line["key"]]["duration"], starts=voiced[line["key"]]["starts"])
+            cues = [cue for line in lines for cue in _cues(line["caption"], line["start"], line["start"] + line["duration"],
+                                                            line["starts"] if "." in line["key"] and not line["key"].startswith(("ask", "reveal")) else [])]
+            _soundtrack(lines, duration, info.get("events") or [], info["checks"] or {}, sound_effects, lesson.id, exe, wav)
+            _plan_path(mp4).write_text(json.dumps({
+                "duration": duration, "speed": SPEED, "sound_effects": sound_effects, "events": info.get("events") or [],
+                "checks": info["checks"] or {}, "voice": {"provider": provider, "gender": gender, "id": voicestudio_voice},
+                "lines": [{k: line[k] for k in ("key", "text", "caption", "start", "duration")} for line in lines]}), encoding="utf-8")
 
-            sf.write(str(wav), track, RATE, subtype="PCM_16")
-
-            # 4. frames straight into the encoder
-            frames = int(duration * FPS) + 1
+            # 4. frames straight into the encoder, the film's clock sampled SPEED times faster
+            frames = int(duration / SPEED * FPS) + 1
             log(f"Rendering {frames} frames")
             enc = _encoder([exe, "-y", "-v", "error", "-f", "image2pipe", "-framerate", str(FPS), "-c:v", "mjpeg", "-i", "-",
                             "-i", str(wav), "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
                             "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(mp4)])
             try:
                 for f in range(frames):
-                    page.evaluate(f"__film.seek({f / FPS})")
+                    page.evaluate(f"__film.seek({f / FPS * SPEED})")
                     enc.stdin.write(page.screenshot(type="jpeg", quality=92))
                     if f % FPS == 0:
                         progress(27 + round(72 * f / frames))
@@ -369,16 +417,77 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
         if server is not None:
             server.should_exit = True
 
-    # 5. captions and a description with chapters, for the upload
-    cues.sort()
+    # 5. captions and a description with chapters, for the upload (on the sped-up clock)
+    cues = sorted((a / SPEED, b / SPEED, text) for a, b, text in cues)
     (out_dir / f"{name}.srt").write_text(srt(cues), encoding="utf-8")
-    scene_starts = [min((b["start"] for b in info["beats"] if b["scene"] == si), default=0) for si in range(len(video.scenes))]
+    scene_starts = [min((b["start"] for b in info["beats"] if b["scene"] == si), default=0) / SPEED for si in range(len(video.scenes))]
     chap = chapters(lesson, scene_starts)
     desc = f"{lesson.title}\n\n{lesson.summary}\n" + (f"\nChapters\n{chap}\n" if chap else "")
     (out_dir / f"{name}.txt").write_text(desc, encoding="utf-8")
-    log(f"Exported {mp4.name} ({duration / 60:.1f} min)")
+    skipped = out_dir / f"{name}.skipped.log"
+    if warnings:
+        skipped.write_text("Storyboard steps the video couldn't show:\n" + "\n".join(
+            f"scene {w['scene']}: {w['do']} {w['id']}" + (f" (at \"{w['at']}\")" if w.get("at") else "") + f": {w['why']}"
+            for w in warnings) + "\n", encoding="utf-8")
+    else:
+        skipped.unlink(missing_ok=True)
+    log(f"Exported {mp4.name} ({duration / SPEED / 60:.1f} min)"
+        + (f", {len(warnings)} storyboard steps not shown (see {skipped.name})" if warnings else ""))
     return {"mp4": str(mp4), "srt": str(out_dir / f"{name}.srt"), "description": str(out_dir / f"{name}.txt"),
-            "duration": round(duration, 1), "voice": provider}
+            "duration": round(duration / SPEED, 1), "voice": provider}
+
+
+def revoice(lesson_id: str, name: str, provider: str | None = None, gender: str = "female", voice: str = "",
+            log=print, progress=lambda pct: None) -> dict:
+    """Swap the voice of an exported MP4 without rendering its picture again: record every line in the
+    new voice, fit each one into the slot the old one had (its pace nudged, pitch kept), remix the
+    sound effects on the same events and copy the video stream as it is."""
+    out_dir = EXPORTS / lesson_id
+    mp4 = out_dir / name
+    plan_file = _plan_path(mp4)
+    if not mp4.exists() or not plan_file.exists():
+        raise ExportError("That video was exported before voices could be swapped: export it once more, "
+                          "and its voice can be changed without re-rendering after that.")
+    plan = json.loads(plan_file.read_text(encoding="utf-8"))
+    exe = ffmpeg()
+    provider = pick_provider(provider)
+    speed = float(plan.get("speed", 1.0))  # the picture's own speed
+    lines, cues = [], []
+    for n, line in enumerate(plan["lines"]):
+        got = _voice(line["text"], provider, gender, voice)
+        # fit the new take into the old slot: a little faster or slower (pitch kept); a take that
+        # would need more than that keeps the nearest pace and is trimmed or left short
+        fit = min(1.35, max(0.75, got["duration"] / line["duration"])) if line["duration"] else 1.0
+        samples = _tempo(got["samples"], fit, exe)
+        room = int(line["duration"] * RATE) + int(0.25 * RATE)  # up to a quarter second over
+        samples = samples[:room]
+        starts = [s / fit for s in got["starts"]] if got["starts"] else []
+        lines.append({**line, "samples": samples, "duration": len(samples) / RATE})
+        cues += _cues(line["caption"], line["start"], line["start"] + len(samples) / RATE,
+                      starts if not line["key"].startswith(("ask", "reveal")) else [])
+        progress(round(80 * (n + 1) / len(plan["lines"])))
+        if n % 10 == 9:
+            log(f"Recording the new voice ({provider}) · {n + 1} of {len(plan['lines'])} lines")
+    log("Mixing the new soundtrack")
+    wav, tmp = out_dir / f"{mp4.stem}.revoice.wav", out_dir / f"{mp4.stem}.revoice.mp4"
+    try:
+        _soundtrack(lines, plan["duration"], plan["events"], plan["checks"], plan["sound_effects"], lesson_id, exe, wav, speed)
+        run = subprocess.run([exe, "-y", "-v", "error", "-i", str(mp4), "-i", str(wav), "-map", "0:v", "-map", "1:a",
+                              "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(tmp)],
+                             capture_output=True)
+        if run.returncode != 0:
+            raise ExportError(f"ffmpeg failed: {run.stderr.decode(errors='replace')[-400:]}")
+        tmp.replace(mp4)
+    finally:
+        wav.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)
+    progress(100)
+    cues = sorted((a / speed, b / speed, text) for a, b, text in cues)
+    mp4.with_suffix(".srt").write_text(srt(cues), encoding="utf-8")
+    plan["voice"] = {"provider": provider, "gender": gender, "id": voice}
+    plan_file.write_text(json.dumps(plan), encoding="utf-8")
+    log(f"New voice on {mp4.name}")
+    return {"mp4": str(mp4), "voice": provider}
 
 
 def unit_archive(plan_id: str) -> Path:

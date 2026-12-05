@@ -18,6 +18,7 @@ const W = 1920, H = 1080, FPS = 30;
 const FR = 1 / FPS;
 const DUR = { small: 12 * FR, standard: 20 * FR, big: 34 * FR };
 const STAGGER = 3 * FR;
+const STEP = 0.2; // seconds between the clicks of something built step by step (an array's boxes, a tree's nodes)
 const HALF_HEAD = 3.5; // half an arrowhead's length, in stroke widths (7-wide marker, 10-unit viewBox)
 // Overshoot on everything reads as generated and makes nothing feel heavier than anything else, so
 // the default is a hard ease-out; `spring` is for things that trade places and `snap` for the payoff.
@@ -34,6 +35,15 @@ const el = (tag, attrs = {}, parent) => {
 };
 // Storyboards mark key words in canvas text with **…**: they're drawn in an accent color, never as asterisks
 const KEY = /(\*\*[^*]+\*\*)/g;
+// TeX as plain text, for an equation update aimed at a text block: common commands become their
+// symbols, braces and the rest of the markup go
+const TEX_SYMBOLS = { cdot: "·", times: "×", le: "≤", leq: "≤", ge: "≥", geq: "≥", ne: "≠", neq: "≠", to: "→", infty: "∞", pi: "π", alpha: "α", beta: "β", lambda: "λ", theta: "θ", sum: "Σ", pm: "±", approx: "≈", log: "log", ln: "ln", sqrt: "√" };
+function plainTex(tex) {
+  return String(tex ?? "")
+    .replace(/\\text\{([^}]*)\}/g, "$1").replace(/\\frac\{([^}]*)\}\{([^}]*)\}/g, "$1/$2")
+    .replace(/\\([A-Za-z]+)/g, (m, w) => TEX_SYMBOLS[w] ?? w).replace(/\^\{?2\}?/g, "²").replace(/\^\{?3\}?/g, "³")
+    .replace(/[{}]/g, "").replace(/\\[,;:!]/g, " ");
+}
 const plainOf = (text) => String(text ?? "").replace(/\*\*([^*]+)\*\*/g, "$1");
 const color = (c) => `var(--m-${COLOR_KEYS.includes(c) ? c : "ink"})`;
 const tint = (c) => (c && c !== "ink" && COLOR_KEYS.includes(c) ? `var(--m-${c}-soft)` : "var(--m-card)");
@@ -50,7 +60,13 @@ const realAttr = (attrs) => Object.fromEntries(Object.entries(attrs).map(([k, v]
 // reads them; only the timeline shows the detour.
 const STAGED = new Set(["node", "box", "math", "array", "code", "axes", "plot"]);
 const RIDES = new Set(["node", "box", "text", "math", "term", "array", "code", "line", "axes", "plot", "arrow"]); // offset with a staged group
-const STAGE_MIN = 60; // an element already this close to center just enters in place
+const STAGE_MIN = 120; // an element already this close to center just enters in place (a 60 px nudge read as a jump, and pushed riders into neighbors)
+
+// Sounds describe what moves: each one's pitch glides with the motion (from, to; 1 = as recorded).
+// Up, growing, arriving and counting up rise; down, shrinking, leaving and counting down fall;
+// sideways and in-place changes stay level.
+const PITCH = { level: [1, 1], arrive: [0.94, 1.08], leave: [1.04, 0.82], up: [0.9, 1.22], down: [1.15, 0.85],
+                grow: [1, 1.25], shrink: [1.1, 0.88], word: [0.97, 1.06], zoomIn: [0.95, 1.1], zoomOut: [1.08, 0.95] };
 
 const GLOW = 0.55; // focus glow strength (it hugs the shape, so it needs more than a box did)
 const DOT_GAP = 48; // background dot grid spacing, in canvas px
@@ -62,6 +78,8 @@ const texCache = new Map();
 function texSvg(tex, size) {
   const MJ = window.MathJax;
   if (!MJ?.tex2svg) return null;
+  // one equation, one size: sizing commands (\Huge\times drew a giant symbol mid-line) are dropped
+  tex = String(tex).replace(/\\(?:tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge)\b\s*/g, "");
   let hit = texCache.get(tex);
   if (!hit) {
     try {
@@ -178,6 +196,10 @@ export class Motion {
     this.focused = new Set();
     this.events = [];
     this.floating = []; // staged groups: {scene, dx, dy, parts: Set}, offset from their storyboard spots
+    // storyboard actions the engine couldn't show, with why: the player logs them and the export
+    // lists them, so a mismatch between the narration and the picture is never silent
+    this.warnings = [];
+    this._quiet = new WeakSet(); // adds whose sounds come from their spoken reveal instead
     this.camAimed = false; // a camera action zoomed or panned onto something: the scene's center isn't the screen's
     this.scene = 0;
     this.applyCam();
@@ -206,6 +228,7 @@ export class Motion {
     this.events = [];
     this.floating = [];
     this.camAimed = false;
+    this.warnings = [];
     this.scene = 0;
     Object.assign(this.cam, { x: W / 2, y: H / 2, s: 1 });
     this.applyCam();
@@ -307,7 +330,11 @@ export class Motion {
     if (!a || !b) return;
     const k = p.k ?? 1;
     const T = this.objs.get(p.target);
-    const off = ((T?.h || T?.r * 2 || 100) / 2 + 30) * (p.side === "bottom" ? 1 : -1);
+    // the tip stays clear of the target's edge (and of its focus pulse, which grows it a little)
+    // pointers at the same target stack, so their labels don't overprint (i and j on one box)
+    const below = [...this.objs.values()].filter((q) => q.type === "pointer" && !q.removed && q !== p && q.target === p.target && (q.side === "bottom") === (p.side === "bottom"));
+    const stack = below.filter((q) => q.made < p.made).length;
+    const off = ((T?.h || T?.r * 2 || 100) / 2 + 44 + stack * 84) * (p.side === "bottom" ? 1 : -1);
     gsap.set(p.g, { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k + off });
   }
 
@@ -361,6 +388,9 @@ export class Motion {
     const below = (o.h || o.r * 2 || 80) / 2 + 34;
     o.tagEl = this._free(this._label(o.inner, text, TEXT.S * 0.82, "var(--m-muted)", 600));
     o.tagEl.setAttribute("y", below);
+    // the glow is a copy of the whole object (_halo): the small tag under it is left out of that
+    // copy (the variable is 0 inside the halo), or the glow smeared it into a blur
+    o.tagEl.style.opacity = "var(--m-tag-shown, 1)";
     this._trackLabel(o.tagEl, 2);
   }
 
@@ -385,7 +415,7 @@ export class Motion {
   // follows every scale, move, and text change without being resized.
   _halo(o) {
     if (!o.inner.id) o.inner.id = `m-in-${Math.random().toString(36).slice(2, 9)}`;
-    o.halo = el("use", { href: `#${o.inner.id}`, filter: `url(#${this.glowId})`, opacity: 0, class: "m-halo" }, o.g);
+    o.halo = el("use", { href: `#${o.inner.id}`, filter: `url(#${this.glowId})`, opacity: 0, class: "m-halo", style: "--m-tag-shown: 0" }, o.g);
   }
 
   // Plane coordinates -> scene pixels for anything placed "on" an axes object: x, y (and x1…y2)
@@ -406,6 +436,12 @@ export class Motion {
   create(spec) {
     spec = this._onAxes(spec);
     if (!spec || !spec.id || !spec.type) return [];
+    // A name from an earlier scene is a new object here: storyboards reuse short names ("t1", "cap")
+    // scene to scene, and taking the old one ("31 years", parked in scene 1) left the new text unmade.
+    // The old one and its parts (an array's boxes and values, an equation's terms) step aside under
+    // other keys and stay where they were, in their own scene.
+    const prior = this.objs.get(spec.id);
+    if (prior && !prior.removed && prior.scene !== this.scene && spec.type !== "treeref") this._retire(spec.id);
     const existing = this.objs.get(spec.id);
     if (existing && !existing.removed) return [existing];
     if (existing) this.objs.set(`${spec.id}~${Math.random().toString(36).slice(2, 7)}`, existing); // keep syncing the ghost
@@ -437,7 +473,7 @@ export class Motion {
       case "text":
       case "title": {
         const o = this._base(spec, p);
-        const size = TEXT[spec.size] || (spec.type === "title" ? TEXT.XL : TEXT.M);
+        const size = spec.px || TEXT[spec.size] || (spec.type === "title" ? TEXT.XL : TEXT.M);
         // words, each marked when it's inside a **key** run (a run can span several words)
         const marked = String(spec.text || "").split(KEY).filter(Boolean).flatMap((p) => {
           const key = /^\*\*[^*]+\*\*$/.test(p);
@@ -492,15 +528,24 @@ export class Motion {
       case "array": {
         const o = this._base(spec, p);
         o.c = { ...p };
-        const n = (spec.values || []).length, cell = spec.cell || 124, gap = 14;
-        o.w = n * cell + (n - 1) * gap; o.h = cell; o.slots = []; o.vals = [];
+        // a value too wide for a square box ("cop3530"): the boxes widen a little (at most a quarter,
+        // so the row doesn't run into what the storyboard placed beside it) and the values shrink the
+        // rest of the way, so nothing spills out
+        const n = (spec.values || []).length, gap = 14, high = spec.cell || 124;
+        const widest = Math.max(0, ...(spec.values || []).map((v) => this._textWidth(String(v), TEXT.M)));
+        const cell = Math.min(Math.round(high * 1.25), Math.max(high, Math.ceil(widest + 36)));
+        const valuePx = widest + 36 > cell ? Math.max(26, Math.floor(TEXT.M * (cell - 30) / widest)) : null;
+        o.w = n * cell + (n - 1) * gap; o.h = high; o.slots = []; o.vals = [];
         o.cell = cell;
         this._halo(o, "rect");
         const made = [o];
         (spec.values || []).forEach((v, i) => {
           const sx = spec.x - o.w / 2 + cell / 2 + i * (cell + gap);
-          const slot = this.create({ type: "box", id: `${spec.id}[${i}]`, x: sx, y: spec.y, w: cell, h: cell, label: "", color: spec.color, tag: spec.indices === false ? "" : String(i) })[0];
-          const val = this.create({ type: "text", id: `${spec.id}#${i}`, x: sx, y: spec.y, text: String(v), size: "M" })[0];
+          const slot = this.create({ type: "box", id: `${spec.id}[${i}]`, x: sx, y: spec.y, w: cell, h: high, label: "", color: spec.color, tag: spec.indices === false ? "" : String(i) })[0];
+          const val = this.create({ type: "text", id: `${spec.id}#${i}`, x: sx, y: spec.y, text: String(v), size: "M", px: valuePx })[0];
+          // a value sits on its box, not on the background: no knockout outline (in the background
+          // color, it drew a dark smudge around each digit that made it look off-center)
+          val.words.forEach((w) => w.classList.remove("m-free"));
           o.slots.push(slot.id); o.vals.push(val.id);
           made.push(slot, val);
         });
@@ -545,7 +590,8 @@ export class Motion {
         this._trackLabel(t, 2);
         t.setAttribute("y", up ? -34 : 34);
         gsap.set(inner, { scale: 0, opacity: 0, transformOrigin: "50% 50%" });
-        const o = { id: spec.id, type: "pointer", spec, g, inner, target: spec.target, side: spec.side, k: 1, w: 60, h: 60, scene: this.scene };
+        // its label is its text, so a morph can rename it ("index 0" becomes "i" when it turns into a loop variable)
+        const o = { id: spec.id, type: "pointer", spec, g, inner, text: t, target: spec.target, side: spec.side, k: 1, w: 60, h: 60, scene: this.scene, made: this.objs.size };
         this.objs.set(spec.id, o);
         this._syncPointer(o);
         return [o];
@@ -578,6 +624,9 @@ export class Motion {
         const yl = this._free(this._label(g, ly, TEXT.S, color("ink"), 700)); yl.setAttribute("x", 0); yl.setAttribute("y", -yb * u - 58);
         for (const label of g.querySelectorAll("text")) this._trackLabel(label, 2);
         o.w = (xb - xa) * u; o.h = (yb - ya) * u;
+        // its position is the origin, not its middle: the footprint (_home) comes from the ranges,
+        // with room for the tick numbers and axis names
+        o.span = { x0: xa * u - 50, x1: xb * u + 90, y0: -yb * u - 80, y1: -ya * u + 50 };
         return [o];
       }
       case "plot": {
@@ -652,10 +701,17 @@ export class Motion {
     // no gap where a term starts with punctuation that hugs the term before it (", y = 3", ")")
     const gaps = terms.map((t, i) => (i === 0 || /^\s*(?:[,;.:!)\]]|\\[})]|\\right)/.test(t.tex) ? 0 : o.size * 0.22));
     const sizes = terms.map((t) => this._mathWidth(t.tex, o.size));
-    const total = sizes.reduce((a, s) => a + s.w, 0) + gaps.reduce((a, g) => a + g, 0);
-    const base = this.pos(o.id) || { x: 0, y: 0 };
+    const wide = sizes.reduce((a, s) => a + s.w, 0) + gaps.reduce((a, g) => a + g, 0);
+    // an equation wider than the frame is scaled down to fit (a long sum ran off both edges)
+    const fit = Math.min(1, (W - 200) / Math.max(1, wide));
+    sizes.forEach((s) => { s.w *= fit; }); gaps.forEach((g, i) => { gaps[i] = g * fit; });
+    const total = wide * fit;
+    // where the equation stands now: after a move its build-time position is still the old one (a
+    // term added after it came over from another scene was laid out back there, off screen)
+    const base = o.home || this.pos(o.id) || { x: 0, y: 0 };
     let cx = -total / 2;
     const plan = [];
+    plan.fit = fit;
     terms.forEach((t, i) => {
       const tid = `${o.id}.${t.id}`;
       cx += gaps[i];
@@ -668,6 +724,8 @@ export class Motion {
       if (!fresh && term.tex !== t.tex) plan.retex = (plan.retex || []).concat([{ term, tex: t.tex, color: t.color, size: sizes[i] }]);
       if (fresh) {
         term = this._base({ id: tid, type: "term" }, { x, y });
+        gsap.set(term.g, { scale: fit }); // the whole equation shrinks together to fit the frame
+        term.fit = fit;
         term.tex = t.tex;
         term.w = sizes[i].w; term.h = sizes[i].h;
         const m = texSvg(t.tex, o.size);
@@ -746,9 +804,16 @@ export class Motion {
 
   _enter(tl, objs, t, big = false) {
     objs = objs.filter((o) => o && o.type !== "treeref");
-    let k = 0;
+    // an array builds box by box and a tree node by node, slow enough that each is its own step (and
+    // its own click); a box's value lands with its box; everything else lands in a quick stagger
+    const nodes = objs.filter((o) => o.type === "node").length;
+    let next = t;
     for (const o of objs) {
-      const at = t + k * STAGGER;
+      const value = /^(.*)#(\d+)$/.exec(o.id);
+      const stepped = /\[\d+\]$/.test(o.id) || (o.type === "node" && nodes >= 3);
+      const at = value ? (this.objs.get(`${value[1]}[${value[2]}]`)?.enterAt ?? next) : next;
+      o.enterAt = at;
+      if (!value) next = at + (stepped ? STEP : STAGGER);
       if (o.type === "edge" || o.type === "arrow") {
         // the arrowhead is a marker, which the dash doesn't hide: the path stays invisible until it draws
         tl.fromTo(o.path, { opacity: 0 }, { opacity: 1, duration: FR, immediateRender: false }, at + STAGGER);
@@ -763,9 +828,8 @@ export class Motion {
       } else {
         tl.fromTo(o.inner, { scale: 0.6, opacity: 0 }, { scale: 1, opacity: 1, duration: big ? DUR.big * 0.7 : DUR.standard, ease: EASE.enter, immediateRender: false }, at);
       }
-      k++;
     }
-    return t + k * STAGGER + DUR.standard;
+    return next + DUR.standard;
   }
 
   // Travel along an arc and land (a spring for swaps). The start is read when the tween starts.
@@ -847,10 +911,14 @@ export class Motion {
     }
     for (const o of this.objs.values()) {
       if (!o.g || o.type === "treeref" || o.type === "array" || o.removed) continue;
+      // the caption is the words on screen for what's being said: never dimmed, or the viewer
+      // loses it for as long as something else is in focus
+      if (o.type === "caption") { tl.to(o.g, { opacity: 1, duration: 9 * FR, ease: "power2.out" }, t); continue; }
       const on = targets.has(o);
       const edgeOn = (o.type === "edge") && targets.has(this.objs.get(o.from)) && targets.has(this.objs.get(o.to));
       tl.to(o.g, { opacity: !targets.size || on || edgeOn ? 1 : this.dim, duration: 9 * FR, ease: "power2.out" }, t);
-      if (o.halo) tl.to(o.halo, { opacity: on && (!quiet.has(o) || glowing.has(o)) ? GLOW : 0, duration: 9 * FR, ease: "power2.out" }, t);
+      // a text's glow is a blurred copy of its letters: at full strength it smeared small type
+      if (o.halo) tl.to(o.halo, { opacity: on && (!quiet.has(o) || glowing.has(o)) ? (o.words ? GLOW * 0.4 : o.type === "axes" || o.type === "plot" ? GLOW * 0.35 : GLOW) : 0, duration: 9 * FR, ease: "power2.out" }, t);
       if (o.type === "edge") tl.to(o.path, { attr: { "stroke-width": edgeOn ? 8 : 5 }, duration: 9 * FR }, t);
     }
     let k = 0;
@@ -896,17 +964,19 @@ export class Motion {
     return this.pos(o.id);
   }
 
-  _burst(tl, o, t) {
-    const line = o.type === "arrow" || o.type === "edge";
-    const r = line ? 40 : (o.r || Math.max(o.w || 100, o.h || 100) / 2) + 10;
-    for (let i = 0; i < 2; i++) {
-      const ring = el("circle", { r, fill: "none", stroke: "var(--m-focus)", "stroke-width": 10, opacity: 0 }, this.fxLayer);
-      tl.fromTo(ring, { attr: { r }, opacity: 0.95 }, {
-        attr: { r: r * 2.1 }, opacity: 0, duration: 22 * FR, ease: "expo.out", immediateRender: false,
-        onStart: () => { const p = this._burstAt(o); if (p) { ring.setAttribute("cx", p.x); ring.setAttribute("cy", p.y); } },
-      }, t + i * 5 * FR);
-    }
+  // An accent underline drawn in under an object (read where it stands when it draws), held, faded.
+  _underline(tl, o, c, t) {
+    const bar = el("rect", { height: 7, rx: 3.5, fill: real(color(c)), opacity: 0 }, this.fxLayer);
+    tl.call(() => {
+      const box = this._bbox([o.id]);
+      if (!box) return;
+      const w = Math.max(60, box.x1 - box.x0 - 40);
+      bar.setAttribute("x", (box.x0 + box.x1) / 2 - w / 2); bar.setAttribute("y", box.y1 + 6); bar.setAttribute("width", w);
+    }, null, t);
+    tl.fromTo(bar, { opacity: 0.9, scaleX: 0, transformOrigin: "0% 50%" }, { scaleX: 1, duration: 0.45, ease: "power2.out", immediateRender: false }, t);
+    tl.to(bar, { opacity: 0, duration: 0.6, ease: "power1.in" }, t + 1.8);
   }
+
 
   // ------------------------------------------------------------ staging
 
@@ -917,8 +987,10 @@ export class Motion {
     if (o.type === "arrow") return { x0: Math.min(o.a.x, o.b.x), x1: Math.max(o.a.x, o.b.x), y0: Math.min(o.a.y, o.b.y), y1: Math.max(o.a.y, o.b.y) };
     const p = o.home || this.pos(o.id);
     if (!p) return null;
+    if (o.span) return { x0: p.x + o.span.x0, x1: p.x + o.span.x1, y0: p.y + o.span.y0, y1: p.y + o.span.y1 };
     const w = (o.w || o.r * 2 || 120) / 2, h = (o.h || o.r * 2 || 120) / 2;
-    return { x0: p.x - w, x1: p.x + w, y0: p.y - h, y1: p.y + h };
+    // the small label under a shape (an array's index) is part of its footprint
+    return { x0: p.x - w, x1: p.x + w, y0: p.y - h, y1: p.y + h + (o.tagEl ? 56 : 0) };
   }
 
   _union(objs) {
@@ -983,7 +1055,14 @@ export class Motion {
           if (anchor) return g.parts.has(anchor);
           return near(h, this._union(g.parts));
         });
-        if (f) this._float(tl, f, o, t, anchor);
+        if (!f) continue;
+        // riding along would put it on top of something placed (a label pushed up into a code block):
+        // the centered group goes home now instead, and the label lands where it belongs
+        const lift = { x0: h.x0 + f.dx, x1: h.x1 + f.dx, y0: h.y0 + f.dy, y1: h.y1 + f.dy };
+        const hits = [...this.objs.values()].some((x) => !x.removed && x !== o && !f.parts.has(x) && x.scene === this.scene && (RIDES.has(x.type) || x.type === "caption")
+          && !["term", "line", "arrow"].includes(x.type) && !made.includes(x) && (() => { const b = this._home(x); return b && b.x1 > lift.x0 && b.x0 < lift.x1 && b.y1 > lift.y0 && b.y0 < lift.y1; })());
+        if (hits) { t = this._settle(tl, t); continue; }
+        this._float(tl, f, o, t, anchor);
       }
       return t;
     }
@@ -1000,9 +1079,9 @@ export class Motion {
     const dx = r.x + W / 2 - (b.x0 + b.x1) / 2, dy = r.y + H / 2 - (b.y0 + b.y1) / 2;
     if (Math.hypot(dx, dy) < STAGE_MIN) return t;
     // only if the center is free: anything already in place there keeps the new element at its spot
-    const at = { x0: b.x0 + dx - 30, x1: b.x1 + dx + 30, y0: b.y0 + dy - 30, y1: b.y1 + dy + 30 };
+    const at = { x0: b.x0 + dx - 50, x1: b.x1 + dx + 50, y0: b.y0 + dy - 50, y1: b.y1 + dy + 50 };
     for (const o of this.objs.values()) {
-      if (o.removed || ids.has(o.id) || o.scene !== this.scene || !RIDES.has(o.type) || ["term", "line", "arrow"].includes(o.type)) continue;
+      if (o.removed || ids.has(o.id) || o.scene !== this.scene || !(RIDES.has(o.type) || o.type === "caption") || ["term", "line", "arrow"].includes(o.type)) continue;
       const h = this._home(o);
       if (h && h.x1 > at.x0 && h.x0 < at.x1 && h.y1 > at.y0 && h.y0 < at.y1) return t;
     }
@@ -1012,21 +1091,138 @@ export class Motion {
     return t;
   }
 
+  // ------------------------------------------------------------ text in step with the voice
+
+  // A text whose words or comma-separated phrases are spoken in its beat appears as they're said
+  // ("input, steps, output": input when the narrator says "inputs", output at "outputs"), each phrase
+  // rising in with a soft tick. Phrases said before the text arrives (or not at all) come in with
+  // it. Returns false (the text enters as usual) when nothing would wait for a word.
+  _revealSpoken(tl, o, t, a) {
+    const b = this._beat;
+    if (!b || !o.words?.length || (o.type !== "text" && o.type !== "title") || !o.spec?.text) return false;
+    const plain = plainOf(o.spec.text);
+    const phrases = (/[,;]/.test(plain) ? plain.split(/[,;]/) : plain.split(/\s+/)).map((p) => p.trim()).filter(Boolean);
+    const counts = phrases.map((p) => p.split(/\s+/).filter(Boolean).length);
+    if (counts.reduce((x, y) => x + y, 0) !== o.words.length) return false;
+    const from = Math.max(0, b.at);
+    let k = 0;
+    const groups = phrases.map((p, gi) => {
+      const keys = p.split(/\s+/).map(spokenKey).filter((w) => w && !SKIP_WORDS.has(w));
+      let idx = -1;
+      for (const key of keys.slice(0, 1)) for (let i = from; i < b.words.length && idx < 0; i++) if (sameWord(spokenKey(b.words[i]), key)) idx = i;
+      const at = idx >= 0 ? Math.max(t, b.offset + (b.starts[idx] ?? 0)) : t;
+      const words = o.words.slice(k, k + counts[gi]); k += counts[gi];
+      return { at, words, said: p, spoken: idx >= 0 };
+    });
+    if (!groups.some((g) => g.at > t + 0.2)) return false;
+    // a phrase that isn't said (a symbol like "≠") comes in with the said one before it, so "guard: i ≠ j"
+    // doesn't show "guard: ≠" first
+    let prev = null;
+    for (const g of groups) { if (g.spoken) prev = g; else if (prev) g.at = prev.at; }
+    tl.set(o.inner, { opacity: 1, scale: 1 }, t);
+    o.words.forEach((w) => tl.set(w, { opacity: 0 }, t));
+    for (const g of groups) {
+      g.words.forEach((w, i) => tl.fromTo(w, { opacity: 0, y: 26, transformOrigin: "50% 50%" },
+        { opacity: 1, y: 0, duration: DUR.standard, ease: EASE.enter, immediateRender: false }, g.at + i * STAGGER));
+      if (!g.spoken) continue; // only a phrase landing on its spoken word ticks
+      if (this.sfx) tl.call(this.sfx, ["reveal", "word", PITCH.word], g.at); // the words rise in, and so does the tap
+      this.events.push({ at: g.at, end: g.at + DUR.standard, beat: b.index, do: "reveal", kind: "word", ids: [o.id], word: g.said, glide: PITCH.word });
+    }
+    o.revealEnd = Math.max(...groups.map((g) => g.at)) + DUR.standard;
+    this._quiet.add(a);
+    return true;
+  }
+
+  // The pitch for a move by (dy, dx): up rises, down falls, mostly sideways stays level.
+  _direction(dy, dx) {
+    if (Math.abs(dy) < 30 || Math.abs(dy) < Math.abs(dx) * 0.5) return PITCH.level;
+    return dy < 0 ? PITCH.up : PITCH.down;
+  }
+
+  // Move an object and its parts off their names, keeping them on screen where they are (see create).
+  _retire(id) {
+    const tag = `~${Math.random().toString(36).slice(2, 7)}`;
+    const parts = new RegExp(`^${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\[\\d+\\]|#\\d+|\\.[^.]+|:\\d+)?$`);
+    for (const [key, o] of [...this.objs]) {
+      if (!parts.test(key)) continue;
+      this.objs.delete(key);
+      this.objs.set(key + tag, o);
+    }
+  }
+
+  // ------------------------------------------------------------ what couldn't be shown
+
+  _warn(a, why) {
+    const w = { scene: this.scene + 1, do: a.do, id: a.id ?? a.array ?? "", at: a.at || "", why };
+    this.warnings.push(w);
+    if (typeof console !== "undefined") console.warn(`engram video: scene ${w.scene}, ${w.do} ${w.id}${w.at ? ` ("${w.at}")` : ""}: ${why}`);
+  }
+
+  // Recolor any object to a concept color (or ink / muted): shapes take the soft tint and the line
+  // color, lines and arrows their stroke and arrowhead, text and math their ink. Composites recolor
+  // every part. Returns false when there's nothing on it to color.
+  _recolor(tl, o, c, t) {
+    const stroke = real(color(c));
+    if (o.type === "array") { let any = false; for (const id of [...o.slots, ...o.vals]) { const m = this.objs.get(id); if (m && !m.removed) any = this._recolor(tl, m, c, t) || any; } return any; }
+    if (o.type === "math") { let any = false; for (const m of o.terms.values()) any = this._recolor(tl, m, c, t) || any; return any; }
+    if (o.type === "term") {
+      tl.call(() => { if (o.svg) o.svg.style.color = color(c); if (o.div) o.div.style.color = color(c); }, null, t);
+      this._pulse(tl, o, t, 1.06);
+      return true;
+    }
+    if (o.type === "arrow" || o.type === "edge") {
+      tl.to(o.path, { attr: { stroke }, duration: DUR.standard, ease: "power2.out" }, t);
+      if (o.path.getAttribute("marker-end")) tl.set(o.path, { attr: { "marker-end": `url(#${this._marker(c)})` } }, t);
+      return true;
+    }
+    if (o.type === "plot") { tl.to(o.curve, { attr: { stroke }, duration: DUR.standard, ease: "power2.out" }, t); return true; }
+    if (o.type === "pointer") {
+      tl.to(o.inner.querySelector("path"), { attr: { fill: stroke }, duration: DUR.standard }, t);
+      if (o.text) tl.to(o.text, { attr: { fill: stroke }, duration: DUR.standard }, t);
+      return true;
+    }
+    if (o.shape) {
+      const fill = o.dot ? color(c) : tint(c); // a dot is its color; a card gets the soft tint
+      tl.fromTo(o.shape, { attr: realAttr({ fill: o.shape.getAttribute("fill"), stroke: o.shape.getAttribute("stroke") }) }, { attr: realAttr({ fill, stroke: color(c) }), duration: DUR.standard, ease: "power2.out", immediateRender: false }, t);
+      o.shape.dataset.fill = fill;
+      return true;
+    }
+    if (o.words) { o.words.forEach((w) => tl.to(w, { attr: { fill: stroke }, duration: DUR.standard }, t)); return true; }
+    return false;
+  }
+
   // ------------------------------------------------------------ actions
 
   // Build one beat's actions into `tl`. `times[i]` is when action i fires (seconds, beat-relative).
   // `offset` places the beat on a longer timeline (the filmstrip); live playback uses 0.
-  addActions(tl, beat, times, beatIndex = 0, offset = 0) {
+  // `starts` (each narration word's start, s) lets text appear word by word as it's spoken.
+  addActions(tl, beat, times, beatIndex = 0, offset = 0, starts = null) {
     let t = offset, end = offset, payoff = false;
+    const narration = beat.narration || ""; // a beat with no words still runs its actions
+    const words = narration.split(/\s+/).filter(Boolean);
+    this._beat = { words: words.map(norm), starts: starts || spokenStarts(narration, null), offset, index: beatIndex };
     (beat.actions || []).forEach((a, i) => {
       t = Number.isFinite(times[i]) ? offset + times[i] : t;
+      this._beat.at = a.at ? atIndex(this._beat.words, a.at) : -1;
+      this._glide = PITCH.level;
+      this._steps = null;
       const done = this.act(tl, a, t);
+      const glide = this._glide;
+      if (this._steps) { // one click per step, each where that step lands
+        for (const at of this._steps) {
+          if (this.sfx) tl.call(this.sfx, ["step", "click", PITCH.level], at);
+          this.events.push({ at, end: at + 0.05, beat: beatIndex, do: "step", kind: "click", ids: [], word: a.at || "", glide: PITCH.level });
+        }
+        this._quiet.add(a);
+      }
       // what it acts on (an added arrow draws, a shape lands, a label appears), so its sound can differ
       const kind = a.obj?.type || a.objs?.[0]?.type || this.objs.get(a.id)?.type || "";
+      // an add whose text appears as it's spoken makes its own sounds, one per phrase (_revealSpoken)
+      const quiet = this._quiet.has(a);
       // a sound on the action's moment (live playback sets this.sfx; seeking and the filmstrip don't)
-      if (this.sfx) tl.call(this.sfx, [a.do, kind], t);
+      if (this.sfx && !quiet) tl.call(this.sfx, [a.do, kind, glide], t);
       const ids = a.ids || (a.objs || []).map((o) => o.id).concat([a.id, a.obj?.id, a.a, a.b, a.array].filter(Boolean));
-      this.events.push({ at: t, end: done, beat: beatIndex, do: a.do, kind, ids, word: a.at || "" });
+      this.events.push({ at: t, end: done, beat: beatIndex, do: a.do, kind, ids, word: a.at || "", glide, ...(quiet ? { quiet: true } : {}) });
       if (a.do === "payoff") payoff = true;
       end = Math.max(end, done);
       t = Math.max(t, done - (done - t) * 0.3); // the next unanchored move starts before this one finishes
@@ -1041,23 +1237,51 @@ export class Motion {
         const specs = a.objs || (a.obj ? [a.obj] : []);
         const made = specs.flatMap((s) => this.create(s));
         t = this._stageAdd(tl, made, t);
-        return this._enter(tl, made, t, this.video?.scenes?.[this.scene]?.kind === "hook");
+        // text the narration says appears as it's said, phrase by phrase, each with a soft sound
+        this._glide = made.every((o) => o.type === "edge" || o.type === "arrow") ? PITCH.level : PITCH.arrive; // a line draws out; a shape rises in
+        const spoken = made.filter((o) => this._revealSpoken(tl, o, t, a));
+        const rest = made.filter((o) => !spoken.includes(o));
+        const done = this._enter(tl, rest, t, this.video?.scenes?.[this.scene]?.kind === "hook");
+        // built in steps (an array's boxes, a tree's nodes): a click as each one lands, not one sound
+        const steps = rest.filter((o) => /\[\d+\]$/.test(o.id) || (o.type === "node" && rest.filter((x) => x.type === "node").length >= 3));
+        if (steps.length >= 2) this._steps = steps.map((o) => o.enterAt);
+        return Math.max(done, ...spoken.map((o) => o.revealEnd || t));
       }
       case "move": {
-        t = this._settle(tl, t);
-        this._unhome(a);
+        t = this._settle(tl, t); // (a move records where its things end up: see below)
         a = this._onAxes(a);
         const group = this._group(a.id);
         const p = this.toWorld(a.x, a.y);
+        const from = group?.c || this.pos(this._resolve(a.id)[0]?.id);
+        if (from) this._glide = this._direction(p.y - from.y, p.x - from.x);
+        // brought over from another scene's part of the canvas: it appears where it's going (flying
+        // across the whole world swept it in from the edge of the frame)
+        const far = from && Math.hypot(p.x - from.x, p.y - from.y) > W;
+        if (far) {
+          const dx = p.x - from.x, dy = p.y - from.y;
+          const parts = group ? group.parts : this._resolve(a.id).slice(0, 1);
+          for (const m of parts) {
+            const at = m.home || this.pos(m.id); // its last recorded spot (the build-time one can be stale)
+            if (at) m.home = { x: at.x + dx, y: at.y + dy }; // where it stands now, for layout checks
+            m.scene = this.scene; // it lives in this scene from here on
+            tl.set(m.g, { x: () => this.pos(m.id).x + dx, y: () => this.pos(m.id).y + dy }, t);
+            tl.fromTo(m.inner, { scale: 0.85, opacity: 0 }, { scale: 1, opacity: 1, duration: DUR.standard, ease: EASE.enter, immediateRender: false }, t);
+          }
+          if (group) group.set(p.x, p.y, a.x, a.y);
+          this._glide = PITCH.arrive;
+          return t + DUR.standard;
+        }
         if (group) {
           // the whole tree / array / equation / code block travels, keeping its layout
           const dx = p.x - group.c.x, dy = p.y - group.c.y;
+          group.parts.forEach((m) => { const at = m.home || this.pos(m.id); if (at) m.home = { x: at.x + dx, y: at.y + dy }; m.scene = this.scene; });
           group.parts.forEach((m, k) => this._arcMove(tl, m, () => this.pos(m.id).x + dx, () => this.pos(m.id).y + dy, t + Math.min(k, 6) * FR, DUR.big * 0.9, a.arc ?? 0.15));
           group.set(p.x, p.y, a.x, a.y);
           return t + DUR.big;
         }
         const o = this._resolve(a.id)[0];
-        if (!o) return t;
+        if (!o) { this._warn(a, "nothing by that id is on screen"); return t; }
+        o.home = { x: p.x, y: p.y }; // where it stands after the move, for layout checks
         return this._arcMove(tl, o, p.x, p.y, t, size, a.arc ?? 0.22);
       }
       case "swap": {
@@ -1065,18 +1289,18 @@ export class Motion {
         this._unhome(a);
         if (a.array != null) {
           const arr = this.objs.get(a.array);
-          if (!arr) return t;
+          if (!arr) { this._warn(a, "no array by that id"); return t; }
           const i = Number(a.i), j = Number(a.j);
           const vi = this.objs.get(arr.vals[i]), vj = this.objs.get(arr.vals[j]);
           const si = arr.slots[i], sj = arr.slots[j];
-          if (!vi || !vj || !this.pos(si) || !this.pos(sj)) return t;
+          if (!vi || !vj || !this.pos(si) || !this.pos(sj)) { this._warn(a, `no boxes ${a.i} and ${a.j} in ${a.array}`); return t; }
           this._arcMove(tl, vi, () => this.pos(sj).x, () => this.pos(sj).y, t, DUR.big * 0.8, 0.35, EASE.spring);
           this._arcMove(tl, vj, () => this.pos(si).x, () => this.pos(si).y, t + 2 * FR, DUR.big * 0.8, 0.35, EASE.spring);
           [arr.vals[i], arr.vals[j]] = [arr.vals[j], arr.vals[i]];
           return t + DUR.big;
         }
         const A = this._resolve(a.a)[0], B = this._resolve(a.b)[0];
-        if (!A || !B) return t;
+        if (!A || !B) { this._warn(a, `not on screen: ${[!A && a.a, !B && a.b].filter(Boolean).join(", ")}`); return t; }
         let pa = null, pb = null;
         tl.call(() => { pa = this.pos(A.id); pb = this.pos(B.id); }, null, t);
         const st = { k: 0 };
@@ -1094,15 +1318,37 @@ export class Motion {
       case "set": {
         const arr = this.objs.get(a.array);
         const v = arr && this.objs.get(arr.vals[Number(a.i)]);
-        if (!v) return t;
+        if (!v) { this._warn(a, arr ? `no box ${a.i} in ${a.array}` : "no array by that id"); return t; }
+        // counting up rises, counting down falls (the value as it stands at this point in the video)
+        const was = Number(v.value ?? plainOf(v.spec?.text)), now = Number(plainOf(a.value));
+        if (Number.isFinite(was) && Number.isFinite(now) && was !== now) this._glide = now > was ? PITCH.up : PITCH.down;
+        v.value = a.value;
         this._squashLabel(tl, v.words[0], String(a.value), t);
         this._pulse(tl, this.objs.get(arr.slots[Number(a.i)]), t, 1.12);
         return t + DUR.standard;
       }
       case "morph": {
         const o = this._resolve(a.id)[0];
-        if (!o) return t;
+        if (!o) { this._warn(a, "nothing by that id is on screen"); return t; }
+        // new subtitle words aren't something moving: no sound (a blip on every caption change grated)
+        if (o.type === "caption") this._quiet.add(a);
+        const size = o.type === "box" ? o.w * o.h : o.type === "node" ? o.r : 0;
+        const bigger = (a.w || a.h) && o.type === "box" ? (a.w || o.w) * (a.h || o.h) : a.r && o.type === "node" ? a.r : size;
+        if (bigger !== size) this._glide = bigger > size ? PITCH.grow : PITCH.shrink;
+        if (a.x != null || a.y != null) { const here = this.pos(o.id), there = this.toWorld(a.x ?? (here.x - region(this.scene).x), a.y ?? (here.y - region(this.scene).y)); this._glide = this._direction(there.y - here.y, there.x - here.x); }
+        // an equation's new text is a new equation: the math action lays it out
+        if (a.text != null && o.type === "math") {
+          const tex = /\\/.test(a.text) ? String(a.text) : `\\text{${String(a.text).replace(/([{}%&#$_])/g, "\\$1")}}`;
+          t = this.act(tl, { do: "math", id: o.id, terms: [{ id: "morphed", tex, color: a.color }] }, t);
+          a = { ...a, text: undefined };
+        }
         if (a.x != null || a.y != null) { t = this._settle(tl, t); this._unhome(a); }
+        // a line's label lives on the line (o.label): it's created when missing, then renamed
+        if (a.label != null && o.type === "edge") {
+          if (!o.label) { o.label = this._free(this._label(o.g, "", TEXT.S * 0.85, "var(--m-muted)", 700)); this._trackLabel(o.label, 2); this._syncEdge(o); }
+          this._squashLabel(tl, o.label, String(a.label), t);
+          a = { ...a, label: undefined };
+        }
         if (a.label != null && !o.text && (o.type === "node" || o.type === "box")) {
           o.text = this._label(o.inner, "", Math.round((o.r || o.h / 2 || 50) * 0.8));
           this._trackLabel(o.text, 0);
@@ -1116,11 +1362,7 @@ export class Motion {
           o.w = (o.font ? this._textWidth(String(a.text), ...o.font) : o.w - 30) + 30;
           tl.set(o.words[0], { attr: { x: 0 } }, t + 5 * FR);
         }
-        if (a.color && o.shape) {
-          const fill = o.dot ? color(a.color) : tint(a.color); // a dot is its color; a card gets the soft tint
-          tl.fromTo(o.shape, { attr: realAttr({ fill: o.shape.getAttribute("fill"), stroke: o.shape.getAttribute("stroke") }) }, { attr: realAttr({ fill, stroke: color(a.color) }), duration: DUR.standard, ease: "power2.out", immediateRender: false }, t);
-          o.shape.dataset.fill = fill;
-        }
+        if (a.color && !o.isLine && !this._recolor(tl, o, a.color, t)) this._warn(a, `a ${o.type} can't be recolored`);
         if (a.color && o.isLine) {
           // a code line lights up in the concept color: a translucent band of it slides in behind the
           // line, and the text stays the block's light ink so it reads on the dark ground. "ink" or
@@ -1132,29 +1374,48 @@ export class Motion {
             tl.fromTo(o.band, { attr: { width: 0 }, opacity: 0.38 }, { attr: { width: o.w }, opacity: 0.38, duration: DUR.standard, ease: "power3.out", immediateRender: false }, t);
           }
         }
-        if (a.color && o.words) o.words.forEach((w) => tl.to(w, { attr: { fill: real(color(a.color)) }, duration: DUR.standard }, t));
-        if (a.tag != null && o.tagEl) this._squashLabel(tl, o.tagEl, String(a.tag), t);
         if ((a.w || a.h) && o.type === "box") {
           o.w = a.w || o.w; o.h = a.h || o.h;
           tl.to(o.shape, { attr: { x: -o.w / 2, y: -o.h / 2, width: o.w, height: o.h }, duration: DUR.standard, ease: EASE.move }, t);
-        }
+        } else if ((a.w || a.h) && o.type !== "box") this._warn(a, `only a box takes a new width or height, not a ${o.type}`);
         if (a.r && o.type === "node") { o.r = a.r; tl.to(o.shape, { attr: { r: a.r }, duration: DUR.standard, ease: EASE.move }, t); }
+        // the small label under a node or box: made when it has none yet, and kept just under the
+        // shape when the shape changes size
+        if (a.tag != null && !o.tagEl && String(a.tag) !== "" && (o.type === "node" || o.type === "box")) this._tag(o, "\u00a0");
+        if (o.tagEl && (a.r || a.w || a.h)) tl.to(o.tagEl, { attr: { y: (o.h || o.r * 2 || 80) / 2 + 34 }, duration: DUR.standard, ease: EASE.move }, t);
+        if (a.tag != null && o.tagEl) this._squashLabel(tl, o.tagEl, String(a.tag), t);
+        else if (a.tag != null && String(a.tag) !== "") this._warn(a, `a ${o.type} has no small label under it`);
         if (a.x != null || a.y != null) { const p = this.toWorld(a.x ?? (this.pos(o.id).x - region(this.scene).x), a.y ?? (this.pos(o.id).y - region(this.scene).y)); this._arcMove(tl, o, p.x, p.y, t, size); }
         return t + DUR.standard;
       }
-      case "focus":
-        return this._focus(tl, a.ids || [a.id], t);
+      case "focus": {
+        // a part of an equation that isn't there any more (its term was rewritten) falls back to the
+        // whole equation, the nearest thing to what was meant
+        const ids = (a.ids || [a.id]).filter((id) => id != null).map((id) => {
+          if (this._resolve(id).length) return id;
+          const whole = String(id).split(".")[0];
+          if (whole !== String(id) && this._resolve(whole).length) { this._warn(a, `${id} isn't on screen; focused ${whole} instead`); return whole; }
+          return id;
+        });
+        const missing = ids.filter((id) => !this._resolve(id).length);
+        if (missing.length) this._warn(a, `not on screen: ${missing.join(", ")}`);
+        // none of them there: keep the focus as it is (focusing nothing would light everything up,
+        // the opposite of singling something out)
+        if (ids.length && missing.length === ids.length) return t;
+        return this._focus(tl, ids.filter((id) => !missing.includes(id)), t);
+      }
       case "unfocus":
         return this._focus(tl, [], t);
       case "camera": {
         this.camAimed = !(a.reset || a.scene != null);
+        this._glide = a.scene != null ? PITCH.level : a.reset ? PITCH.zoomOut : PITCH.zoomIn;
         if (a.reset || a.scene != null) {
           // "scene" is the 1-based scene number, as storyboards count them
           const r = region(a.scene != null ? Math.max(0, Number(a.scene) - 1) : this.scene);
           return this._camTo(tl, r.x + W / 2, r.y + H / 2, 1, t, a.scene != null ? DUR.big : DUR.big * 0.8);
         }
         const ids = a.focus || a.ids || [];
-        if (!ids.some((id) => this._resolve(id).length)) return t;
+        if (!ids.some((id) => this._resolve(id).length)) { this._warn(a, `not on screen: ${ids.join(", ")}`); return t; }
         let b = null;
         const box = () => (b = this._bbox(ids) || b || { x0: this.cam.x - 200, x1: this.cam.x + 200, y0: this.cam.y - 200, y1: this.cam.y + 200 });
         return this._camTo(tl,
@@ -1165,16 +1426,21 @@ export class Motion {
       }
       case "math": {
         const o = this.objs.get(a.id);
-        if (!o || o.type !== "math") return t;
+        if (o && !o.removed && o.words && (a.terms || []).length) // a text block: it takes the new words as text
+          return this.act(tl, { do: "morph", id: o.id, text: (a.terms || []).map((x) => plainTex(x.tex)).join(" ").replace(/\s+/g, " ").trim(), at: a.at }, t);
+        if (!o || o.type !== "math") { this._warn(a, o ? `a ${o.type} isn't an equation` : "nothing by that id is on screen"); return t; }
         const keep = new Set((a.terms || []).map((x) => `${o.id}.${x.id}`));
         const plan = this._mathLayout(o, a.terms || [], false);
         for (const [tid, term] of o.terms) if (!keep.has(tid)) { this._exit(tl, term, t); term.removed = true; o.terms.delete(tid); }
         let k = 0;
         const staged = this.floating.find((f) => f.parts.has(o));
         for (const p of plan) {
-          if (p.fresh && staged) this._float(tl, staged, p.term, t + DUR.small + STAGGER * k, o);
+          if (p.fresh && staged) this._float(tl, staged, p.term, t + DUR.small + STAGGER * k); // laid out from the home spot: the plain offset
           if (p.fresh) this._enter(tl, [p.term], t + DUR.small + STAGGER * k++);
-          else this._arcMove(tl, p.term, p.fx, p.fy, t + STAGGER * k++, DUR.big * 0.8, 0.3);
+          else {
+            if (p.term.fit !== plan.fit) { tl.to(p.term.g, { scale: plan.fit, duration: DUR.big * 0.8, ease: EASE.move }, t + STAGGER * k); p.term.fit = plan.fit; }
+            this._arcMove(tl, p.term, p.fx, p.fy, t + STAGGER * k++, DUR.big * 0.8, 0.3);
+          }
         }
         for (const r of plan.retex || []) {
           // same term, new content (c becomes 13): squash, swap the glyphs, spring back
@@ -1201,7 +1467,7 @@ export class Motion {
       }
       case "param": {
         const o = this.objs.get(a.id);
-        if (!o || o.type !== "plot") return t;
+        if (!o || o.type !== "plot") { this._warn(a, o ? `a ${o.type} isn't a plot` : "nothing by that id is on screen"); return t; }
         tl.to(o.params, { ...a.params, duration: a.duration || DUR.big * 1.4, ease: "power2.inOut", onUpdate: () => this._drawPlot(o) }, t);
         return t + (a.duration || DUR.big * 1.4);
       }
@@ -1209,7 +1475,7 @@ export class Motion {
         t = this._settle(tl, t);
         for (const m of this.objs.get(a.id)?.members || []) if (this.objs.get(m)) delete this.objs.get(m).home;
         const ref = this.objs.get(a.id);
-        if (!ref) return t;
+        if (!ref) { this._warn(a, "no tree by that id"); return t; }
         const spec = { ...ref.spec, root: a.root };
         const L = this._treeLayout(spec);
         const want = new Set(L.nodes.map((n) => n.id));
@@ -1238,7 +1504,8 @@ export class Motion {
       }
       case "pointer": {
         const p = this.objs.get(a.id);
-        if (!p || p.type !== "pointer") return t;
+        if (!p || p.type !== "pointer") { this._warn(a, p ? `a ${p.type} isn't a pointer` : "no pointer by that id"); return t; }
+        if (!this._resolve(a.target).length) this._warn(a, `its target ${a.target} isn't on screen`);
         const st = p;
         tl.call(() => { st.prev = st.target; st.target = a.target; st.k = 0; }, null, t);
         tl.to(st, { k: 1, duration: DUR.standard, ease: EASE.move }, t);
@@ -1246,14 +1513,18 @@ export class Motion {
       }
       case "payoff": {
         const o = this._resolve(a.id)[0];
-        if (!o) return t;
-        tl.to(o.inner, { scale: 1.32, duration: 7 * FR, ease: "power3.out", transformOrigin: "50% 50%" }, t);
-        tl.to(o.inner, { scale: 1, duration: 28 * FR, ease: EASE.snap }, t + 7 * FR);
+        if (!o) { this._warn(a, "nothing by that id is on screen"); return t; }
+        this._glide = PITCH.level;
+        // The point lands: the thing lifts a touch and settles, its glow comes up, and an underline in
+        // the accent color draws in beneath it, left to right, then fades. (Two expanding rings and a
+        // 32% swell read as noise, not emphasis.)
         const pc = COLOR_KEYS.includes(a.color) ? a.color : "c3";
-        if (o.shape) tl.to(o.shape, { attr: { fill: real(o.dot ? color(pc) : `var(--m-${pc}-soft)`) }, duration: 8 * FR }, t);
-        for (const m of o.type === "math" ? [...o.terms.values()] : [o]) if (m.halo) tl.to(m.halo, { opacity: GLOW, duration: 6 * FR }, t);
-        this._burst(tl, o, t + 4 * FR);
-        return t + 35 * FR;
+        tl.to(o.inner, { scale: 1.06, duration: 0.28, ease: "sine.out", transformOrigin: "50% 50%" }, t);
+        tl.to(o.inner, { scale: 1, duration: 0.5, ease: "sine.inOut" }, t + 0.28);
+        if (o.shape) tl.to(o.shape, { attr: { fill: real(o.dot ? color(pc) : `var(--m-${pc}-soft)`) }, duration: 0.35, ease: "power2.out" }, t);
+        for (const m of o.type === "math" ? [...o.terms.values()] : [o]) if (m.halo) tl.to(m.halo, { opacity: GLOW, duration: 0.3 }, t);
+        this._underline(tl, o, pc, t + 0.08);
+        return t + 0.9;
       }
       case "exit": {
         // a composite's parts are objects of their own (an equation's terms, an array's slots and
@@ -1263,14 +1534,23 @@ export class Motion {
         const os = ref?.type === "treeref" && !ref.removed
           ? [ref, ...ref.members.map((m) => this.objs.get(m)).filter((m) => m && !m.removed)]
           : this._resolve(a.id).flatMap((o) => this._group(o.id)?.parts || [o]);
-        if (!os.length) return t;
+        if (!os.length) { this._warn(a, "nothing by that id is on screen"); return t; }
+        this._glide = PITCH.leave; // it shrinks away
         for (const o of new Set(os)) {
           if (o.type !== "treeref") this._exit(tl, o, t); // its g is its first node's, exited with the members
           o.removed = true;
         }
+        // what was attached to them goes too: a pointer at a removed box, a line to a removed node
+        // (left behind, it pointed at empty space)
+        for (const x of this.objs.values()) {
+          if (x.removed) continue;
+          const gone = (id) => this.objs.get(id)?.removed;
+          if ((x.type === "pointer" && gone(x.target)) || (x.type === "edge" && (gone(x.from) || gone(x.to)))) { this._exit(tl, x, t); x.removed = true; }
+        }
         return t + DUR.standard;
       }
       default:
+        this._warn(a, `the engine has no "${a.do}" action`);
         return t;
     }
   }
@@ -1330,6 +1610,21 @@ export class Motion {
 
 const norm = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 
+// Matching words on screen to words in the narration: numbers as the narrator says them ("4" is
+// "four"), and a word matches its plural or other simple endings ("input" in "inputs").
+const NUMBER_WORDS = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split(" ");
+const SKIP_WORDS = new Set(["a", "an", "the", "of", "to", "and", "or", "in", "on", "is", "are", "by", "for", "with"]);
+function spokenKey(w) {
+  const k = norm(String(w));
+  return /^\d+$/.test(k) && Number(k) <= 20 ? NUMBER_WORDS[Number(k)] : k;
+}
+function sameWord(said, shown) {
+  if (!said || !shown) return false;
+  if (said === shown) return true;
+  const [short, long] = said.length < shown.length ? [said, shown] : [shown, said];
+  return short.length >= 4 && long.startsWith(short) && long.length - short.length <= 3;
+}
+
 // Word start times (s) for a narration when the voice gave none: ~150 words/min, longer words
 // and punctuation take longer.
 export function estimateWords(narration, wpm = 150) {
@@ -1342,16 +1637,34 @@ export function estimateWords(narration, wpm = 150) {
   return { starts, duration };
 }
 
+// The index of the narration word an `at` phrase starts on (-1 when it isn't there).
+export function atIndex(words, at) {
+  const phrase = String(at || "").split(/\s+/).map(norm).filter(Boolean);
+  for (let i = 0; phrase.length && i + phrase.length <= words.length; i++) if (phrase.every((p, k) => words[i + k] === p)) return i;
+  return phrase.length ? words.indexOf(phrase[0]) : -1;
+}
+
+// When each narration word starts, in seconds: the voice's own timings when it gave them, else an
+// estimate stretched over the clip's real length. (Qwen and a VoiceStudio line not yet timed give
+// none; an empty list made every action fire at the start of its line.)
+export function spokenStarts(narration, timing) {
+  narration = narration || "";
+  const n = narration.split(/\s+/).filter(Boolean).length;
+  if (timing?.starts?.length === n) return timing.starts;
+  const est = estimateWords(narration);
+  const k = timing?.duration ? timing.duration / est.duration : 1;
+  return est.starts.map((s) => s * k);
+}
+
 // When each action fires: the first word of its `at` phrase, plus an optional offset.
 export function actionTimes(beat, starts) {
-  const words = beat.narration.split(/\s+/).filter(Boolean).map(norm);
+  const words = (beat.narration || "").split(/\s+/).filter(Boolean).map(norm);
   return (beat.actions || []).map((a) => {
     if (!a.at) return NaN;
-    const phrase = String(a.at).split(/\s+/).map(norm).filter(Boolean);
-    let at = -1;
-    for (let i = 0; phrase.length && i + phrase.length <= words.length && at < 0; i++) if (phrase.every((p, k) => words[i + k] === p)) at = i;
-    if (at < 0 && phrase.length) at = words.indexOf(phrase[0]);
+    let at = atIndex(words, a.at);
     if (at < 0) return NaN;
+    // emphasis lands when the point is made: on the last word of its phrase, not the first
+    if (a.do === "payoff") at = Math.min(words.length - 1, at + String(a.at).split(/\s+/).filter(Boolean).length - 1);
     return Math.max(0, (starts[at] ?? 0) + Number(a.offset || 0));
   });
 }

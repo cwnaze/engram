@@ -1,7 +1,7 @@
 // Phase 1 player for motion-graphics lessons: voice and GSAP timeline play together, each
 // action fires on its word (exact when the voice reports word timings), scenes end with a check.
 /* global gsap */
-import { Motion, estimateWords, actionTimes, POST_REVEAL } from "./motion.js";
+import { Motion, estimateWords, actionTimes, spokenStarts, POST_REVEAL } from "./motion.js";
 import { buildFilm, checkOverlay } from "./film.js";
 import { sfx, loadSfx, playSound, soundFor, cardSound } from "./sfx.js";
 import { toSpeech } from "./speech.js";
@@ -22,7 +22,7 @@ export function runVideo(lesson, root, d) {
   loadSfx();
   // under speech the sounds duck to a subtle pointer; in a pause they carry the moment
   const talking = () => !narrator.muted && !!narrator.audio && !narrator.audio.paused;
-  const liveSfx = (action, kind) => { const s = soundFor(action, kind); if (s) playSound(s, narrator.rate, talking()); };
+  const liveSfx = (action, kind, glide) => { const s = soundFor(action, kind); if (s) playSound(s, narrator.rate, talking(), glide); };
   motion.sfx = liveSfx;
   const sfxBtn = h("button", { class: "ctl small", "aria-pressed": String(sfx.enabled), title: "Sound effects", onclick: () => {
     sfx.setEnabled(!sfx.enabled); sfxBtn.setAttribute("aria-pressed", String(sfx.enabled)); sfxBtn.textContent = sfx.enabled ? "♪ Sounds" : "♪ Off";
@@ -32,7 +32,7 @@ export function runVideo(lesson, root, d) {
   const prevBtn = h("button", { class: "ctl", "aria-label": "Previous", onclick: () => jump(idx - 1) }, "⏮");
   const nextBtn = h("button", { class: "ctl", "aria-label": "Next", onclick: () => jump(idx + 1) }, "⏭");
   const rate = h("select", { class: "rate", "aria-label": "Speed", onchange: (e) => { narrator.rate = Number(e.target.value); safeSet("rate", e.target.value); tl?.timeScale(narrator.rate); } },
-    [0.8, 1, 1.15, 1.3, 1.5].map((r) => h("option", { value: r, selected: r === narrator.rate }, `${r}×`)));
+    (d.speeds?.() || [0.8, 1, 1.15, 1.3, 1.5]).map((r) => h("option", { value: r, selected: r === narrator.rate }, `${r}×`)));
   const mute = h("button", { class: "ctl small", "aria-pressed": String(narrator.muted), onclick: () => { narrator.muted = !narrator.muted; mute.setAttribute("aria-pressed", String(narrator.muted)); mute.textContent = narrator.muted ? "Captions only" : "Voice on"; } }, narrator.muted ? "Captions only" : "Voice on");
   const scrub = h("div", { class: "scrub" }, video.scenes.map((sc, si) =>
     h("button", { class: "scrub-seg", style: `flex:${sc.beats.length}`, title: sc.heading, "aria-label": `Scene ${si + 1}: ${sc.heading}`, onclick: () => jump(flat.findIndex((x) => x.si === si)) }, h("i"))));
@@ -140,7 +140,9 @@ export function runVideo(lesson, root, d) {
     const ck = video.scenes[si].check;
     if (ck && flat[i + 3]?.si !== si) narrator.prefetch(checkLines(ck));
     const t = gsap.timeline({ paused: true });
-    const { payoff } = motion.addActions(t, b, actionTimes(b, timing.starts), i, 0);
+    // the voice's word timings, or an estimate over the clip when it gave none (Qwen)
+    const starts = spokenStarts(b.narration, timing);
+    const { payoff } = motion.addActions(t, b, actionTimes(b, starts), i, 0, starts);
     speaking = true;
     const done = runTl(t);
     await narrator.speak(spoken(b), (w) => showCaption(b.narration, w));

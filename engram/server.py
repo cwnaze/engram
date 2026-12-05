@@ -118,6 +118,7 @@ def status():
         "tts": tts.available(),
         "tts_default": tts.default_provider(),
         "voices": tts.voices(),
+        "video_speed": exporter.SPEED,  # exported videos play this fast; the player starts there too
         # every voice to choose from, for a provider with more than a female and a male one
         "voice_options": {p: tts.voice_options(p) for p in ("voicestudio", "qwen") if p in tts.available()},
         "secretary": secretary.status(),
@@ -737,7 +738,31 @@ def _export_files(lesson_id: str) -> list[dict]:
     except (OSError, AttributeError):
         changed = 0
     return [{"name": p.name, "label": kinds[p.suffix], "url": f"/api/lessons/{lesson_id}/exports/{p.name}", "bytes": p.stat().st_size,
-             "stale": p.stat().st_mtime < changed} for p in files]
+             "stale": p.stat().st_mtime < changed,
+             # its voice can be swapped without rendering the picture again (export.revoice)
+             "revoice": p.suffix == ".mp4" and exporter._plan_path(p).exists()} for p in files]
+
+
+@app.post("/api/lessons/{lesson_id}/exports/{name}/revoice")
+def revoice_export(lesson_id: str, name: str, req: ExportReq):
+    """Put a new voice on an exported MP4: only the audio is redone; the picture is copied as it is."""
+    lesson = _lesson(lesson_id)
+    if "/" in name or not (exporter.EXPORTS / lesson_id / name).exists():
+        raise HTTPException(404, "no such video")
+    try:
+        exporter.ffmpeg()
+        voice = exporter.pick_provider(req.voice or None)
+    except exporter.ExportError as e:
+        raise HTTPException(400, str(e)) from e
+
+    def work(job):
+        exporter.revoice(lesson_id, name, voice, req.gender, req.voicestudio_voice,
+                         log=lambda m: job.__setitem__("stage", m), progress=lambda p: job.__setitem__("pct", p))
+        return {"id": lesson_id, "title": f"{lesson.title} (new voice)", "files": _export_files(lesson_id)}
+
+    job_id = _run_job(work, meta={"kind": "export", "title": f"New voice for {lesson.title}", "note": lesson.source_note, "lesson": lesson_id},
+                      with_status=True)
+    return {"job": job_id, "voice": voice}
 
 
 @app.get("/api/lessons/{lesson_id}/exports")
