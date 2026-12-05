@@ -11,6 +11,7 @@
 // spatial motion, dimming of everything not in focus, and a plain dot grid behind it all.
 
 import { placeLabels } from "./label-layout.js";
+import { centerText } from "./textcenter.js";
 
 /* global gsap */
 const W = 1920, H = 1080, FPS = 30;
@@ -31,6 +32,9 @@ const el = (tag, attrs = {}, parent) => {
   if (parent) parent.append(n);
   return n;
 };
+// Storyboards mark key words in canvas text with **…**: they're drawn in an accent color, never as asterisks
+const KEY = /(\*\*[^*]+\*\*)/g;
+const plainOf = (text) => String(text ?? "").replace(/\*\*([^*]+)\*\*/g, "$1");
 const color = (c) => `var(--m-${COLOR_KEYS.includes(c) ? c : "ink"})`;
 const tint = (c) => (c && c !== "ink" && COLOR_KEYS.includes(c) ? `var(--m-${c}-soft)` : "var(--m-card)");
 // GSAP can't interpolate var(--x) strings (it passes through black), so tweens get real colors.
@@ -39,6 +43,14 @@ const real = (v) => {
   return m ? getComputedStyle(document.documentElement).getPropertyValue(m[1]).trim() || v : v;
 };
 const realAttr = (attrs) => Object.fromEntries(Object.entries(attrs).map(([k, v]) => [k, typeof v === "string" ? real(v) : v]));
+
+// Staging: a new element that takes up space enters at the center of the frame and stays there while
+// it's narrated, then glides to its storyboard spot when the next such element arrives (or something
+// is moved, or the scene ends). Build-time positions stay the storyboard's, since every other action
+// reads them; only the timeline shows the detour.
+const STAGED = new Set(["node", "box", "math", "array", "code", "axes", "plot"]);
+const RIDES = new Set(["node", "box", "text", "math", "term", "array", "code", "line", "axes", "plot", "arrow"]); // offset with a staged group
+const STAGE_MIN = 60; // an element already this close to center just enters in place
 
 const GLOW = 0.55; // focus glow strength (it hugs the shape, so it needs more than a box did)
 const DOT_GAP = 48; // background dot grid spacing, in canvas px
@@ -165,6 +177,8 @@ export class Motion {
     this.labels = [];
     this.focused = new Set();
     this.events = [];
+    this.floating = []; // staged groups: {scene, dx, dy, parts: Set}, offset from their storyboard spots
+    this.camAimed = false; // a camera action zoomed or panned onto something: the scene's center isn't the screen's
     this.scene = 0;
     this.applyCam();
     this._tick = () => this.sync();
@@ -190,6 +204,8 @@ export class Motion {
     this.labels.length = 0;
     this.focused.clear();
     this.events = [];
+    this.floating = [];
+    this.camAimed = false;
     this.scene = 0;
     Object.assign(this.cam, { x: W / 2, y: H / 2, s: 1 });
     this.applyCam();
@@ -317,9 +333,20 @@ export class Motion {
   _weight(w) { return this.lightType ? (w >= 750 ? 500 : 400) : w; }
 
   _label(parent, text, size, fill = "var(--m-ink)", weight = 650, font = "var(--m-font)") {
-    const t = el("text", { "text-anchor": "middle", "dominant-baseline": "central", fill, style: `font: ${this._weight(weight)} ${size}px ${font}` }, parent);
-    t.textContent = text ?? "";
-    return t;
+    const t = el("text", { "text-anchor": "middle", fill, style: `font: ${this._weight(weight)} ${size}px ${font}` }, parent);
+    this._rich(t, text);
+    return centerText(t, size); // the same middle in Safari, Chrome and Firefox (textcenter.js)
+  }
+
+  // Set a text element's words, with **key words** as accent-colored spans.
+  _rich(t, text) {
+    const parts = String(text ?? "").split(KEY).filter(Boolean);
+    if (!/\*\*[^*]+\*\*/.test(String(text ?? ""))) { t.textContent = plainOf(text); return; }
+    t.replaceChildren();
+    for (const p of parts) {
+      const key = /^\*\*[^*]+\*\*$/.test(p);
+      el("tspan", key ? { fill: color(t.dataset.accent || "c2") } : {}, t).textContent = key ? p.slice(2, -2) : p;
+    }
   }
 
   // A label floating on the canvas (not inside a box or node) gets a knockout outline in the
@@ -411,7 +438,12 @@ export class Motion {
       case "title": {
         const o = this._base(spec, p);
         const size = TEXT[spec.size] || (spec.type === "title" ? TEXT.XL : TEXT.M);
-        const words = String(spec.text || "").split(/\s+/).filter(Boolean);
+        // words, each marked when it's inside a **key** run (a run can span several words)
+        const marked = String(spec.text || "").split(KEY).filter(Boolean).flatMap((p) => {
+          const key = /^\*\*[^*]+\*\*$/.test(p);
+          return (key ? p.slice(2, -2) : p).split(/\s+/).filter(Boolean).map((w) => ({ w, key }));
+        });
+        const words = marked.map((m) => m.w);
         o.words = [];
         // kinetic titles animate word by word; labels as a single unit
         const group = el("g", {}, o.inner);
@@ -419,7 +451,8 @@ export class Motion {
         const widths = words.map((w) => this._textWidth(w, size, spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)"));
         const space = size * 0.3, total = widths.reduce((a, b) => a + b, 0) + space * (words.length - 1);
         words.forEach((w, i) => {
-          const t = this._free(this._label(group, w, size, color(c || "ink"), spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)"));
+          const t = this._free(this._label(group, w, size, color(marked[i].key ? spec.accent || "c2" : c || "ink"), spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)"));
+          if (spec.accent) t.dataset.accent = spec.accent;
           t.setAttribute("x", -total / 2 + cursor + widths[i] / 2);
           cursor += widths[i] + space;
           o.words.push(t);
@@ -435,14 +468,11 @@ export class Motion {
         // muted, with its **key words** in an accent color
         const o = this._base(spec, p);
         const size = TEXT[spec.size] || TEXT.S;
-        const parts = String(spec.text || "").split(/(\*\*[^*]+\*\*)/g).filter(Boolean);
-        const plain = parts.map((s) => s.replace(/^\*\*|\*\*$/g, "")).join("");
-        const t = this._free(el("text", { "text-anchor": "middle", "dominant-baseline": "central", fill: color(c || "muted"),
-          style: `font: italic ${this._weight(500)} ${size}px var(--m-font)` }, o.inner));
-        for (const s of parts) {
-          const key = /^\*\*.*\*\*$/.test(s);
-          el("tspan", key ? { fill: color(spec.accent || "c2") } : {}, t).textContent = key ? s.slice(2, -2) : s;
-        }
+        const plain = plainOf(spec.text);
+        const t = this._free(centerText(el("text", { "text-anchor": "middle", fill: color(c || "muted"),
+          style: `font: italic ${this._weight(500)} ${size}px var(--m-font)` }, o.inner), size));
+        t.dataset.accent = spec.accent || "c2";
+        this._rich(t, spec.text);
         o.words = [t];
         this._trackLabel(t, 1);
         o.w = this._textWidth(plain, size, 500, "var(--m-font)", true) + 30; o.h = size * 1.3;
@@ -582,7 +612,7 @@ export class Motion {
           const lo = this._base({ id: `${spec.id}:${i + 1}`, type: "line" }, { x: p.x, y: p.y + ly });
           lo.w = o.w - 20; lo.h = size * 1.4;
           this._halo(lo, "rect");
-          const t = el("text", { x: -o.w / 2 + 30 - 0, y: 0, "dominant-baseline": "central", fill: "var(--m-code-ink)", style: `font: 500 ${size}px var(--m-mono); white-space: pre` }, lo.inner);
+          const t = centerText(el("text", { x: -o.w / 2 + 30 - 0, y: 0, fill: "var(--m-code-ink)", style: `font: 500 ${size}px var(--m-mono); white-space: pre` }, lo.inner), size);
           t.textContent = line;
           t.setAttribute("x", -lo.w / 2 + 20);
           this._trackLabel(t, 0, o);
@@ -600,6 +630,7 @@ export class Motion {
 
   _textWidth(text, size, weight = 650, font = "var(--m-font)", italic = false) {
     this.measure.style.font = `${italic ? "italic " : ""}${this._weight(weight)} ${size}px ${getComputedStyle(this.svg).getPropertyValue(font.slice(4, -1)) || "sans-serif"}`;
+    text = plainOf(text);
     this.measure.textContent = text;
     return this.measure.getBoundingClientRect().width || text.length * size * 0.55;
   }
@@ -765,7 +796,7 @@ export class Motion {
   _squashLabel(tl, textEl, text, t) {
     if (!textEl) return;
     tl.to(textEl, { scaleY: 0, transformOrigin: "50% 50%", duration: 5 * FR, ease: "power2.in" }, t);
-    tl.call(() => { textEl.textContent = text; }, null, t + 5 * FR);
+    tl.call(() => this._rich(textEl, text), null, t + 5 * FR);
     tl.to(textEl, { scaleY: 1, duration: 10 * FR, ease: EASE.enter }, t + 5 * FR);
   }
 
@@ -877,6 +908,110 @@ export class Motion {
     }
   }
 
+  // ------------------------------------------------------------ staging
+
+  // An object's storyboard footprint, as a box in world coordinates. A staged object's own position
+  // may or may not include its offset yet (that depends on how far the timeline has played), so it
+  // goes by the spot recorded when it was staged.
+  _home(o) {
+    if (o.type === "arrow") return { x0: Math.min(o.a.x, o.b.x), x1: Math.max(o.a.x, o.b.x), y0: Math.min(o.a.y, o.b.y), y1: Math.max(o.a.y, o.b.y) };
+    const p = o.home || this.pos(o.id);
+    if (!p) return null;
+    const w = (o.w || o.r * 2 || 120) / 2, h = (o.h || o.r * 2 || 120) / 2;
+    return { x0: p.x - w, x1: p.x + w, y0: p.y - h, y1: p.y + h };
+  }
+
+  _union(objs) {
+    let b = null;
+    for (const o of objs) {
+      const h = this._home(o);
+      if (h) b = b ? { x0: Math.min(b.x0, h.x0), y0: Math.min(b.y0, h.y0), x1: Math.max(b.x1, h.x1), y1: Math.max(b.y1, h.y1) } : h;
+    }
+    return b;
+  }
+
+  // Send every staged group in the current scene (or all, on a scene change) to its storyboard spot.
+  // Returns when the new element can start entering (the old ones are still landing, which reads
+  // as making room).
+  _settle(tl, t, all = false) {
+    const going = this.floating.filter((f) => all || f.scene === this.scene);
+    if (!going.length) return t;
+    this.floating = this.floating.filter((f) => !going.includes(f));
+    let k = 0;
+    for (const f of going) for (const o of f.parts) {
+      if (o.removed) continue;
+      this._arcMove(tl, o, () => this.pos(o.id).x - f.dx, () => this.pos(o.id).y - f.dy, t + Math.min(k++, 6) * FR, DUR.standard * 1.3, 0.12);
+    }
+    return t + DUR.small;
+  }
+
+  // Shift a just-made object onto its group's staged offset when it enters at `at`.
+  // An object built relative to a staged anchor (a term of a staged equation, a point on staged axes)
+  // was placed from the anchor's position at build time, which may already include the offset: it
+  // only needs the rest of the way.
+  _float(tl, f, o, at, anchor = null) {
+    const x = o.type === "arrow" ? 0 : this.pos(o.id).x, y = o.type === "arrow" ? 0 : this.pos(o.id).y;
+    const a = anchor?.home && this.pos(anchor.id);
+    const nx = a ? anchor.home.x + f.dx - a.x : f.dx, ny = a ? anchor.home.y + f.dy - a.y : f.dy;
+    if (o.type !== "arrow") o.home = { x: x + nx - f.dx, y: y + ny - f.dy };
+    tl.set(o.g, { x: x + nx, y: y + ny }, at);
+    f.parts.add(o);
+  }
+
+  // An action that moves things: their recorded spots no longer apply.
+  _unhome(a) {
+    for (const id of [a.id, a.a, a.b, a.array].filter(Boolean))
+      for (const o of this._resolve(id)) for (const m of this._group(o.id)?.parts || [o]) delete m.home;
+  }
+
+  // A new add: things that take up space clear the stage and enter at its center; small additions
+  // (a label, an arrow, something placed on staged axes) ride along with the staged group they sit by.
+  _stageAdd(tl, made, t) {
+    const own = made.filter((o) => o.g && RIDES.has(o.type));
+    // text is a new element of its own unless it sits by something already on screen (then it's
+    // that thing's label, and stays with it)
+    const near = (h, b, m = 260) => b && h.x1 > b.x0 - m && h.x0 < b.x1 + m && h.y1 > b.y0 - m && h.y0 < b.y1 + m;
+    const onScreen = [...this.objs.values()].filter((o) => !o.removed && o.g && o.scene === this.scene && !made.includes(o) && RIDES.has(o.type) && !["term", "line"].includes(o.type));
+    const label = (o) => { const h = this._home(o); return !h || onScreen.some((x) => near(h, this._home(x), 160)); };
+    const space = made.some((o) => o.spec?.on == null && (STAGED.has(o.type) || (o.type === "text" && !label(o))));
+    if (!space) {
+      for (const o of own) {
+        const h = this._home(o);
+        const anchor = o.spec?.on != null ? this.objs.get(o.spec.on) : null;
+        const f = h && this.floating.find((g) => {
+          if (g.scene !== this.scene) return false;
+          if (anchor) return g.parts.has(anchor);
+          return near(h, this._union(g.parts));
+        });
+        if (f) this._float(tl, f, o, t, anchor);
+      }
+      return t;
+    }
+    t = this._settle(tl, t);
+    if (this.camAimed) return t; // the camera is looking somewhere on purpose: enter where it looks
+    // a title or caption is placed on purpose, and an edge to something already placed ties the new
+    // element to that spot: those enter where the storyboard put them
+    if (made.some((o) => o.type === "title" || o.type === "caption")) return t;
+    const ids = new Set(made.map((o) => o.id));
+    if (made.some((o) => o.type === "edge" && !(ids.has(o.from) && ids.has(o.to)))) return t;
+    const b = this._union(own);
+    if (!b || b.x1 - b.x0 > W - 160 || b.y1 - b.y0 > H - 160) return t; // it fills the frame anyway
+    const r = region(this.scene);
+    const dx = r.x + W / 2 - (b.x0 + b.x1) / 2, dy = r.y + H / 2 - (b.y0 + b.y1) / 2;
+    if (Math.hypot(dx, dy) < STAGE_MIN) return t;
+    // only if the center is free: anything already in place there keeps the new element at its spot
+    const at = { x0: b.x0 + dx - 30, x1: b.x1 + dx + 30, y0: b.y0 + dy - 30, y1: b.y1 + dy + 30 };
+    for (const o of this.objs.values()) {
+      if (o.removed || ids.has(o.id) || o.scene !== this.scene || !RIDES.has(o.type) || ["term", "line", "arrow"].includes(o.type)) continue;
+      const h = this._home(o);
+      if (h && h.x1 > at.x0 && h.x0 < at.x1 && h.y1 > at.y0 && h.y0 < at.y1) return t;
+    }
+    const f = { scene: this.scene, dx, dy, parts: new Set() };
+    for (const o of own) this._float(tl, f, o, t);
+    this.floating.push(f);
+    return t;
+  }
+
   // ------------------------------------------------------------ actions
 
   // Build one beat's actions into `tl`. `times[i]` is when action i fires (seconds, beat-relative).
@@ -905,9 +1040,12 @@ export class Motion {
       case "add": {
         const specs = a.objs || (a.obj ? [a.obj] : []);
         const made = specs.flatMap((s) => this.create(s));
+        t = this._stageAdd(tl, made, t);
         return this._enter(tl, made, t, this.video?.scenes?.[this.scene]?.kind === "hook");
       }
       case "move": {
+        t = this._settle(tl, t);
+        this._unhome(a);
         a = this._onAxes(a);
         const group = this._group(a.id);
         const p = this.toWorld(a.x, a.y);
@@ -923,6 +1061,8 @@ export class Motion {
         return this._arcMove(tl, o, p.x, p.y, t, size, a.arc ?? 0.22);
       }
       case "swap": {
+        t = this._settle(tl, t);
+        this._unhome(a);
         if (a.array != null) {
           const arr = this.objs.get(a.array);
           if (!arr) return t;
@@ -962,6 +1102,7 @@ export class Motion {
       case "morph": {
         const o = this._resolve(a.id)[0];
         if (!o) return t;
+        if (a.x != null || a.y != null) { t = this._settle(tl, t); this._unhome(a); }
         if (a.label != null && !o.text && (o.type === "node" || o.type === "box")) {
           o.text = this._label(o.inner, "", Math.round((o.r || o.h / 2 || 50) * 0.8));
           this._trackLabel(o.text, 0);
@@ -1006,6 +1147,7 @@ export class Motion {
       case "unfocus":
         return this._focus(tl, [], t);
       case "camera": {
+        this.camAimed = !(a.reset || a.scene != null);
         if (a.reset || a.scene != null) {
           // "scene" is the 1-based scene number, as storyboards count them
           const r = region(a.scene != null ? Math.max(0, Number(a.scene) - 1) : this.scene);
@@ -1028,7 +1170,9 @@ export class Motion {
         const plan = this._mathLayout(o, a.terms || [], false);
         for (const [tid, term] of o.terms) if (!keep.has(tid)) { this._exit(tl, term, t); term.removed = true; o.terms.delete(tid); }
         let k = 0;
+        const staged = this.floating.find((f) => f.parts.has(o));
         for (const p of plan) {
+          if (p.fresh && staged) this._float(tl, staged, p.term, t + DUR.small + STAGGER * k, o);
           if (p.fresh) this._enter(tl, [p.term], t + DUR.small + STAGGER * k++);
           else this._arcMove(tl, p.term, p.fx, p.fy, t + STAGGER * k++, DUR.big * 0.8, 0.3);
         }
@@ -1062,6 +1206,8 @@ export class Motion {
         return t + (a.duration || DUR.big * 1.4);
       }
       case "relayout": {
+        t = this._settle(tl, t);
+        for (const m of this.objs.get(a.id)?.members || []) if (this.objs.get(m)) delete this.objs.get(m).home;
         const ref = this.objs.get(a.id);
         if (!ref) return t;
         const spec = { ...ref.spec, root: a.root };
@@ -1074,7 +1220,7 @@ export class Motion {
           if (ex && !ex.removed) {
             const p = this.toWorld(n.x, n.y);
             this._arcMove(tl, ex, p.x, p.y, t + STAGGER * k++, DUR.big * 0.85, 0.25);
-            if (ex.text && ex.text.textContent !== n.label) this._squashLabel(tl, ex.text, n.label, t);
+            if (ex.text && ex.text.textContent !== plainOf(n.label)) this._squashLabel(tl, ex.text, n.label, t);
           } else this._enter(tl, this.create({ type: "node", id: n.id, x: n.x, y: n.y, label: n.label, color: n.color || spec.color }), t + DUR.small);
         }
         for (const m of ref.members) {
@@ -1140,6 +1286,8 @@ export class Motion {
   // The camera moves to the scene's region. With a heading, it's a section break: the heading
   // whips through in kinetic type while parallax layers slide. Returns the timeline end time.
   enterScene(tl, si, t = 0, { instant = false } = {}) {
+    this._settle(tl, t, true);
+    this.camAimed = false;
     const prev = this.scene;
     this.scene = si;
     const r = region(si);

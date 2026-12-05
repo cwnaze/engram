@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel
 
 from . import lessons as lessons_mod
+from . import narration
 from . import secretary
 from .config import settings
 from .schema import Exam, Plan, PlanLesson
@@ -356,6 +357,7 @@ def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool 
             else:
                 lesson = lessons_mod.generate(vault, spec.note, spec.section, spec.focus, context, log=stage, video=what == "full")
             lessons_mod.store.save(lesson)
+            narration.after_generate(lesson, narration.PLAN_VOICE.get(plan_id))
             if lesson.practice:
                 due, deadline = _card_schedule(plan, key)
                 srs.add_cards(lesson.id, [c.model_dump() for c in lesson.practice], due=due, deadline=deadline, plan_id=plan_id)

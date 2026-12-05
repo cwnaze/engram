@@ -11,21 +11,44 @@ export class Narrator {
     this.urls = new Map(); // `${provider}|${text}` -> Promise<url|null>
     this.provider = "browser";
     this.gender = "female";
-    this.timings = new Map(); // `${provider}|${gender}|${text}` -> {starts, duration} from the voice
+    this.voices = {}; // the chosen voice id per provider with a menu of voices (VoiceStudio, Qwen); the rest go by gender
+    // VoiceStudio only plays lines rendered ahead (narration.py). Until one is, it's spoken with this
+    // fast provider ("kokoro" or "browser") and asked for again next time, in case it's ready by then.
+    this.fast = "browser";
+    this.onMissing = () => {};
+    this.timings = new Map(); // `${provider}|${voice or gender}|${text}` -> {starts, duration} from the voice
     this.rate = 1;
     this.muted = false;
     this.token = 0;
     this.paused = false;
   }
 
+  get voice() { return this.voices[this.provider] || ""; }
+  set voice(id) { this.voices[this.provider] = id; }
+
+  _key(text) {
+    return `${this.provider}|${this.voice || this.gender}|${text}`;
+  }
+
+  _ask(text, key, provider) {
+    return api("/api/tts", { method: "POST", body: { text, provider, gender: this.gender, voice: this.voices[provider] || "" } })
+      .then((r) => { if (r.timing) this.timings.set(key, r.timing); return r.url || null; });
+  }
+
   _fetch(text) {
-    const key = `${this.provider}|${this.gender}|${text}`;
+    const key = this._key(text);
     if (!this.urls.has(key)) {
       const p = this.provider === "browser"
         ? Promise.resolve(null)
-        : api("/api/tts", { method: "POST", body: { text, provider: this.provider, gender: this.gender } })
-            .then((r) => { if (r.timing) this.timings.set(key, r.timing); return r.url || null; })
-            .catch((e) => { this.urls.delete(key); throw e; });
+        : this._ask(text, key, this.provider).catch((e) => {
+            if (e.status === 409 && this.provider === "voicestudio") {
+              // not rendered in this voice yet: speak it with the fast voice, don't remember that
+              this.onMissing(text);
+              setTimeout(() => { if (this.urls.get(key) === p) { this.urls.delete(key); this.timings.delete(key); } }, 15000);
+              return this.fast === "browser" ? null : this._ask(text, key, this.fast).catch(() => null);
+            }
+            this.urls.delete(key); throw e;
+          });
       this.urls.set(key, p);
     }
     return this.urls.get(key);
@@ -36,7 +59,19 @@ export class Narrator {
   async prepare(text) {
     if (this.muted || this.provider === "browser") return null;
     try { await this._fetch(text); } catch { return null; }
-    return this.timings.get(`${this.provider}|${this.gender}|${text}`) || null;
+    return this.timings.get(this._key(text)) || null;
+  }
+
+  // Play a sample line in the chosen voice (the sidebar's preview button). onPlaying() fires when the
+  // audio is made and starts; the promise resolves when it ends or is stopped.
+  async preview(text, onPlaying = () => {}) {
+    this.stop();
+    const token = ++this.token, alive = () => token === this.token, words = text.split(/\s+/);
+    if (this.provider === "browser") { onPlaying(); return this._browser(text, words, () => {}, alive); }
+    const r = await api("/api/tts", { method: "POST", body: { text, provider: this.provider, gender: this.gender, voice: this.voice, preview: true } });
+    if (!alive() || !r.url) return;
+    onPlaying();
+    return this._playAudio(r.url, words, () => {}, alive, null);
   }
 
   prefetch(texts) {
@@ -64,7 +99,7 @@ export class Narrator {
       }
       if (!alive()) return;
     }
-    if (url) return this._playAudio(url, words, onWord, alive, this.timings.get(`${this.provider}|${this.gender}|${text}`));
+    if (url) return this._playAudio(url, words, onWord, alive, this.timings.get(this._key(text)));
     if ("speechSynthesis" in window) return this._browser(text, words, onWord, alive);
     return this._timed(words, onWord, alive);
   }

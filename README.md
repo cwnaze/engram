@@ -148,13 +148,29 @@ for the video. A plan makes `ENGRAM_JOBS` lessons at once (default 3). It's save
 ## Voices
 
 Choose a voice from the menu at the bottom of the sidebar, and switch between a **female and a male
-narrator** with the toggle there or in the lesson player's controls. Audio is cached per sentence and
+narrator** with the toggle there or in the lesson player's controls. With VoiceStudio, a menu of
+all its voices replaces the toggle: its default voice, the voice profiles you've made in it, and
+the preset voices of each engine it has ready (an engine whose model fails to load drops out of the
+menu until VoiceStudio restarts). Exports use the voice you picked. Audio is cached per sentence and
 voice in `data/audio/`.
+
+VoiceStudio takes 20–45 seconds a line, far too slow to speak a lesson live, so its narration is
+**rendered ahead**. Pick its voice in the **narrator menu next to "Make lesson"** (on a note, a class or a
+unit page), and once the lesson is made, every line is rendered once in the background and reused from
+then on. Opening a lesson in a VoiceStudio voice it hasn't been rendered in queues that voice, and
+the line under the lesson's title shows the progress. Until a line is ready, Kokoro (or the browser
+voice) reads it, so playback never waits. Switching between voices a lesson has been rendered in, or to
+Kokoro or the browser voice, is instant. Rendering makes all the speech first and then times all the
+words, so VoiceStudio keeps one model loaded per pass instead of swapping models on every line.
+
+VoiceStudio is the one voice that needs another app: it doesn't come with engram, so install it
+separately. Once it's installed and running, engram picks it up with no other setup.
 
 | Voice | Cost | Setup |
 |---|---|---|
 | **ElevenLabs** | paid | `ELEVENLABS_API_KEY=...` in `.env` (optional: `ELEVENLABS_VOICE_ID`) |
-| **VoiceStudio** | free, open source (AGPL-3.0), runs locally as a separate app | Install and start [VoiceStudio](https://github.com/debpalash/VoiceStudio); engram uses it while it's running (`VOICESTUDIO_URL`, default `http://127.0.0.1:3900`). Word timings come from transcribing each take, so its WhisperX recognizer should be active (`voicestudio engines select --type asr whisperx`). The first line after launch waits while its models load |
+| **VoiceStudio** | free, open source (AGPL-3.0), runs locally as a separate app | Not included with engram: download and install [VoiceStudio](https://github.com/debpalash/VoiceStudio/releases) yourself (Mac, Windows and Linux builds), then start it. Engram is compatible with it and adds it to the voice menu, within about 30 seconds, whenever it's running (`VOICESTUDIO_URL`, default `http://127.0.0.1:3900`); while it's closed, it isn't listed. Word timings come from transcribing each take, so its WhisperX recognizer should be active (`voicestudio engines select --type asr whisperx`). The first line after launch waits while its models load |
+| **Qwen3-TTS** | free, open source (Apache-2.0), runs locally on Apple Silicon | `./scripts/get-qwen.sh` (two 0.6B models, about 1 GB each, through [mlx-audio](https://github.com/Blaizzy/mlx-audio)). Speaks live, faster than real time on an M2 once loaded (the first line after picking it waits a few seconds for the model). A menu of its preset speakers (Ryan and Aiden are its native English ones) and of **cloned voices**: put a 5-15 second clip in `data/voices/<name>.wav` and what it says in `data/voices/<name>.txt`, and it's listed under "Your voices". No word timings, so captions are paced by estimate |
 | **Kokoro** | free, open source (Apache-2.0), runs locally | `./scripts/get-kokoro.sh` (about 350 MB). Female `af_heart`, male `am_michael` by default. Reports word timings, so motion lands on the spoken word |
 | **macOS voice** | free, built in | nothing; uses `say` |
 | **Browser voice** | free | nothing; uses the browser's speech engine |
@@ -188,7 +204,8 @@ engram/
   lessons.py   prompt + validation for lesson generation, grading, fresh practice
   schema.py    the lesson format (visualize → guided → practice)
   llm.py       Anthropic API or `claude -p`
-  tts.py       ElevenLabs / VoiceStudio / Kokoro / say, cached
+  tts.py       ElevenLabs / VoiceStudio / Qwen3-TTS / Kokoro / say, cached
+  narration.py VoiceStudio narration rendered ahead in the background, one lesson at a time
   srs.py       SM-2 scheduling (exam-aware), progress, sessions, exam attempts in SQLite
   plans.py     study plans, session resolution against the calendar, practice exam grading
   secretary.py read-only bridge to the secretary's calendar

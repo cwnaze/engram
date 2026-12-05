@@ -5,6 +5,9 @@
               over its OpenAI-compatible API (/v1/audio/speech). Word timings come from
               transcribing the clip with its speech recognizer (/v1/audio/transcriptions,
               word timestamps; WhisperX by default on a GPU).
+- qwen        free and open source (Apache-2.0), runs locally on Apple Silicon through MLX
+              (mlx-audio); scripts/get-qwen.sh installs it. Alibaba's Qwen3-TTS: preset speakers,
+              plus voices cloned from a short reference clip. Fast enough to speak live.
 - kokoro     free and open source (Apache-2.0), runs locally; scripts/get-kokoro.sh installs it
 - say         free, built into macOS, no setup
 - browser     free, the browser's own speechSynthesis; handled entirely in the frontend
@@ -17,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import platform
 import shutil
@@ -29,6 +33,7 @@ from pathlib import Path
 from .config import settings
 
 CACHE = settings.data / "audio"
+VOICES_DIR = settings.data / "voices"  # <name>.wav (+ <name>.txt, what it says) to clone with Qwen3-TTS
 _kokoro = None
 _kokoro_lock = threading.Lock()
 
@@ -59,13 +64,103 @@ def _voicestudio_up() -> bool:
             up = resp.status == 200
     except (urllib.error.URLError, OSError, ValueError):
         up = False
+    if up and not _vs_probe[1]:
+        _vs_broken.clear()  # VoiceStudio (re)started: give every engine another try
     _vs_probe = (time.monotonic(), up)
     return up
+
+
+# Narrators designed from a description by VoiceStudio's OmniVoice engine (its "personalities").
+# Each is spoken with a fixed seed: the same description with a new seed is a different speaker.
+VOICESTUDIO_NARRATORS = [
+    ("librarian", "The Librarian", "female, middle-aged, low pitch, british accent"),
+    ("documentarian", "The Documentarian", "male, middle-aged, low pitch, american accent"),
+    ("calm-guide", "The Calm Guide", "female, middle-aged, low pitch, whisper"),
+    ("storyteller", "The Storyteller", "male, elderly, low pitch, british accent"),
+]
+_vs_list: tuple[float, list] = (0.0, [])
+_vs_broken: set[str] = set()  # engines whose model failed to load; their preset voices are hidden
+
+
+def _vs_engine(voice_id: str) -> str:
+    """The engine a voice choice is spoken through ("" for the active one)."""
+    prefix = voice_id.split(":", 1)[0] if ":" in voice_id else ""
+    return "omnivoice" if prefix == "design" else prefix
+
+
+def voicestudio_voices() -> list[dict]:
+    """The voices VoiceStudio can narrate with here, as {"id", "name", "group"}: the designed
+    narrators (VOICESTUDIO_NARRATORS, id "design:<id>") while OmniVoice is ready, the active engine's
+    own voice, your voice profiles, and each ready engine's preset voices (id "engine:preset", spoken
+    through that engine). The OpenAI names it also accepts all play the default voice, so they're
+    left out. Re-read at most every 30 s."""
+    global _vs_list
+    import time
+
+    checked, voices = _vs_list
+    if time.monotonic() - checked < 30:
+        return [v for v in voices if _vs_engine(v["id"]) not in _vs_broken]
+    req = urllib.request.Request(f"{settings.voicestudio_url}/v1/audio/voices", headers=_voicestudio_headers())
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read())
+    except (urllib.error.URLError, OSError, ValueError):
+        data = {}
+    voices = []
+    if any(e.get("id") == "omnivoice" and e.get("available") for e in data.get("engines") or []):
+        voices += [{"id": f"design:{k}", "name": name, "group": "Narrators"} for k, name, _ in VOICESTUDIO_NARRATORS]
+    voices.append({"id": "default", "name": "Default voice", "group": "VoiceStudio"})
+    voices += [{"id": v["voice_id"], "name": v.get("name") or v["voice_id"], "group": "Your voices"}
+               for v in data.get("voices") or [] if v.get("type") == "profile" and v.get("voice_id")]
+    for e in data.get("engines") or []:
+        if e.get("available") and e.get("id"):
+            group = str(e.get("display_name") or e["id"]).split(" (")[0]
+            voices += [{"id": f"{e['id']}:{p}", "name": p, "group": group} for p in e.get("preset_voices") or []]
+    _vs_list = (time.monotonic(), voices)
+    return [v for v in voices if _vs_engine(v["id"]) not in _vs_broken]
 
 
 def _voicestudio_headers() -> dict:
     # no key needed on this computer; a remote VoiceStudio wants its API key as a bearer token
     return {"Authorization": f"Bearer {settings.voicestudio_key}"} if settings.voicestudio_key else {}
+
+
+# Qwen3-TTS through MLX: the 0.6B CustomVoice model speaks the preset voices and the 0.6B Base model
+# clones; 8-bit, about a gigabyte each. Measured on an M2: a line takes ~0.6x its own length to make.
+QWEN_MODEL = os.environ.get("QWEN_MODEL", "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit")
+QWEN_CLONE_MODEL = os.environ.get("QWEN_CLONE_MODEL", "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit")
+# Its default sampling temperature (0.9) skipped words: a cloned voice dropped "steps that turn inputs
+# into outputs" in 3 of 4 takes of one line. At 0.5 all 4 takes were word for word.
+QWEN_TEMPERATURE = float(os.environ.get("QWEN_TEMPERATURE", "0.5"))
+QWEN_PRESETS = [  # (id, name, group): its two native English speakers first
+    ("ryan", "Ryan", "English"), ("aiden", "Aiden", "English"),
+    ("serena", "Serena", "Other accents"), ("vivian", "Vivian", "Other accents"), ("uncle_fu", "Uncle Fu", "Other accents"),
+    ("eric", "Eric", "Other accents"), ("dylan", "Dylan", "Other accents"), ("ono_anna", "Ono Anna", "Other accents"),
+    ("sohee", "Sohee", "Other accents"),
+]
+_qwen: dict = {"repo": None, "model": None}
+_qwen_lock = threading.Lock()
+
+
+def _qwen_ok() -> bool:
+    import importlib.util
+
+    return platform.system() == "Darwin" and platform.machine() == "arm64" and importlib.util.find_spec("mlx_audio") is not None
+
+
+def qwen_voices() -> list[dict]:
+    """Qwen3-TTS voices, as {"id", "name", "group"}: the preset speakers, and a cloned voice for each
+    data/voices/<name>.wav (its .txt beside it says what the clip says; cloning is better with it)."""
+    out = [{"id": k, "name": n, "group": g} for k, n, g in QWEN_PRESETS]
+    if VOICES_DIR.is_dir():
+        out += [{"id": f"clone:{w.stem}", "name": w.stem.replace("-", " ").replace("_", " ").title(), "group": "Cloned voices"}
+                for w in sorted(VOICES_DIR.glob("*.wav"))]
+    return out
+
+
+def voice_options(provider: str) -> list[dict]:
+    """The voices to pick from, for a provider with more than a female and a male one."""
+    return voicestudio_voices() if provider == "voicestudio" else qwen_voices() if provider == "qwen" else []
 
 
 def available() -> list[str]:
@@ -74,6 +169,8 @@ def available() -> list[str]:
         out.append("elevenlabs")
     if _voicestudio_up():
         out.append("voicestudio")
+    if _qwen_ok():
+        out.append("qwen")
     model, voices = _kokoro_files()
     if model.exists() and voices.exists():
         try:
@@ -98,9 +195,24 @@ def voices() -> dict:
 
 
 def warm() -> None:
-    """Load the Kokoro model in the background so the first line doesn't wait for it."""
-    if "kokoro" in available():
+    """Load the local models in the background so the first line doesn't wait for them."""
+    avail = available()
+    if "kokoro" in avail:
         threading.Thread(target=lambda: _load_kokoro(), daemon=True).start()
+    if settings.tts == "qwen":
+        warm_qwen()
+
+
+def warm_qwen(voice: str = "") -> None:
+    """Load the Qwen3-TTS model a voice needs, in the background (the player asks when it's picked)."""
+    if "qwen" not in available():
+        return
+
+    def load():
+        with _qwen_lock:
+            _load_qwen(QWEN_CLONE_MODEL if voice.startswith("clone:") else QWEN_MODEL)
+
+    threading.Thread(target=load, daemon=True).start()
 
 
 def _load_kokoro():
@@ -188,28 +300,81 @@ def speakable(text: str, provider: str) -> str:
     return text
 
 
-def synthesize(text: str, provider: str, gender: str = "female") -> tuple[Path, dict | None]:
-    """Audio for one line, plus word timings when the provider reports them:
-    {"starts": [seconds per word of text.split()], "duration": seconds}."""
-    if provider not in available() or provider == "browser":
-        raise TTSError(f"TTS provider '{provider}' isn't available")
-    voice = settings.voices[provider].get(gender) or settings.voices[provider]["female"]
+class NotRendered(TTSError):
+    """A VoiceStudio line that hasn't been rendered yet (see narration.py); playback never waits for one."""
+
+
+def _entry(text: str, provider: str, gender: str, voice: str) -> tuple[str, str, Path, Path]:
+    """(voice, spoken text, audio path, timing sidecar) of a line's cache entry."""
+    if not (voice and any(v["id"] == voice for v in voice_options(provider))):
+        voice = settings.voices[provider].get(gender) or settings.voices[provider]["female"]
     text = speakable(text, provider)
-    ext = {"elevenlabs": "mp3", "voicestudio": "mp3", "kokoro": "wav", "say": "m4a"}[provider]
+    ext = {"elevenlabs": "mp3", "voicestudio": "mp3", "qwen": "wav", "kokoro": "wav", "say": "m4a"}[provider]
     # keyed on what's actually spoken: Kokoro's clips from before letter names were split are stale,
     # and so are its word timings from before they were matched on the phonemes ("k2")
     said = LETTER_JOIN.sub(r"\1 ", text) if provider == "kokoro" else text
     key = hashlib.sha256(json.dumps([provider, voice, said] + (["k2"] if provider == "kokoro" else [])).encode()).hexdigest()[:32]
+    return voice, text, CACHE / f"{key}.{ext}", CACHE / f"{key}.json"
+
+
+def cached(text: str, provider: str, gender: str = "female", voice: str = "") -> bool:
+    """Whether this line's audio is already made."""
+    _, _, out, side = _entry(text, provider, gender, voice)
+    return out.exists() and out.stat().st_size > 0 and (side.exists() or provider == "say")
+
+
+def synthesize(text: str, provider: str, gender: str = "female", voice: str = "",
+               cached_only: bool = False) -> tuple[Path, dict | None]:
+    """Audio for one line, plus word timings when the provider reports them:
+    {"starts": [seconds per word of text.split()], "duration": seconds}. `voice` picks one of
+    VoiceStudio's voices by id (see voicestudio_voices); one it no longer has falls back to `gender`.
+    `cached_only` raises NotRendered instead of making a line that isn't cached yet."""
+    if provider not in available() or provider == "browser":
+        raise TTSError(f"TTS provider '{provider}' isn't available")
+    voice, text, out, side = _entry(text, provider, gender, voice)
     CACHE.mkdir(parents=True, exist_ok=True)
-    out, side = CACHE / f"{key}.{ext}", CACHE / f"{key}.json"
     if out.exists() and out.stat().st_size > 0 and (side.exists() or provider == "say"):
-        return out, json.loads(side.read_text(encoding="utf-8")) if side.exists() else None
-    tmp = out.with_suffix(f".tmp.{ext}")
-    timing = {"elevenlabs": _elevenlabs, "voicestudio": _voicestudio, "kokoro": _kokoro_tts, "say": _say}[provider](text, voice, tmp)
+        timing = json.loads(side.read_text(encoding="utf-8")) if side.exists() else None
+        if timing and timing.get("untimed") and provider == "voicestudio" and not cached_only:
+            timing = _time_cached(text, out, side)  # rendered ahead, its words not timed yet
+        return out, timing
+    if cached_only:
+        raise NotRendered("This line hasn't been rendered in that voice yet.")
+    tmp = out.with_suffix(f".tmp.{out.suffix[1:]}")
+    timing = {"elevenlabs": _elevenlabs, "voicestudio": _voicestudio, "qwen": _qwen_tts, "kokoro": _kokoro_tts, "say": _say}[provider](text, voice, tmp)
     tmp.replace(out)
     if timing:
         side.write_text(json.dumps(timing), encoding="utf-8")
     return out, timing
+
+
+def render_speech(text: str, voice: str) -> bool:
+    """Make a VoiceStudio line's audio without timing its words (render_timing does that later), so
+    a batch keeps one model loaded. False when it was already made."""
+    voice, text, out, side = _entry(text, "voicestudio", "female", voice)
+    if out.exists() and out.stat().st_size > 0 and side.exists():
+        return False
+    CACHE.mkdir(parents=True, exist_ok=True)
+    audio = _vs_speak(text, voice)
+    tmp = out.with_suffix(".tmp.mp3")
+    tmp.write_bytes(audio)
+    tmp.replace(out)
+    side.write_text(json.dumps({"starts": [], "duration": _mp3_duration(audio), "untimed": True}), encoding="utf-8")
+    return True
+
+
+def render_timing(text: str, voice: str) -> None:
+    """Time the words of a VoiceStudio line made by render_speech."""
+    voice, text, out, side = _entry(text, "voicestudio", "female", voice)
+    if side.exists() and json.loads(side.read_text(encoding="utf-8")).get("untimed"):
+        _time_cached(text, out, side)
+
+
+def _time_cached(text: str, out: Path, side: Path) -> dict:
+    timing = _vs_time(text, out.read_bytes(), out.name)
+    if timing and timing.get("starts"):  # a failed transcription keeps it untimed, to retry later
+        side.write_text(json.dumps(timing), encoding="utf-8")
+    return timing or json.loads(side.read_text(encoding="utf-8"))
 
 
 def _align(text: str, group_starts: list[float]) -> list[float]:
@@ -375,16 +540,33 @@ def _mp3_duration(data: bytes) -> float | None:
     return round(samples / rate, 3) if samples else None
 
 
-def _voicestudio(text: str, voice: str, out: Path) -> dict | None:
-    audio = _vs_post("/v1/audio/speech", json.dumps({
-        "model": settings.voicestudio_model, "input": text, "voice": voice,
-        "response_format": "mp3", "language": "en"}).encode(), "application/json")
-    out.write_bytes(audio)
+def _vs_speak(text: str, voice: str) -> bytes:
+    model, extra = settings.voicestudio_model, {}
+    if voice.startswith("design:"):  # a designed narrator: OmniVoice's own voice shaped by the description
+        import zlib
+
+        key = voice.split(":", 1)[1]
+        instruct = next((d for k, _, d in VOICESTUDIO_NARRATORS if k == key), "")
+        model, voice, extra = "omnivoice", "default", {"instruct": instruct, "seed": zlib.crc32(key.encode()) % 100_000}
+    elif ":" in voice:  # an engine's preset voice, spoken through that engine
+        model, voice = voice.split(":", 1)
+    try:
+        return _vs_post("/v1/audio/speech", json.dumps({
+            "model": model, "input": text, "voice": voice,
+            "response_format": "mp3", "language": "en", **extra}).encode(), "application/json")
+    except TTSError as e:
+        # an engine listed as available whose weights never downloaded: stop offering its voices
+        if model != settings.voicestudio_model and "error 503" in str(e) and "could not load" in str(e):
+            _vs_broken.add(model)
+        raise
+
+
+def _vs_time(text: str, audio: bytes, name: str) -> dict | None:
     # time the words by transcribing the take (WhisperX aligns words to ±10-30 ms). It drops some
     # numbers and lone letters ("of Ay, which is three, three" came back "of , which is ."), even
     # with the script as a prompt; those words are interpolated between their timed neighbours.
     body, ctype = _multipart([("model", "whisper-1"), ("language", "en"), ("response_format", "verbose_json"),
-                              ("timestamp_granularities[]", "word")], (out.name, audio, "audio/mpeg"))
+                              ("timestamp_granularities[]", "word")], (name, audio, "audio/mpeg"))
     try:
         data = json.loads(_vs_post("/v1/audio/transcriptions", body, ctype))
     except (TTSError, ValueError):
@@ -397,6 +579,55 @@ def _voicestudio(text: str, voice: str, out: Path) -> dict | None:
     duration = data.get("duration") or (heard[-1].get("end") if heard else None)
     return {"starts": _heard_starts(text, heard), "duration": round(float(duration), 3) if duration else None,
             "heard": data.get("text", "")}
+
+
+def _voicestudio(text: str, voice: str, out: Path) -> dict | None:
+    audio = _vs_speak(text, voice)
+    out.write_bytes(audio)
+    return _vs_time(text, audio, out.name)
+
+
+def _load_qwen(repo: str):
+    """The Qwen3-TTS model for presets or for cloning; only one is kept loaded (8 GB Macs)."""
+    if _qwen["repo"] != repo:
+        import gc
+
+        import mlx.core as mx
+        from mlx_audio.tts.utils import load_model
+
+        _qwen.update(repo=None, model=None)
+        gc.collect()
+        mx.clear_cache()
+        _qwen.update(model=load_model(repo), repo=repo)
+    return _qwen["model"]
+
+
+def _qwen_tts(text: str, voice: str, out: Path) -> dict:
+    import wave
+
+    import numpy as np
+
+    if voice.startswith("clone:"):
+        ref = VOICES_DIR / f"{voice.split(':', 1)[1]}.wav"
+        if not ref.exists():
+            raise TTSError(f"No reference clip for the cloned voice {voice} ({ref})")
+        said = ref.with_suffix(".txt")
+        repo, kw = QWEN_CLONE_MODEL, {"ref_audio": str(ref), "ref_text": said.read_text(encoding="utf-8").strip() if said.exists() else None}
+    else:
+        repo, kw = QWEN_MODEL, {"voice": voice}
+    with _qwen_lock:
+        model = _load_qwen(repo)
+        # one segment: a line has no newlines, and split_pattern would otherwise break on them
+        parts = [np.array(r.audio, dtype=np.float32).reshape(-1) for r in model.generate(text=" ".join(text.split()), lang_code="english", temperature=QWEN_TEMPERATURE, **kw)]
+        rate = model.sample_rate
+    audio = np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
+    if not len(audio):
+        raise TTSError("Qwen3-TTS returned no audio")
+    pcm = (np.clip(audio, -1, 1) * 32767).astype("<i2")
+    with wave.open(str(out), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate); w.writeframes(pcm.tobytes())
+    # no word timings from this model: the player and the export spread the words over the clip
+    return {"starts": [], "duration": round(len(audio) / rate, 3)}
 
 
 def _kokoro_tts(text: str, voice: str, out: Path) -> None:

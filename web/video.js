@@ -7,7 +7,7 @@ import { sfx, loadSfx, playSound, soundFor, cardSound } from "./sfx.js";
 import { toSpeech } from "./speech.js";
 
 export function runVideo(lesson, root, d) {
-  const { h, rich, shuffle, stripMd, narrator, onFinish, markDone, genderToggle, safeSet, VOICE_NAMES, resume, savePosition, videoTheme, setVideoTheme } = d;
+  const { h, rich, shuffle, stripMd, narrator, onFinish, markDone, safeSet, VOICE_NAMES, resume, savePosition, videoTheme, setVideoTheme } = d;
   // youtube: {reveals, hold} plays each quick check the way the exported video does (a countdown,
   // then the narrated answer) instead of asking the viewer to pick
   const yt = d.youtube || null;
@@ -59,7 +59,7 @@ export function runVideo(lesson, root, d) {
   // <video> elements, so there the player fills the window instead.
   const fsBtn = h("button", { class: "ctl", "aria-label": "Full screen", title: "Full screen (F)", onclick: () => toggleFullscreen() }, "⛶");
   const player = h("div", { class: "player" }, stage, caption,
-    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, genderToggle(), rate, mute, sfxBtn, themeBtn, fsBtn));
+    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, rate, mute, sfxBtn, themeBtn, fsBtn));
   root.replaceChildren(player);
   const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
   const isFull = () => fsElement() === player || player.classList.contains("filled");

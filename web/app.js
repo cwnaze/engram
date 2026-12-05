@@ -101,6 +101,16 @@ async function boot() {
   // "voice.provider" (not the old "voice" key) so the better default is picked up once Kokoro is installed
   narrator.provider = state.status.tts.includes(safeGet("voice.provider")) ? safeGet("voice.provider") : state.status.tts_default;
   narrator.gender = safeGet("voice.gender") === "male" ? "male" : "female";
+  for (const p of ["voicestudio", "qwen"]) narrator.voices[p] = safeGet(`voice.${p}`) || "";
+  // what reads a line VoiceStudio hasn't rendered yet: the quickest good local voice
+  narrator.fast = ["qwen", "kokoro"].find((p) => state.status.tts.includes(p)) || "browser";
+  warmVoice();
+  let missedAt = 0;
+  narrator.onMissing = () => {
+    if (Date.now() - missedAt < 60000) return;
+    missedAt = Date.now();
+    toast(`Some lines aren't rendered in ${voiceName() || "this voice"} yet, so ${VOICE_NAMES[narrator.fast].split(" (")[0]} reads them for now.`, 3600);
+  };
   narrator.rate = Number(safeGet("rate")) || 1;
   renderStatus();
   setupSidebar();
@@ -171,7 +181,7 @@ async function importLessons(files) {
 function renderStatus() {
   const s = state.status;
   const el = document.getElementById("status");
-  const select = h("select", { id: "voice", "aria-label": "Narration voice", onchange: (e) => { narrator.provider = e.target.value; safeSet("voice.provider", e.target.value); renderStatus(); } },
+  const select = h("select", { id: "voice", "aria-label": "Narration voice", onchange: (e) => { narrator.provider = e.target.value; safeSet("voice.provider", e.target.value); renderStatus(); warmVoice(); document.dispatchEvent(new CustomEvent("narratorchange")); } },
     s.tts.map((p) => h("option", { value: p, selected: p === narrator.provider }, VOICE_NAMES[p] || p)));
   el.replaceChildren(
     h("a", { class: "status-row", href: "#/setup", title: `${s.vault || "No vault yet"} · change how engram reads it` },
@@ -179,22 +189,143 @@ function renderStatus() {
     s.secretary?.connected ? h("div", { class: "status-row" }, h("span", { class: "dot ok" }), h("span", {}, "Secretary calendar")) : null,
     h("div", { class: "status-row" }, h("span", { class: `dot ${s.llm !== "none" ? "ok" : "bad"}` }), h("span", {}, s.llm === "api" ? `Claude API · ${s.model}` : s.llm === "cli" ? "Claude Code (subscription)" : "No Claude backend")),
     h("label", { class: "status-row voice" }, h("span", {}, "Voice"), select),
-    h("div", { class: "status-row voice" }, h("span", {}, voiceName()), genderToggle()),
+    h("div", { class: "status-row voice" }, h("span", {}, studioVoices() ? "Narrator" : voiceName()), voiceControl(), previewButton()),
   );
 }
 
 function voiceName() {
+  if (studioVoices()) return studioVoices().find((v) => v.id === narrator.voice)?.name || "";
   const v = state.status.voices?.[narrator.provider]?.[narrator.gender];
   return v ? v.replace(/^(af|am|bf|bm)_/, "").replace(/\s*\(.*\)$/, "").replace(/^\w/, (c) => c.toUpperCase()) : "";
 }
 
-// Female / male narrator, shared by the sidebar and the lesson player.
-function genderToggle() {
+// The voice menu of the current provider, for one with more than a female and a male voice:
+// VoiceStudio (its own voice, your profiles, each engine's presets) or Qwen (presets, cloned voices).
+function studioVoices() {
+  const list = state.status.voice_options?.[narrator.provider];
+  return list?.length ? list : null;
+}
+
+// Qwen3-TTS loads its model on first use (a few seconds): start that as soon as it's picked.
+function warmVoice() {
+  if (narrator.provider === "qwen") api("/api/tts/qwen/warm", { method: "POST", body: { voice: narrator.voice } }).catch(() => {});
+}
+
+// Hear the chosen voice: a sample line, made on the spot (VoiceStudio's take is slow, and cached after).
+const PREVIEW_LINE = "Here's how I sound. Same question, same data: one method takes thirty-one years, the other takes thirty-one seconds.";
+function previewButton() {
+  const btn = h("button", { class: "ctl small voice-preview", title: "Hear this voice", "aria-label": "Hear this voice", onclick: async () => {
+    if (btn.classList.contains("playing")) { narrator.stop(); return; }
+    // a spinning ring while the sample is made, a stop square while it plays
+    btn.classList.add("playing", "loading"); btn.replaceChildren(h("i", { class: "preview-spin", "aria-hidden": "true" }));
+    btn.setAttribute("aria-label", "Loading the voice sample, press to cancel");
+    if (narrator.provider === "voicestudio") toast("VoiceStudio takes up to a minute to make the sample the first time.", 3600);
+    try {
+      await narrator.preview(PREVIEW_LINE, () => {
+        btn.classList.remove("loading"); btn.textContent = "■"; btn.setAttribute("aria-label", "Stop the voice sample");
+      });
+    } catch (e) { toast(`Couldn't play that voice: ${e.message}`); }
+    finally { btn.classList.remove("playing", "loading"); btn.textContent = "▶"; btn.setAttribute("aria-label", "Hear this voice"); }
+  } }, "▶");
+  return btn;
+}
+
+// The narrator choice, in the sidebar (the one place the voice is picked): a menu of VoiceStudio's voices,
+// else a female / male toggle.
+function voiceControl() {
+  const list = studioVoices();
+  if (list) {
+    // nothing picked yet (or it's gone): the configured default narrator, else the first voice
+    const preset = state.status.voices?.[narrator.provider]?.[narrator.gender];
+    if (!list.some((v) => v.id === narrator.voice)) narrator.voice = list.some((v) => v.id === preset) ? preset : list[0].id;
+    const groups = [...new Set(list.map((v) => v.group))];
+    return h("select", { class: "voice-control voice-pick", "aria-label": "Narrator voice", onchange: (e) => setStudioVoice(e.target.value) },
+      groups.map((g) => h("optgroup", { label: g },
+        list.filter((v) => v.group === g).map((v) => h("option", { value: v.id, selected: v.id === narrator.voice }, v.name)))));
+  }
   const make = (g, label) => h("button", {
     class: `seg${narrator.gender === g ? " on" : ""}`, "aria-pressed": String(narrator.gender === g),
     onclick: () => setGender(g),
   }, label);
-  return h("div", { class: "segmented gender-toggle", role: "group", "aria-label": "Narrator voice" }, make("female", "Female"), make("male", "Male"));
+  return h("div", { class: "segmented voice-control", role: "group", "aria-label": "Narrator voice" }, make("female", "Female"), make("male", "Male"));
+}
+
+function setStudioVoice(id) {
+  if (narrator.voice === id) return;
+  narrator.voice = id;
+  safeSet(`voice.${narrator.provider}`, id);
+  warmVoice();
+  renderStatus();
+  document.querySelectorAll(".voice-control").forEach((el) => el.replaceWith(voiceControl()));
+  document.dispatchEvent(new CustomEvent("narratorchange"));
+  toast(narrator.provider === "voicestudio" ? `Narrator: ${voiceName() || id}. Lines already rendered in it play right away; the rest render in the background.`
+    : `Narrator: ${voiceName() || id}. The next line uses it.`, 3200);
+}
+
+// The lines the player rewrites for speech, which the server can't name: quick-check questions and
+// answers, and the guided walkthrough. Rendered with the lesson's own narration.
+function narrationLines(lesson) {
+  const out = [];
+  const checks = [...(lesson.video?.scenes || []), ...(lesson.visualize || [])].map((sc) => sc.check).filter(Boolean);
+  for (const c of checks) {
+    const why = c.explanation || "";
+    out.push(toSpeech(c.question), toSpeech(`Right. ${why}`), toSpeech(`Not quite. ${why}`));
+  }
+  for (const ex of lesson.guided || []) {
+    out.push(toSpeech(ex.setup));
+    for (const st of ex.steps || []) out.push(toSpeech(st.instruction), toSpeech(st.explanation));
+  }
+  return out.filter((t) => t && t.trim());
+}
+
+// Under a lesson's title while VoiceStudio narrates: how far the chosen voice has rendered it.
+// Opening the lesson (or picking a voice) queues whatever isn't rendered yet.
+function narrationBadge(lesson) {
+  const el = h("div", { class: "narration-badge" });
+  const text = h("p", { class: "muted small" }), bar = progressBar(0, true);
+  let asked = "";
+  const tick = async () => {
+    if (!el.isConnected && asked) return;
+    const voice = narrator.provider === "voicestudio" ? narrator.voice : "";
+    if (!voice) { el.replaceChildren(); return; }
+    let st = {};
+    try {
+      st = (await api(`/api/lessons/${lesson.id}/narration`))[voice] || {};
+      const busy = ["queued", "speaking", "timing"].includes(st.status);
+      if (!busy && asked !== voice) {
+        asked = voice;
+        st = (await api(`/api/lessons/${lesson.id}/narration`, { method: "POST", body: { voice, lines: narrationLines(lesson) } }))[voice] || {};
+      }
+    } catch (e) { el.replaceChildren(h("p", { class: "muted small" }, `Narration: ${e.message}`)); return; }
+    const name = voiceName() || voice;
+    const fast = VOICE_NAMES[narrator.fast].split(" (")[0];
+    // speech is most of the work; timing the words is the quick last stretch
+    const total = st.total || 0;
+    const pct = !total ? 0 : st.status === "timing" ? 85 + Math.round(15 * (st.timed || 0) / total)
+      : st.status === "speaking" ? Math.round(85 * (st.spoken || 0) / total) : 0;
+    const label = st.status === "ready" ? `Narrated by ${name}`
+      : st.status === "failed" ? `Rendering ${name} stopped: ${st.error || "unknown error"}. ${fast} reads the lesson meanwhile.`
+      : st.status === "timing" ? `Rendering ${name}: timing the words, ${st.timed || 0} of ${st.total || "?"}`
+      : st.status === "speaking" ? `Rendering ${name}: ${st.spoken || 0} of ${st.total || "?"} lines. ${fast} reads the rest until they're done.`
+      : st.status === "queued" ? `${name} is queued to render. ${fast} reads the lesson meanwhile.` : "";
+    const busy = ["queued", "speaking", "timing"].includes(st.status);
+    // the bar stays the same element between polls, so its width glides instead of jumping
+    text.textContent = busy ? `${label} · ${pct}%` : label;
+    bar.hidden = !busy;
+    bar.setAttribute("aria-valuenow", pct);
+    bar.firstChild.style.width = `${Math.max(3, pct)}%`;
+    if (!el.contains(text)) el.replaceChildren(text, bar);
+    if (busy) setTimeout(tick, 4000);
+  };
+  const again = () => {
+    if (el.isConnected) return tick();
+    document.removeEventListener("narratorchange", again);
+    document.removeEventListener("voicechange", again);
+  };
+  document.addEventListener("narratorchange", again);
+  document.addEventListener("voicechange", again);
+  setTimeout(tick, 0);
+  return el;
 }
 
 function setGender(g) {
@@ -202,11 +333,16 @@ function setGender(g) {
   narrator.gender = g;
   safeSet("voice.gender", g);
   renderStatus();
-  document.querySelectorAll(".gender-toggle").forEach((el) => el.replaceWith(genderToggle()));
+  document.querySelectorAll(".voice-control").forEach((el) => el.replaceWith(voiceControl()));
   toast(`Narrator: ${g === "male" ? "male" : "female"} voice${voiceName() ? ` (${voiceName()})` : ""}. The next line uses it.`, 2400);
 }
 
-const VOICE_NAMES = { elevenlabs: "ElevenLabs", voicestudio: "VoiceStudio (free, local)", kokoro: "Kokoro (free, open source)", say: "macOS voice (free)", browser: "Browser voice (free)" };
+// The sidebar's voice, for an export (the browser's own voice can't be recorded: the server picks then).
+function exportVoice() {
+  return narrator.provider === "browser" ? { voicestudio_voice: narrator.voices.voicestudio || "" } : { voice: narrator.provider, voicestudio_voice: narrator.voice };
+}
+
+const VOICE_NAMES = { elevenlabs: "ElevenLabs", voicestudio: "VoiceStudio (free, local)", qwen: "Qwen3-TTS (free, local)", kokoro: "Kokoro (free, open source)", say: "macOS voice (free)", browser: "Browser voice (free)" };
 
 function renderTree() {
   const el = document.getElementById("tree");
@@ -443,6 +579,7 @@ async function viewNote(name) {
   const focus = h("input", { type: "text", placeholder: "Optional: anything to focus on, e.g. \"sift-up with duplicates\"", class: "input" });
   // what to make: a full lesson, its questions only, or just a video to publish on YouTube
   const make = makeSelect(() => label());
+  const narr = narratorSelect();
   const label = () => {
     go.textContent = section === UNIT ? "Make unit" : make.value === "youtube" ? "Make video" : "Make lesson";
   };
@@ -460,7 +597,7 @@ async function viewNote(name) {
     go.disabled = true;
     if (section === UNIT) {
       try {
-        const { plan } = await api("/api/units", { method: "POST", body: { note: name, focus: focus.value, make: make.value, video: make.value !== "questions", generate: false } });
+        const { plan } = await api("/api/units", { method: "POST", body: { note: name, focus: focus.value, make: make.value, video: make.value !== "questions", generate: false, narrator: narr?.value || "" } });
         await loadPlans(); watchJobs();
         location.hash = `#/plan/${plan}`;
       } catch (e) { toast(e.message); go.disabled = false; }
@@ -468,8 +605,8 @@ async function viewNote(name) {
     }
     try {
       const { job } = make.value === "youtube"
-        ? await api("/api/youtube", { method: "POST", body: { note: name, section, focus: focus.value } })
-        : await api("/api/lessons", { method: "POST", body: { note: name, section, focus: focus.value, video: make.value !== "questions" } });
+        ? await api("/api/youtube", { method: "POST", body: { note: name, section, focus: focus.value, narrator: narr?.value || "" } })
+        : await api("/api/lessons", { method: "POST", body: { note: name, section, focus: focus.value, video: make.value !== "questions", narrator: narr?.value || "" } });
       jobSeen.set(job, "running");
       await watchJobs();
       showJob(job);
@@ -480,7 +617,7 @@ async function viewNote(name) {
   label();
 
   const panel = note.units ? hubPanel(name, note.units) : h("div", { class: "panel" },
-    h("h3", {}, "What should this lesson cover?"), sectionList, focus, h("div", { class: "row gap" }, go, make));
+    h("h3", {}, "What should this lesson cover?"), sectionList, focus, h("div", { class: "row gap" }, go, make, narr));
 
   // A lesson from this note that's generating: follow it here (it keeps going if you leave).
   const here = location.hash;
@@ -537,6 +674,7 @@ function hubPanel(hub, units) {
     const picked = new Set(); // "unit index:lesson index"
     const boxes = []; // every lesson box, with its unit
     const make = makeSelect();
+    const narr = narratorSelect();
     const go = h("button", { class: "btn primary", onclick: () => submit() });
     const groups = units.map((u, ui) => {
       const plan = plans[ui];
@@ -597,7 +735,7 @@ function hubPanel(hub, units) {
           const { plan: id } = await api("/api/units", { method: "POST", body: { note: hub, unit: u.title, make: make.value, video: make.value !== "questions", generate: false } });
           const plan = await api(`/api/plans/${id}`);
           const keys = plan.lessons.filter((l) => want.some((w) => w.note === l.note && w.section === l.section)).map((l) => l.key);
-          await api(`/api/plans/${id}/make`, { method: "POST", body: { keys, make: make.value } });
+          await api(`/api/plans/${id}/make`, { method: "POST", body: { keys, make: make.value, narrator: narr?.value || "" } });
           ids.push(id);
         }
         await loadPlans(); watchJobs();
@@ -617,10 +755,28 @@ function hubPanel(hub, units) {
           groups.forEach((g) => g.setOpen(open)); e.target.textContent = open ? "Collapse all" : "Expand all";
         } }, "Collapse all")) : null,
       flat ? h("div", { class: "sections" }, groups[0].rows) : h("div", { class: "unit-groups" }, groups.map((g) => g.el)),
-      boxes.length ? h("div", { class: "row gap" }, go, make) : h("p", { class: "muted small" }, "Every lesson here is made."),
+      boxes.length ? h("div", { class: "row gap" }, go, make, narr) : h("p", { class: "muted small" }, "Every lesson here is made."),
     ].filter(Boolean));
   });
   return panel;
+}
+
+// The VoiceStudio voice to render a new lesson's narration in (narration.py renders every line once
+// in the background; VoiceStudio is far too slow to speak live). Null when VoiceStudio isn't running.
+function narratorSelect() {
+  const list = state.status.voice_options?.voicestudio;
+  // only while VoiceStudio is the voice: the others speak live and need nothing rendered
+  if (!list?.length || narrator.provider !== "voicestudio") return null;
+  const saved = safeGet("narrator.render");
+  const sel = h("select", { class: "make-what narrator-pick", "aria-label": "Narrator to render", title: "VoiceStudio voices are rendered once when the lesson is made, then play instantly. Kokoro and the browser voice need no rendering.",
+    onchange: () => safeSet("narrator.render", sel.value) },
+    h("option", { value: "" }, "No VoiceStudio narration"),
+    [...new Set(list.map((v) => v.group))].map((g) => h("optgroup", { label: g },
+      list.filter((v) => v.group === g).map((v) => h("option", { value: v.id }, `Render: ${v.name}`)))));
+  sel.value = saved !== null && (saved === "" || list.some((v) => v.id === saved)) ? saved
+    : list.some((v) => v.id === narrator.voices.voicestudio) && narrator.provider === "voicestudio" ? narrator.voices.voicestudio
+    : list.some((v) => v.id === state.status.voices?.voicestudio?.male) ? state.status.voices.voicestudio.male : "";
+  return sel;
 }
 
 // "Include the video": off makes the guided problems and practice only (minutes instead of most
@@ -671,7 +827,7 @@ function exportControls(id, unit, hasVideo) {
     starting = true;
     refresh();
     try {
-      const result = await api(base + (unit ? "/export/youtube" : "/export"), { method: "POST", body: { theme: videoTheme(), sound_effects: safeGet("sfx") !== "0" } });
+      const result = await api(base + (unit ? "/export/youtube" : "/export"), { method: "POST", body: { theme: videoTheme(), sound_effects: safeGet("sfx") !== "0", ...exportVoice() } });
       jobSeen.set(result.job, "running");
       await watchJobs();
     } catch (e) { toast(e.message); }
@@ -817,7 +973,7 @@ async function viewStudio(lesson) {
       h("div", {},
         h("div", { class: "eyebrow" }, "YouTube video", lesson.source_note ? ` · ${lesson.source_note}${lesson.source_section ? ` › ${lesson.source_section}` : ""}` : ""),
         h("h1", { class: "display sm" }, lesson.title),
-        h("p", { class: "muted" }, lesson.summary)),
+        h("p", { class: "muted" }, lesson.summary), narrationBadge(lesson)),
       del),
     h("h2", { class: "sub" }, "1 · Preview"),
     h("p", { class: "muted small" }, "This plays exactly as the exported video will: each quick check holds for 10 seconds, then the answer is revealed."),
@@ -832,7 +988,7 @@ async function viewStudio(lesson) {
     const reveals = await api(`/api/lessons/${id}/reveals`).catch(() => ({}));
     if (location.hash.split("/")[2] !== id) return;
     cleanup = runVideo(lesson, stage, { h, rich, shuffle, stripMd, narrator, onFinish: () => render.scrollIntoView({ behavior: "smooth" }),
-      markDone: () => {}, genderToggle, safeSet, VOICE_NAMES, videoTheme, setVideoTheme, onTheme: route, youtube: { reveals, hold: 10 } });
+      markDone: () => {}, safeSet, VOICE_NAMES, videoTheme, setVideoTheme, onTheme: route, youtube: { reveals, hold: 10 } });
   } else stage.replaceChildren(h("p", { class: "muted pad" }, "The video isn't made yet."));
 
   // changes: plain notes, for the whole video or one scene; the storyboard is rewritten, then
@@ -854,7 +1010,7 @@ async function viewStudio(lesson) {
   // render: the MP4, played here from the file itself before it's downloaded
   const renderBtn = h("button", { class: "btn primary", onclick: async () => {
     renderBtn.disabled = true;
-    try { const r = await api(`/api/lessons/${id}/export`, { method: "POST", body: { theme: videoTheme(), sound_effects: safeGet("sfx") !== "0" } }); toast(`Rendering with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
+    try { const r = await api(`/api/lessons/${id}/export`, { method: "POST", body: { theme: videoTheme(), sound_effects: safeGet("sfx") !== "0", ...exportVoice() } }); toast(`Rendering with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
     catch (e) { toast(e.message, 5000); renderBtn.disabled = false; }
   } }, "Render the MP4");
   let files = await api(`/api/lessons/${id}/exports`).catch(() => []);
@@ -929,7 +1085,7 @@ async function viewLesson(id, phase, unit = null) {
       h("div", {},
         h("div", { class: "eyebrow" }, unit ? h("a", { href: `#/plan/${unit.planId}` }, "Back to the unit") : lesson.source_note ? h("a", { href: `#/note/${encodeURIComponent(lesson.source_note)}` }, lesson.source_note + (lesson.source_section ? ` › ${lesson.source_section}` : "")) : "Lesson"),
         h("h1", { class: "display sm" }, lesson.title),
-        h("p", { class: "muted" }, lesson.summary), downloads),
+        h("p", { class: "muted" }, lesson.summary), narrationBadge(lesson), downloads),
       h("div", { class: "lesson-actions" },
         chat.button, menu, del)),
     tabs, body, chat.panel));
@@ -948,7 +1104,7 @@ async function viewLesson(id, phase, unit = null) {
     const resume = await api(`/api/lessons/${id}/position`).catch(() => null);
     if (location.hash.split("/")[2] !== id) return; // the learner left while it loaded
     const savePosition = (beat, checks) => api(`/api/lessons/${id}/position`, { method: "PUT", body: { beat, checks } }).catch(() => {});
-    cleanup = runVideo(lesson, body, { h, rich, shuffle, stripMd, narrator, onFinish: next("guided"), markDone, genderToggle, safeSet, VOICE_NAMES, videoTheme, setVideoTheme, onTheme: route, resume, savePosition });
+    cleanup = runVideo(lesson, body, { h, rich, shuffle, stripMd, narrator, onFinish: next("guided"), markDone, safeSet, VOICE_NAMES, videoTheme, setVideoTheme, onTheme: route, resume, savePosition });
   }
   else cleanup = runVisualize(lesson, body, next("guided"));
 }
@@ -1024,7 +1180,7 @@ function runVisualize(lesson, root, onFinish) {
   stageEl.append(overlay, finish);
 
   root.replaceChildren(h("div", { class: "player" }, stageEl, caption,
-    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, genderToggle(), rate, mute)));
+    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, rate, mute)));
 
   function paintScrub() {
     const cur = beats[idx];
@@ -1628,11 +1784,12 @@ function lessonPicker(plan) {
   const boxes = new Map();
   const all = h("input", { type: "checkbox", onchange: () => { for (const [k, b] of boxes) { b.checked = all.checked; all.checked ? picked.add(k) : picked.delete(k); } paint(); } });
   const make = makeSelect();
+  const narr = narratorSelect();
   if (plan.make) make.value = plan.make;
   const go = h("button", { class: "btn primary small", onclick: async () => {
     go.disabled = true;
     try {
-      await api(`/api/plans/${plan.id}/make`, { method: "POST", body: { keys: [...picked], make: make.value } });
+      await api(`/api/plans/${plan.id}/make`, { method: "POST", body: { keys: [...picked], make: make.value, narrator: narr?.value || "" } });
       watchJobs(); viewPlan(plan.id);
     } catch (e) { toast(e.message); paint(); }
   } });
@@ -1649,7 +1806,7 @@ function lessonPicker(plan) {
   };
   paint();
   const bar = open.length ? h("div", { class: "lesson-picker" },
-    h("label", { class: "pick-all" }, all, h("span", {}, `Select all ${open.length} not made yet`)), make, go) : null;
+    h("label", { class: "pick-all" }, all, h("span", {}, `Select all ${open.length} not made yet`)), make, narr, go) : null;
   return { bar, box };
 }
 

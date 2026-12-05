@@ -88,6 +88,9 @@ def load() -> Settings:
             # "default" is the active engine's own voice; any voice-profile id or name from VoiceStudio works.
             "voicestudio": {"female": _env("VOICESTUDIO_VOICE_FEMALE", "default"),
                             "male": _env("VOICESTUDIO_VOICE_MALE", "default")},
+            # Qwen3-TTS preset speakers (Ryan and Aiden are its native English ones), or "clone:<name>" for
+            # a voice cloned from data/voices/<name>.wav (see tts.qwen_voices)
+            "qwen": {"female": _env("QWEN_VOICE_FEMALE", "serena"), "male": _env("QWEN_VOICE_MALE", "ryan")},
             # Kokoro's top-graded American voices (see VOICES.md in hexgrad/Kokoro-82M).
             "kokoro": {"female": _env("KOKORO_VOICE_FEMALE") or _env("KOKORO_VOICE", "af_heart"),
                        "male": _env("KOKORO_VOICE_MALE", "am_michael")},

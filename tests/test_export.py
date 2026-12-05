@@ -82,7 +82,7 @@ def test_export_lays_out_checks_audio_and_captions(tmp_path, monkeypatch):
         "ask": "Where is the minimum? Pause the video and pick one.", "reveal": "The answer is B, the root.", "why": {"A": "Leaves are larger"}}})
     said = []
 
-    def voice(text, provider, gender):
+    def voice(text, provider, gender, voicestudio_voice=""):
         said.append(text)
         n = len(text.split())
         return {"samples": np.full(int(n * 0.3 * export.RATE), 0.1, dtype=np.float32), "duration": round(n * 0.3, 3),

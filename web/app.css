@@ -486,6 +486,11 @@ h2.sub { font: 600 20px var(--display); margin: 28px 0 12px; }
 .segmented .seg { border: 0; background: none; padding: 4px 10px; border-radius: 99px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); cursor: pointer; transition: background .15s, color .15s; }
 .segmented .seg.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 3px rgb(0 0 0 / 12%); }
 .status .segmented { margin-left: auto; }
+.voice-pick { max-width: 190px; padding: 8px; border-radius: 99px; border: 1px solid var(--line); background: var(--card); font-size: 13px; }
+.status .voice .voice-pick { max-width: 150px; }
+.voice-preview { min-width: 30px; padding: 6px 8px; }
+.voice-preview .preview-spin { display: inline-block; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent); animation: spin .8s linear infinite; vertical-align: -2px; }
+@media (prefers-reduced-motion: reduce) { .voice-preview .preview-spin { animation-duration: 2.4s; } }
 .controls .segmented .seg { padding: 7px 12px; }
 
 /* ---------- narration cues: spotlight what's being talked about ---------- */
@@ -591,6 +596,8 @@ body.player-filled { overflow: hidden; }
 .job-link { flex-direction: column; align-items: stretch; gap: 4px; }
 .job-link .job-top { display: flex; justify-content: space-between; gap: 8px; }
 .job-link.st-error .job-stage { color: var(--warn, #c0392b); }
+.narration-badge { display: grid; gap: 6px; max-width: 420px; margin-top: 4px; }
+.narration-badge p { margin: 0; }
 .gen-progress .progress { max-width: 360px; margin-top: 6px; }
 .plan-lesson .progress { grid-column: 1 / -1; }
 

@@ -2,6 +2,8 @@
 // later visual reuses a ref. Node-link pictures (trees, graphs) tween node positions so the
 // learner sees structure change rather than a new picture popping in.
 
+import { centerText } from "./textcenter.js";
+
 const SVGNS = "http://www.w3.org/2000/svg";
 const MAX_ITEMS = 3;
 
@@ -126,9 +128,11 @@ class NodeLink {
         const g = s("g", { class: "nl-node entering" });
         g.style.setProperty("--d", `${first ? order * 70 : 120}ms`);
         const inner = s("g", { class: "nl-node-inner" });
-        inner.append(s("circle", { r: R }), s("text", { "text-anchor": "middle", dy: "0.35em" }));
+        const label = s("text", { "text-anchor": "middle", dy: "0.35em" });
+        inner.append(s("circle", { r: R }), label);
         g.append(inner);
         this.gNodes.append(g);
+        centerText(label); // measured, so it's the same middle in every browser (textcenter.js)
         rec = { g, x: n.px, y: n.py };
         this.nodes.set(n.id, rec);
         order++;

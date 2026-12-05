@@ -429,3 +429,107 @@ def test_tutor_is_grounded_in_the_lesson_and_hides_practice_answers(monkeypatch)
     assert "don't give the answer to the card they're on" in sent["system"]
     with pytest.raises(ValueError):
         chat.answer(lesson, [{"role": "assistant", "text": "hi"}])  # nothing asked
+
+
+def test_voicestudio_lists_profiles_and_presets_and_speaks_the_chosen_voice(tmp_path, monkeypatch):
+    import io
+
+    from engram import tts
+
+    listing = {"voices": [{"voice_id": "alloy", "name": "Alloy", "type": "openai_alias"},
+                          {"voice_id": "demo0001", "name": "Demo Voice", "type": "profile"}],
+               "engines": [{"id": "omnivoice", "display_name": "VoiceStudio (k2-fsa/OmniVoice)", "available": True,
+                            "preset_voices": []},
+                           {"id": "kittentts", "display_name": "KittenTTS (English, 8 preset voices)", "available": True,
+                            "preset_voices": ["expr-voice-3-m"]},
+                           {"id": "supertonic3", "display_name": "Supertonic-3", "available": False, "preset_voices": ["M1"]}]}
+    monkeypatch.setattr(tts.urllib.request, "urlopen", lambda req, timeout=5: io.BytesIO(json.dumps(listing).encode()))
+    monkeypatch.setattr(tts, "_vs_list", (0.0, []))
+    monkeypatch.setattr(tts, "_vs_broken", set())
+    voices = tts.voicestudio_voices()
+    # the OpenAI names all play the default voice and an unavailable engine's presets can't play: neither is offered
+    assert [(v["id"], v["group"]) for v in voices] == [(f"design:{k}", "Narrators") for k, _, _ in tts.VOICESTUDIO_NARRATORS] + [
+        ("default", "VoiceStudio"), ("demo0001", "Your voices"), ("kittentts:expr-voice-3-m", "KittenTTS")]
+    sent = []
+
+    def post(path, data, content_type, timeout=300):
+        if path.endswith("/speech"):
+            sent.append(json.loads(data))
+            return _mp3(20)
+        raise tts.TTSError("no recognizer")
+
+    monkeypatch.setattr(tts, "_vs_post", post)
+    monkeypatch.setattr(tts, "available", lambda: ["voicestudio"])
+    monkeypatch.setattr(tts, "CACHE", tmp_path)
+    tts.synthesize("One line.", "voicestudio", voice="kittentts:expr-voice-3-m")
+    tts.synthesize("One line.", "voicestudio", voice="demo0001")
+    tts.synthesize("One line.", "voicestudio", voice="deleted-profile")  # gone: falls back to the gender's voice
+    tts.synthesize("One line.", "voicestudio", voice="design:librarian")
+    tts.synthesize("Another line.", "voicestudio", voice="design:librarian")
+    assert [(s["model"], s["voice"]) for s in sent[:3]] == [("kittentts", "expr-voice-3-m"), ("tts-1", "demo0001"),
+                                                            ("tts-1", "default")]
+    # a designed narrator is OmniVoice's voice shaped by its description, with the same seed on every line
+    assert sent[3]["model"] == "omnivoice" and sent[3]["instruct"] == "female, middle-aged, low pitch, british accent"
+    assert sent[3]["seed"] == sent[4]["seed"]
+
+
+def test_voicestudio_narration_renders_ahead_in_two_passes(tmp_path, monkeypatch):
+    """Playback never waits on VoiceStudio: a line it hasn't rendered is refused (the player speaks it
+    with a fast voice), and the background render makes every line's speech before any transcription,
+    so VoiceStudio isn't swapping models on each line."""
+    import pytest
+
+    from engram import narration, tts
+
+    calls = []
+
+    def post(path, data, content_type, timeout=300):
+        calls.append(path.rsplit("/", 1)[-1])
+        if path.endswith("/speech"):
+            return _mp3(50)
+        return json.dumps({"words": [{"word": "the", "start": 0.1, "end": 0.3}], "duration": 1.3, "text": "the"}).encode()
+
+    monkeypatch.setattr(tts, "_vs_post", post)
+    monkeypatch.setattr(tts, "available", lambda: ["voicestudio", "browser"])
+    monkeypatch.setattr(tts, "CACHE", tmp_path / "audio")
+    monkeypatch.setattr(narration, "STATE", tmp_path / "narration")
+    lesson = Lesson.model_validate_json(next((ROOT / "examples").glob("*.json")).read_text(encoding="utf-8"))
+    monkeypatch.setattr(narration.store, "get", lambda lesson_id: lesson)
+    lines = narration.lesson_lines(lesson)
+    assert lines
+
+    with pytest.raises(tts.NotRendered):
+        tts.synthesize(lines[0], "voicestudio", cached_only=True)
+    assert calls == []
+
+    narration._render(lesson.id, "default", {"Not quite. Check the root."})
+    n = len(lines) + 1
+    assert calls == ["speech"] * n + ["transcriptions"] * n
+    assert narration.status(lesson.id)["default"] == {"status": "ready", "total": n, "spoken": n, "timed": n}
+    path, timing = tts.synthesize(lines[0], "voicestudio", cached_only=True)
+    assert path.exists() and timing["duration"] == 1.3 and "untimed" not in timing
+
+    calls.clear()
+    narration._render(lesson.id, "default", set())  # asking again only fills gaps
+    assert calls == []
+
+
+def test_qwen_lists_presets_and_cloned_voices_and_keeps_the_chosen_one(tmp_path, monkeypatch):
+    from engram import tts
+
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    (voices / "the-explainer.wav").write_bytes(b"RIFF")
+    monkeypatch.setattr(tts, "VOICES_DIR", voices)
+    monkeypatch.setattr(tts, "CACHE", tmp_path / "audio")
+    ids = [v["id"] for v in tts.qwen_voices()]
+    assert ids[:2] == ["ryan", "aiden"] and "clone:the-explainer" in ids
+    assert {"id": "clone:the-explainer", "name": "The Explainer", "group": "Cloned voices"} in tts.qwen_voices()
+
+    spoken = []
+    monkeypatch.setattr(tts, "available", lambda: ["qwen", "browser"])
+    monkeypatch.setattr(tts, "_qwen_tts", lambda text, voice, out: (spoken.append(voice), out.write_bytes(b"wav"), {"starts": [], "duration": 1.0})[2])
+    tts.synthesize("One line.", "qwen", voice="clone:the-explainer")
+    tts.synthesize("One line.", "qwen", voice="nobody")  # not a Qwen voice: the gender's default
+    tts.synthesize("One line.", "qwen", gender="male")
+    assert spoken == ["clone:the-explainer", "serena", "ryan"]

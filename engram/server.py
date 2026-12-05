@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 
 from . import export as exporter
-from . import llm, plans, secretary, tts
+from . import llm, narration, plans, secretary, tts
 from .config import ROOT, settings
 from .lessons import add_video, generate, generate_youtube, grade, more_practice, revise_video, slug, stage_progress, store
 from .schema import Exam, Lesson, Plan
@@ -118,6 +118,8 @@ def status():
         "tts": tts.available(),
         "tts_default": tts.default_provider(),
         "voices": tts.voices(),
+        # every voice to choose from, for a provider with more than a female and a male one
+        "voice_options": {p: tts.voice_options(p) for p in ("voicestudio", "qwen") if p in tts.available()},
         "secretary": secretary.status(),
     }
 
@@ -205,6 +207,7 @@ class NewLesson(BaseModel):
     section: str = ""
     focus: str = ""
     video: bool = True  # False: guided problems and practice only
+    narrator: str = ""  # a VoiceStudio voice to render the narration in once it's made (narration.py)
 
 
 @app.post("/api/lessons")
@@ -215,6 +218,7 @@ def create_lesson(req: NewLesson):
         stage = lambda m: jobs[job_id].__setitem__("stage", m)
         lesson = store.save(generate(_vault(), req.note, req.section, req.focus, log=stage, video=req.video))
         _register(lesson)
+        narration.after_generate(lesson, req.narrator)
         return {"id": lesson.id, "title": lesson.title}
 
     job_id = _run_job(work, meta={"kind": "lesson", "title": req.section or req.note, "note": req.note})
@@ -294,6 +298,7 @@ class NewUnit(BaseModel):
     video: bool = True  # False: every lecture with questions only
     make: str = ""  # "full" | "questions" | "youtube" (overrides `video`)
     generate: bool = True  # False: set the unit up; its lessons are made one at a time from its page
+    narrator: str = ""  # a VoiceStudio voice to render the narration in once it's made (narration.py)
 
 
 @app.post("/api/units")
@@ -310,6 +315,8 @@ def create_unit(req: NewUnit):
         raise HTTPException(404, "note not found")
     except ValueError as e:
         raise HTTPException(400, str(e))
+    if req.narrator:
+        narration.PLAN_VOICE[plan.id] = req.narrator
     if not req.generate:
         return {"plan": plan.id}
     plans.BUILDING.add(plan.id)  # before the thread starts, so the plan page opens already polling
@@ -329,6 +336,7 @@ def stop_plan(plan_id: str):
 class MakeLessons(BaseModel):
     keys: list[str]  # the lessons picked on the unit page
     make: str = ""  # "full" | "questions" | "youtube"; empty: the unit's choice
+    narrator: str = ""  # a VoiceStudio voice to render the narration in once it's made (narration.py)
 
 
 @app.post("/api/plans/{plan_id}/make")
@@ -343,6 +351,8 @@ def make_plan_lessons(plan_id: str, req: MakeLessons):
     todo = [l.key for l in p.lessons if l.key in req.keys and l.status != "ready" and (plan_id, l.key) not in plans.ACTIVE]
     if not todo:
         raise HTTPException(400, "Pick at least one lesson that isn't made yet.")
+    if req.narrator:
+        narration.PLAN_VOICE[plan_id] = req.narrator
     if req.make:
         with plans.editing(plan_id) as plan:
             for l in plan.lessons:
@@ -560,6 +570,7 @@ class NewYouTube(BaseModel):
     note: str
     section: str = ""
     focus: str = ""
+    narrator: str = ""  # a VoiceStudio voice to render the narration in once it's made (narration.py)
 
 
 @app.post("/api/youtube")
@@ -570,6 +581,7 @@ def create_youtube(req: NewYouTube):
     def work():
         stage = lambda m: jobs[job_id].__setitem__("stage", m)
         lesson = generate_youtube(_vault(), req.note, req.section, req.focus, log=stage)
+        narration.after_generate(lesson, req.narrator)
         return {"id": lesson.id, "title": lesson.title}
 
     job_id = _run_job(work, meta={"kind": "lesson", "title": f"YouTube: {req.section or req.note}", "note": req.note})
@@ -637,6 +649,7 @@ def make_lesson_video(lesson_id: str):
 class ExportReq(BaseModel):
     voice: str = ""  # a narration provider; default: VoiceStudio while it's running, else the default voice
     gender: str = "female"
+    voicestudio_voice: str = ""  # a voice id for a provider with a menu of voices (VoiceStudio, Qwen); else by gender
     theme: str = "night"  # the video look: "night" (dark serif) or "paper" (light)
     sound_effects: bool = True  # whooshes, ticks and chimes on the video's events
 
@@ -664,7 +677,7 @@ def export_lesson(lesson_id: str, req: ExportReq):
         raise HTTPException(400, str(e)) from e
 
     def work(job):
-        exporter.export(lesson_id, voice, req.gender, log=lambda m: job.__setitem__("stage", m),
+        exporter.export(lesson_id, voice, req.gender, voicestudio_voice=req.voicestudio_voice, log=lambda m: job.__setitem__("stage", m),
                         progress=lambda p: job.__setitem__("pct", p), theme=req.theme, sound_effects=req.sound_effects)
         return {"id": lesson_id, "title": f"{lesson.title} (video)", "files": _export_files(lesson_id)}
 
@@ -688,7 +701,8 @@ def export_unit_youtube(plan_id: str, req: ExportReq):
         raise HTTPException(400, str(e)) from e
 
     def work(job):
-        exporter.export_unit_videos(plan, voice, req.gender, job, theme=req.theme, sound_effects=req.sound_effects)
+        exporter.export_unit_videos(plan, voice, req.gender, job, theme=req.theme, sound_effects=req.sound_effects,
+                                    voicestudio_voice=req.voicestudio_voice)
         return {"title": plan.title, "files": unit_exports(plan_id)}
 
     job_id = _run_job(work, with_status=True, meta={"kind": "unit-export", "plan": plan_id,
@@ -802,6 +816,8 @@ class Speak(BaseModel):
     text: str
     provider: str = ""
     gender: str = "female"
+    voice: str = ""  # a voice id, for a provider with a menu of voices (VoiceStudio, Qwen); else by gender
+    preview: bool = False  # the sidebar's voice preview: VoiceStudio makes it live (slow) instead of only playing rendered lines
 
 
 @app.post("/api/tts")
@@ -810,10 +826,47 @@ def speak(req: Speak):
     if provider == "browser":
         return {"provider": "browser"}
     try:
-        path, timing = tts.synthesize(req.text, provider, "male" if req.gender == "male" else "female")
+        # VoiceStudio is far too slow to speak live: only lines rendered ahead (narration.py) play
+        path, timing = tts.synthesize(req.text, provider, "male" if req.gender == "male" else "female", req.voice,
+                                      cached_only=provider == "voicestudio" and not req.preview)
+    except tts.NotRendered as e:
+        raise HTTPException(409, str(e))
     except tts.TTSError as e:
         raise HTTPException(503, str(e))
     return {"provider": provider, "url": f"/api/audio/{path.name}", "timing": timing}
+
+
+class Narrate(BaseModel):
+    voice: str  # a VoiceStudio voice id
+    lines: list[str] = []  # lines the player speaks that the server can't name (questions, guided steps)
+
+
+@app.get("/api/lessons/{lesson_id}/narration")
+def narration_status(lesson_id: str):
+    """How far each VoiceStudio voice has rendered this lesson."""
+    _lesson(lesson_id)
+    return narration.status(lesson_id)
+
+
+@app.post("/api/lessons/{lesson_id}/narration")
+def render_narration(lesson_id: str, req: Narrate):
+    """Render this lesson in a VoiceStudio voice in the background (lines already made are skipped)."""
+    _lesson(lesson_id)
+    if "voicestudio" not in tts.available():
+        raise HTTPException(503, "VoiceStudio isn't running.")
+    narration.enqueue(lesson_id, req.voice, req.lines[:2000])
+    return narration.status(lesson_id)
+
+
+class Warm(BaseModel):
+    voice: str = ""
+
+
+@app.post("/api/tts/qwen/warm")
+def warm_qwen(req: Warm):
+    """Load the Qwen3-TTS model for this voice now, so its first line doesn't wait."""
+    tts.warm_qwen(req.voice)
+    return {"ok": True}
 
 
 @app.get("/api/audio/{name}")

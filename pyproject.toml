@@ -19,6 +19,8 @@ dependencies = [
 [project.optional-dependencies]
 # Free, open-source neural voice (Apache-2.0). Run scripts/get-kokoro.sh for the model files.
 kokoro = ["kokoro-onnx>=0.4", "soundfile>=0.12"]
+# Free, open-source Qwen3-TTS (Apache-2.0) on Apple Silicon through MLX. Run scripts/get-qwen.sh.
+qwen = ["mlx-audio>=0.6.9; sys_platform == 'darwin' and platform_machine == 'arm64'"]
 
 [dependency-groups]
 dev = ["pytest>=8"]

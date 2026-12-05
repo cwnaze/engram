@@ -148,8 +148,8 @@ def _decode(path: Path):
     return np.frombuffer(raw, dtype=np.float32)
 
 
-def _voice(text: str, provider: str, gender: str) -> dict:
-    path, timing = tts.synthesize(text, provider, gender)
+def _voice(text: str, provider: str, gender: str, voicestudio_voice: str = "") -> dict:
+    path, timing = tts.synthesize(text, provider, gender, voicestudio_voice)
     samples = _decode(path)
     duration = len(samples) / RATE
     starts = (timing or {}).get("starts") or []
@@ -259,7 +259,7 @@ def _slug(s: str) -> str:
 
 def export(lesson_id: str, provider: str | None = None, gender: str = "female", log=print,
            progress=lambda pct: None, *, output_root: Path | None = None, theme: str = "night",
-           sound_effects: bool = True) -> dict:
+           sound_effects: bool = True, voicestudio_voice: str = "") -> dict:
     """Render the lesson to EXPORTS/<id>/<title>.mp4 (+ .srt captions, + a description with chapters)."""
     import numpy as np
     from playwright.sync_api import sync_playwright
@@ -279,13 +279,13 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
     beats = [(si, bi, b) for si, sc in enumerate(video.scenes) for bi, b in enumerate(sc.beats)]
     voiced = {}
     for n, (si, bi, b) in enumerate(beats):
-        voiced[f"{si}.{bi}"] = _voice(spoken(b), provider, gender)
+        voiced[f"{si}.{bi}"] = _voice(spoken(b), provider, gender, voicestudio_voice)
         progress(round(25 * (n + 1) / len(beats)))
         if n % 10 == 9:
             log(f"Recording the narration ({provider}) · {n + 1} of {len(beats)} lines")
     for si, ck in checks.items():
-        voiced[f"ask.{si}"] = _voice(ck["ask"], provider, gender)
-        voiced[f"reveal.{si}"] = _voice(ck["reveal"], provider, gender)
+        voiced[f"ask.{si}"] = _voice(ck["ask"], provider, gender, voicestudio_voice)
+        voiced[f"reveal.{si}"] = _voice(ck["reveal"], provider, gender, voicestudio_voice)
 
     # 2. the film page lays the whole thing out on those timings
     timings = {k: {"starts": v["starts"], "duration": v["duration"]} for k, v in voiced.items() if not k.startswith(("ask", "reveal"))}
@@ -385,7 +385,8 @@ def unit_archive(plan_id: str) -> Path:
     return EXPORTS / "units" / f"{plan_id}.youtube.zip"
 
 
-def export_unit_videos(plan, voice: str, gender: str, job: dict, theme: str = "night", sound_effects: bool = True) -> None:
+def export_unit_videos(plan, voice: str, gender: str, job: dict, theme: str = "night", sound_effects: bool = True,
+                       voicestudio_voice: str = "") -> None:
     archive = unit_archive(plan.id)
     archive.parent.mkdir(parents=True, exist_ok=True)
     count = len(plan.lessons)
@@ -398,6 +399,7 @@ def export_unit_videos(plan, voice: str, gender: str, job: dict, theme: str = "n
                 job["stage"] = prefix
                 job["pct"] = round(100 * index / count)
                 result = export(entry.lesson_id, voice, gender, output_root=work, theme=theme, sound_effects=sound_effects,
+                                voicestudio_voice=voicestudio_voice,
                                 log=lambda msg: job.update(stage=f"{prefix} · {msg}"),
                                 progress=lambda pct: job.update(pct=round((index * 100 + pct) / count)))
                 for key in ("mp4", "srt", "description"):
