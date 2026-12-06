@@ -185,24 +185,29 @@ def available(name: str) -> bool:
     return False
 
 
-# Every call names its step; steps fall in three groups, and each group can have its own backend
-# list (ENGRAM_LLM_VIDEO / _WRITING / _CHECKS), so the hard work stays on the strongest model and
-# the rest goes wherever there's quota. A group without its own list uses ENGRAM_LLM.
+# Every call names its step; steps fall in groups, and each group can have its own backend list
+# (ENGRAM_LLM_VIDEO / _REPAIR / _WRITING / _CHECKS), so the hard work stays on the strongest model and
+# the rest goes wherever there's quota. A group without its own list uses its parent's (repairs follow
+# the video's), then ENGRAM_LLM.
 STEP_GROUP = {
     # the video: long structured JSON that has to fit the engine exactly
-    "outline": "video", "storyboard": "video", "repair": "video", "review": "video",
+    "outline": "video", "storyboard": "video", "review": "video",
+    # small patches to a storyboard the checker flagged: many calls, each a short fix
+    "repair": "repair",
     # the lesson's text, worked problems and practice
     "lesson": "writing", "practice": "writing", "choreo": "writing", "clarify": "writing", "exam": "writing",
     # small checks and fix-ups
     "checks": "checks", "grade": "checks", "audit": "checks", "say": "checks", "latexify": "checks",
     "profile": "checks", "chat": "checks", "reveal": "checks", "youtube": "checks",
 }
+GROUP_PARENT = {"repair": "video"}
 
 
 def chain(step: str | None = None) -> list[str]:
     """The backends to use for a step, in order. "auto" keeps the original rule: api with
     credentials, else cli."""
-    raw = (settings.routes.get(STEP_GROUP.get(step or "", "")) or settings.llm or "auto").strip().lower()
+    group = STEP_GROUP.get(step or "", "")
+    raw = (settings.routes.get(group) or settings.routes.get(GROUP_PARENT.get(group, "")) or settings.llm or "auto").strip().lower()
     if raw == "auto":
         return ["api"] if _has_api_credentials() else (["cli"] if shutil.which("claude") else [])
     names = [n.strip() for n in raw.split(",") if n.strip()]

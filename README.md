@@ -151,17 +151,20 @@ Anthropic API if a key is set, else Claude Code:
 Code until its limit hits, then carries on with Codex, then Antigravity, and goes back to each one
 when its limit resets. A lesson only pauses when every backend is out.
 
-**Route each kind of work to its own models.** Every call belongs to one of three groups, and each
-group can have its own list (a group without one uses `ENGRAM_LLM`):
+**Route each kind of work to its own models.** Every call belongs to one of four groups, and each
+group can have its own list (a group without one uses `ENGRAM_LLM`; repairs without one follow the video's):
 
 | Group | Steps | Setting |
 |---|---|---|
-| video | outline, storyboard, repairs, visual review | `ENGRAM_LLM_VIDEO` |
+| video | outline, storyboard, visual review | `ENGRAM_LLM_VIDEO` |
+| repair | small fixes to a storyboard the checker flagged | `ENGRAM_LLM_REPAIR` |
 | writing | lesson text, worked problems, practice, unit exam | `ENGRAM_LLM_WRITING` |
 | checks | grading, read-throughs, pronunciation, small fix-ups | `ENGRAM_LLM_CHECKS` |
 
 For example, keep the storyboards on Claude and hand the rest to Gemini first:
 `ENGRAM_LLM_VIDEO=cli,agy`, `ENGRAM_LLM_WRITING=agy,cli`, `ENGRAM_LLM_CHECKS=agy,cli`.
+Repairs are many short patches, so they can go to Gemini first too (`ENGRAM_LLM_REPAIR=agy,cli`)
+while the storyboard and the visual review (Antigravity can't see images) stay on Claude.
 `data/usage.jsonl` records each call's step and model, so you can see where the usage goes.
 Storyboard repairs are the biggest cost after the storyboard itself, and most come from the pacing
 check: `ENGRAM_WORD_GAP` (default 7) is the most spoken words allowed without something new on screen.

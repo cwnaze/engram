@@ -38,7 +38,8 @@ class Settings:
     # auto | api | cli | codex | agy | openai, or several in order ("cli,codex,agy"): when one hits
     # its usage limit, engram carries on with the next instead of waiting (engram/llm.py)
     llm: str
-    # per step group ({"video", "writing", "checks"}): its own backend list, "" = use llm
+    # per step group ({"video", "repair", "writing", "checks"}): its own backend list, "" = use the
+    # parent group's (repair -> video), then llm
     routes: dict
     model: str
     effort: str
@@ -86,7 +87,7 @@ def load() -> Settings:
         host=_env("ENGRAM_HOST", "127.0.0.1"),
         port=int(_env("ENGRAM_PORT", "8765")),
         llm=_env("ENGRAM_LLM", "auto"),
-        routes={g: _env(f"ENGRAM_LLM_{g.upper()}") for g in ("video", "writing", "checks")},
+        routes={g: _env(f"ENGRAM_LLM_{g.upper()}") for g in ("video", "repair", "writing", "checks")},
         model=_env("ENGRAM_MODEL", "claude-opus-5-5"),
         effort=_env("ENGRAM_EFFORT", "medium"),
         cli_model=_env("ENGRAM_CLI_MODEL", "claude-opus-5-5"),

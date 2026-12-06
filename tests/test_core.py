@@ -619,7 +619,7 @@ def _backends(monkeypatch, llm_value: str, **extra):
     from engram import llm
 
     # routes start empty so a developer's own ENGRAM_LLM_VIDEO/_WRITING/_CHECKS can't leak into a test
-    extra.setdefault("routes", {g: "" for g in ("video", "writing", "checks")})
+    extra.setdefault("routes", {g: "" for g in ("video", "repair", "writing", "checks")})
     monkeypatch.setattr(llm, "settings", dataclasses.replace(llm.settings, llm=llm_value, **extra))
     monkeypatch.setattr(llm, "_resting", {})
     monkeypatch.setattr(llm, "available", lambda name: True)
@@ -797,4 +797,9 @@ def test_each_step_group_routes_to_its_own_backends(monkeypatch):
     llm.complete("s", "p", step="grade")
     llm.complete("s", "p")  # no step: ENGRAM_LLM
     assert used == ["cli", "cli", "agy", "cli"]
-    assert llm.chain("latexify") == ["agy", "cli"] and llm.chain("repair") == ["cli"]
+    assert llm.chain("latexify") == ["agy", "cli"] and llm.chain("repair") == ["cli"]  # repairs follow the video
+
+
+def test_repairs_can_have_their_own_backends(monkeypatch):
+    llm = _backends(monkeypatch, "cli", routes={"video": "cli", "repair": "agy,cli"})
+    assert llm.chain("repair") == ["agy", "cli"] and llm.chain("storyboard") == ["cli"] and llm.chain("review") == ["cli"]
