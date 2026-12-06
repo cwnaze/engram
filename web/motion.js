@@ -232,6 +232,8 @@ export class Motion {
     this.warnings = [];
     this.scene = 0;
     this.fit = 1;
+    this._mats = new Map(); // matrix brackets went with the layers
+    this._aug = null;
     Object.assign(this.cam, { x: W / 2, y: H / 2, s: 1 });
     this.applyCam();
   }
@@ -261,6 +263,103 @@ export class Motion {
       left: view.e, top: view.f, right: view.e + W * view.a, bottom: view.f + H * view.d,
     }, 8 * view.a);
     if (this.autoFit && view && view.a > 0 && ++this._fitN % 6 === 0) this._autoFit(view);
+    this._matrixLook();
+  }
+
+  // Matrices. Storyboards build a matrix as one array per row, stacked; drawn as rows of boxes it
+  // read as separate lists, with the augmented bar as a box of its own ("|" values) or missing.
+  // Rows stacked at one x, same length, evenly spaced are drawn as one matrix instead: square
+  // brackets around them, no cell boxes, and a divider line where the augmented column starts
+  // (a "|" value, a one-column stack of right-hand sides beside it, or, in a scene whose narration
+  // says "augmented", before the last column). Recomputed every frame, so it follows moves and
+  // swaps and fades with the rows.
+  _matrixLook() {
+    this._mats ||= new Map();
+    const seen = new Set();
+    const vis = (o) => o?.g?.isConnected ? Number(gsap.getProperty(o.g, "opacity") ?? 1) * Number(gsap.getProperty(o.inner, "opacity") ?? 1) : 0;
+    const rows = [];
+    for (const o of this.objs.values()) {
+      if (o.type !== "array" || !o.slots?.length) continue;
+      const slots = o.slots.map((id) => this.objs.get(id));
+      if (slots.some((s) => !s?.g?.isConnected)) continue;
+      const op = Math.min(...slots.map(vis));
+      if (op < 0.05) continue;
+      const ps = slots.map((s) => this.pos(s.id));
+      const vals = o.vals.map((id) => this.objs.get(id));
+      const bar = vals.map((v) => String(v?.value ?? plainOf(v?.spec?.text) ?? "").trim() === "|");
+      rows.push({ o, slots, vals, ps, op, bar, n: slots.length, cell: o.cell || 124, h: o.h || 124,
+        x: (ps[0].x + ps[ps.length - 1].x) / 2, y: ps.reduce((a, p) => a + p.y, 0) / ps.length, scene: o.scene });
+    }
+    // stacks: same center x, same length, one row's pitch apart
+    rows.sort((a, b) => a.x - b.x || a.y - b.y);
+    const stacks = [];
+    for (const r of rows) {
+      const s = stacks.find((st) => { const last = st[st.length - 1];
+        return Math.abs(last.x - r.x) < 8 && last.n === r.n && r.y > last.y && r.y - last.y < r.h * 1.6 && r.y - last.y > r.h * 0.8; });
+      if (s) s.push(r); else stacks.push([r]);
+    }
+    const tall = stacks.filter((s) => s.length >= 2);
+    const used = new Set();
+    for (const st of tall) {
+      if (used.has(st)) continue;
+      // a one-column stack of right-hand sides just to the right, row for row: the augmented column
+      const right = st[0].ps[st[0].n - 1].x;
+      const rhs = tall.find((t) => t !== st && !used.has(t) && t.length === st.length && t[0].n === 1 &&
+        t.every((r, k) => Math.abs(r.y - st[k].y) < 8) && t[0].ps[0].x > right && t[0].ps[0].x - right < st[0].cell * 2.6);
+      if (rhs) used.add(rhs);
+      used.add(st);
+      const parts = rhs ? [st, rhs] : [st];
+      const all = parts.flatMap((p) => p.flatMap((r) => r.slots.map((s, i) => ({ s, p: r.ps[i], w: r.cell, h: r.h }))));
+      const key = st.map((r) => r.o.id).join("+") + (rhs ? "|" + rhs.map((r) => r.o.id).join("+") : "");
+      seen.add(key);
+      // dividers: between the coefficient and right-hand stacks, at a "|" column, or (augmented
+      // in the narration, no marker) before the last column
+      const divs = [];
+      const xs = st[0].ps.map((p) => p.x);
+      if (rhs) divs.push((xs[xs.length - 1] + st[0].cell / 2 + rhs[0].ps[0].x - rhs[0].cell / 2) / 2);
+      const barCol = st[0].bar.findIndex(Boolean);
+      if (barCol >= 0) divs.push(xs[barCol]);
+      if (!rhs && barCol < 0 && st[0].n >= 3 && this._saysAugmented(st[0].scene)) divs.push((xs[xs.length - 2] + xs[xs.length - 1]) / 2);
+      let m = this._mats.get(key);
+      if (!m) {
+        m = { g: el("g", { class: "m-matrix" }, this.edgesLayer), cells: new Set() };
+        const stroke = { fill: "none", stroke: color("ink"), "stroke-width": 5, "stroke-linecap": "round", "stroke-linejoin": "round" };
+        m.left = el("path", stroke, m.g); m.right = el("path", stroke, m.g); m.divs = [];
+        this._mats.set(key, m);
+      }
+      // the cells lose their boxes (the brackets frame them now); a "|" cell shows nothing (the line is the bar)
+      for (const r of parts.flat()) r.slots.forEach((s, i) => {
+        if (!m.cells.has(s)) { m.cells.add(s); s.shape?.setAttribute("stroke-opacity", "0"); s.shape?.setAttribute("fill-opacity", "0"); }
+        if (r.bar[i]) { r.vals[i]?.inner && (r.vals[i].inner.style.visibility = "hidden"); }
+      });
+      const x0 = Math.min(...all.map((c) => c.p.x - c.w / 2)) - 6, x1 = Math.max(...all.map((c) => c.p.x + c.w / 2)) + 6;
+      const y0 = Math.min(...all.map((c) => c.p.y - c.h / 2)) + 4, y1 = Math.max(...all.map((c) => c.p.y + c.h / 2)) - 4;
+      const lip = 18;
+      m.left.setAttribute("d", `M${x0 + lip},${y0} L${x0},${y0} L${x0},${y1} L${x0 + lip},${y1}`);
+      m.right.setAttribute("d", `M${x1 - lip},${y0} L${x1},${y0} L${x1},${y1} L${x1 - lip},${y1}`);
+      while (m.divs.length < divs.length) m.divs.push(el("line", { stroke: color("ink"), "stroke-width": 4, "stroke-linecap": "round" }, m.g));
+      m.divs.forEach((d, k) => {
+        if (k >= divs.length) { d.setAttribute("visibility", "hidden"); return; }
+        d.removeAttribute("visibility");
+        for (const [a, v] of [["x1", divs[k]], ["x2", divs[k]], ["y1", y0 + 10], ["y2", y1 - 10]]) d.setAttribute(a, v);
+      });
+      m.g.setAttribute("opacity", String(Math.min(...parts.flat().map((r) => r.op))));
+    }
+    // matrices that came apart (rows moved away, or gone): their cells get their boxes back
+    for (const [key, m] of this._mats) if (!seen.has(key)) {
+      for (const s of m.cells) { s.shape?.removeAttribute("stroke-opacity"); s.shape?.removeAttribute("fill-opacity"); }
+      m.g.remove();
+      this._mats.delete(key);
+    }
+  }
+
+  _saysAugmented(scene) {
+    this._aug ||= new Map();
+    if (!this._aug.has(scene)) {
+      const sc = this.video?.scenes?.[scene];
+      this._aug.set(scene, /\baugment/i.test((sc?.beats || []).map((b) => b.narration).join(" ")));
+    }
+    return this._aug.get(scene);
   }
 
   // Live player only (autoFit on): when anything shown in this scene spills past the frame, ease the
