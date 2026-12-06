@@ -60,7 +60,8 @@ const realAttr = (attrs) => Object.fromEntries(Object.entries(attrs).map(([k, v]
 // reads them; only the timeline shows the detour.
 const STAGED = new Set(["node", "box", "math", "array", "code", "axes", "plot"]);
 const RIDES = new Set(["node", "box", "text", "math", "term", "array", "code", "line", "axes", "plot", "arrow"]); // offset with a staged group
-const STAGE_MIN = 120; // an element already this close to center just enters in place (a 60 px nudge read as a jump, and pushed riders into neighbors)
+const STAGE_GAP = 36; // how close a staged group may come to the caption band
+const STAGE_MIN = 120; // a storyboard that fills in around an element: this close to center, it keeps its spot
 
 // Sounds describe what moves: each one's pitch glides with the motion (from, to; 1 = as recorded).
 // Up, growing, arriving and counting up rise; down, shrinking, leaving and counting down fall;
@@ -159,8 +160,12 @@ export class Motion {
     this.glowId = `m-glow-${this.arrowId.slice(8)}`;
     // the region is fixed in the object's own units, not a share of its size: a 50% margin around a
     // small glyph ("0", "=") cut the blur off in a hard-edged box
-    const glow = el("filter", { id: this.glowId, filterUnits: "userSpaceOnUse", x: -1600, y: -1000, width: 3200, height: 2000 }, defs);
-    el("feMorphology", { in: "SourceAlpha", operator: "dilate", radius: 3, result: "grown" }, glow);
+    const glow = this.glowFilter = el("filter", { id: this.glowId, filterUnits: "userSpaceOnUse", x: -1600, y: -1000, width: 3200, height: 2000 }, defs);
+    // grown by blurring and then steepening the edge: the same soft, slightly thickened outline as
+    // a dilate, which WebKit runs slowly enough on the CPU to drop frames
+    el("feGaussianBlur", { in: "SourceAlpha", stdDeviation: 3, result: "spread" }, glow);
+    const grow = el("feComponentTransfer", { in: "spread", result: "grown" }, glow);
+    el("feFuncA", { type: "linear", slope: 4, intercept: 0 }, grow);
     el("feGaussianBlur", { in: "grown", stdDeviation: 6, result: "soft" }, glow);
     el("feFlood", { style: "flood-color: var(--m-glow)", result: "tint" }, glow);
     el("feComposite", { in: "tint", in2: "soft", operator: "in", result: "lit" }, glow);
@@ -224,7 +229,7 @@ export class Motion {
     for (const layer of [this.edgesLayer, this.objLayer, this.fxLayer, this.overlay]) layer.replaceChildren();
     this.objs.clear();
     this.labels.length = 0;
-    this.focused.clear();
+    this.focused.clear(); this.focusIds = [];
     this.events = [];
     this.floating = [];
     this.camAimed = false;
@@ -413,9 +418,57 @@ export class Motion {
   // The focus mark: a soft glow in the object's own shape (shown at GLOW opacity), not a ring or a
   // box around it. It's a live copy of the object, laid over it with the object cut out, so it
   // follows every scale, move, and text change without being resized.
+  //
+  // Each glow has its own copy of the filter, its region fitted to the object when the glow comes
+  // on (_fitGlow). One shared region big enough for anything (3200 x 2000) made Safari blur a
+  // canvas that size, doubled on a Retina screen, for every glowing object on every frame that
+  // anything moved: the video stuttered whenever something was in focus. A hidden glow is
+  // visibility: hidden (GSAP's autoAlpha), not just transparent, so it isn't drawn at all, and it
+  // only points at its object while it shows (_syncHalo): WebKit rebuilds a <use>'s copy whenever
+  // the original changes, so 24 array cells entering at once each rebuilt an invisible copy too.
   _halo(o) {
     if (!o.inner.id) o.inner.id = `m-in-${Math.random().toString(36).slice(2, 9)}`;
-    o.halo = el("use", { href: `#${o.inner.id}`, filter: `url(#${this.glowId})`, opacity: 0, class: "m-halo", style: "--m-tag-shown: 0" }, o.g);
+    const f = this.glowFilter.cloneNode(true);
+    f.id = `${o.inner.id}-glow`;
+    this.defs.append(f);
+    o.glowFilter = f;
+    o.halo = el("use", { filter: `url(#${f.id})`, opacity: 0, class: "m-halo", style: "--m-tag-shown: 0; visibility: hidden" }, o.g);
+    o.haloRef = `#${o.inner.id}`;
+  }
+
+  // A glow copies its object only while it's showing.
+  _syncHalo(o) {
+    const h = o.halo;
+    if (!h) return;
+    const on = h.style.visibility !== "hidden" && Number(gsap.getProperty(h, "opacity")) > 0;
+    if (on && !h.hasAttribute("href")) h.setAttribute("href", o.haloRef);
+    else if (!on && h.hasAttribute("href")) h.removeAttribute("href");
+  }
+
+  // Fit a glow's filter region to its object as drawn now, with room for the blur and for the
+  // object to swell a little while it's lit (a pulse, a payoff lift).
+  _fitGlow(o) {
+    const f = o.glowFilter, host = o.halo?.parentNode;
+    if (!f || !host) return;
+    let r;
+    try { r = o.inner.getBBox(); } catch { return; }
+    const into = host.getScreenCTM?.(), from = o.inner.getScreenCTM?.();
+    if (!into || !from || !r.width && !r.height) return;
+    const M = into.inverse().multiply(from);
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const [x, y] of [[r.x, r.y], [r.x + r.width, r.y], [r.x, r.y + r.height], [r.x + r.width, r.y + r.height]]) {
+      const q = new DOMPoint(x, y).matrixTransform(M);
+      x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); y0 = Math.min(y0, q.y); y1 = Math.max(y1, q.y);
+    }
+    const pad = 36 + 0.12 * Math.max(x1 - x0, y1 - y0);
+    f.setAttribute("x", x0 - pad); f.setAttribute("y", y0 - pad);
+    f.setAttribute("width", x1 - x0 + 2 * pad); f.setAttribute("height", y1 - y0 + 2 * pad);
+  }
+
+  // Bring a glow up (or down) to `to`, fitting its region as it starts.
+  _glowTo(tl, o, to, t, duration = 9 * FR) {
+    const sync = () => this._syncHalo(o);
+    tl.to(o.halo, { autoAlpha: to, duration, ease: "power2.out", onStart: to > 0 ? () => { this._fitGlow(o); sync(); } : sync, onUpdate: sync, onComplete: sync, onReverseComplete: sync }, t);
   }
 
   // Plane coordinates -> scene pixels for anything placed "on" an axes object: x, y (and x1…y2)
@@ -640,6 +693,9 @@ export class Motion {
         const [axx, ay0] = o.map(Math.min(Math.max(0, x0), x1), y0), [, ay1] = o.map(0, y1);
         el("line", { x1: ax0, y1: ay, x2: ax1, y2: ay, stroke: "var(--m-muted)", "stroke-width": 4 }, o.inner);
         el("line", { x1: axx, y1: ay0, x2: axx, y2: ay1, stroke: "var(--m-muted)", "stroke-width": 4 }, o.inner);
+        // past the top or bottom of the chart the curve runs on along the edge, dashed, thin, and
+        // gray: drawn solid in the curve's color it read as part of the curve (n² seemed to go flat)
+        o.over = el("path", { fill: "none", stroke: "var(--m-muted)", "stroke-width": 4, "stroke-dasharray": "14 12", "stroke-linecap": "round", opacity: 0.6 }, o.inner);
         o.curve = el("path", { fill: "none", stroke: color(c || "c1"), "stroke-width": 7, "stroke-linecap": "round", "stroke-linejoin": "round" }, o.inner);
         this._halo(o, "rect");
         this._drawPlot(o);
@@ -763,15 +819,27 @@ export class Motion {
 
   _drawPlot(o) {
     const [x0, x1] = o.spec.x_range || [-5, 5], [y0, y1] = o.spec.y_range || [-5, 5];
-    let d = "", pen = false;
+    let d = "", over = "", pen = false, offPen = false, last = null;
+    const pt = (px, py) => `${px.toFixed(1)},${py.toFixed(1)}`;
     for (let i = 0; i <= 240; i++) {
       const x = x0 + ((x1 - x0) * i) / 240, y = o.fn(x, o.params);
-      if (!Number.isFinite(y) || y < y0 - (y1 - y0) || y > y1 + (y1 - y0)) { pen = false; continue; }
-      const [px, py] = o.map(x, Math.max(y0 - 0.02 * (y1 - y0), Math.min(y1 + 0.02 * (y1 - y0), y)));
-      d += `${pen ? "L" : "M"}${px.toFixed(1)},${py.toFixed(1)}`;
-      pen = true;
+      if (!Number.isFinite(y) || y < y0 - (y1 - y0) || y > y1 + (y1 - y0)) { pen = offPen = false; last = null; continue; }
+      const out = y > y1 || y < y0;
+      const [px, py] = o.map(x, Math.max(y0, Math.min(y1, y)));
+      if (out) {
+        if (pen) d += `L${pt(px, py)}`; // the curve reaches the edge, and the dashes take over from there
+        over += `${offPen ? "L" : "M"}${pt(px, py)}`;
+        pen = false; offPen = true;
+      } else {
+        if (offPen && last) d += `M${pt(...last)}`; // back on the chart: the curve picks up at the edge
+        if (offPen) over += `L${pt(px, py)}`;
+        d += `${pen || (offPen && last) ? "L" : "M"}${pt(px, py)}`;
+        pen = true; offPen = false;
+      }
+      last = [px, py];
     }
     o.curve.setAttribute("d", d);
+    o.over?.setAttribute("d", over);
   }
 
   _treeLayout(spec) {
@@ -825,8 +893,10 @@ export class Motion {
         tl.set(o.inner, { opacity: 1, scale: 1 }, at);
         o.words.forEach((w, i) => tl.fromTo(w, { opacity: 0, y: 44, transformOrigin: "50% 50%" },
           { opacity: 1, y: 0, duration: big ? DUR.big * 0.8 : DUR.standard, ease: EASE.enter, immediateRender: false }, at + i * STAGGER * 1.4));
+        o.enterEnd = at + (o.words.length - 1) * STAGGER * 1.4 + (big ? DUR.big * 0.8 : DUR.standard);
       } else {
         tl.fromTo(o.inner, { scale: 0.6, opacity: 0 }, { scale: 1, opacity: 1, duration: big ? DUR.big * 0.7 : DUR.standard, ease: EASE.enter, immediateRender: false }, at);
+        o.enterEnd = at + (big ? DUR.big * 0.7 : DUR.standard);
       }
     }
     return next + DUR.standard;
@@ -894,6 +964,7 @@ export class Motion {
 
   // Dim everything in view except the targets (~30%), ring the targets.
   _focus(tl, ids, t) {
+    this.focusIds = [...(ids || [])]; // what the storyboard last singled out (a pointer moving on lets go of it)
     const targets = new Set(), quiet = new Set(); // quiet: lit but no pulse or glow of their own
     const glowing = new Set(); // quiet but glowing: an equation glows in its terms' shapes (its own group is empty)
     for (const id of ids || []) for (const o of this._resolve(id)) {
@@ -918,7 +989,7 @@ export class Motion {
       const edgeOn = (o.type === "edge") && targets.has(this.objs.get(o.from)) && targets.has(this.objs.get(o.to));
       tl.to(o.g, { opacity: !targets.size || on || edgeOn ? 1 : this.dim, duration: 9 * FR, ease: "power2.out" }, t);
       // a text's glow is a blurred copy of its letters: at full strength it smeared small type
-      if (o.halo) tl.to(o.halo, { opacity: on && (!quiet.has(o) || glowing.has(o)) ? (o.words ? GLOW * 0.4 : o.type === "axes" || o.type === "plot" ? GLOW * 0.35 : GLOW) : 0, duration: 9 * FR, ease: "power2.out" }, t);
+      if (o.halo) this._glowTo(tl, o, on && (!quiet.has(o) || glowing.has(o)) ? (o.words ? GLOW * 0.4 : o.type === "axes" || o.type === "plot" ? GLOW * 0.35 : GLOW) : 0, t);
       if (o.type === "edge") tl.to(o.path, { attr: { "stroke-width": edgeOn ? 8 : 5 }, duration: 9 * FR }, t);
     }
     let k = 0;
@@ -964,17 +1035,107 @@ export class Motion {
     return this.pos(o.id);
   }
 
+  // The payoff's accent mark, one pen stroke in the accent color drawn in, held, and faded, shaped to
+  // what it marks: words (text, titles, equations, a term) are underlined; a line (an arrow, an
+  // edge) is traced along its own length; a shape (a node, a box, an array or one of its slots) has
+  // its outline traced around it. An underline only reads under words: under a circle it sat on the
+  // ring, under an array it ran into the index numbers, and under a diagonal arrow it floated off
+  // on its own.
+  _mark(tl, o, c, t) {
+    const n = this.fxLayer.childElementCount;
+    this._markOf(tl, o, c, t);
+    o.marks = [...(o.marks || []), ...[...this.fxLayer.children].slice(n)]; // so it can leave with its object (_exit)
+  }
+
+  _markOf(tl, o, c, t) {
+    if (o.type === "arrow" || o.type === "edge") return this._traceLine(tl, o, c, t);
+    if (o.type === "node" || o.type === "box" || o.type === "array") return this._traceShape(tl, o, c, t);
+    return this._underline(tl, o, c, t);
+  }
+
+  // A stroke drawn in over and fading from `mark` (already in the effects layer), like the underline.
+  // It writes on with a pen's ease (quick off the mark, settling into the end), holds, then lifts
+  // off the way it was drawn, its tail following its head, as it fades.
+  // The opacity is its own keyframe, not riding in the draw's from-values: GSAP leaves a property
+  // that's only in the from-values behind on a seek backward, so after a scrub back the stroke drew
+  // in fully transparent.
+  _stroke(tl, mark, t) {
+    tl.set(mark, { opacity: 0.95 }, t);
+    tl.fromTo(mark, { attr: { "stroke-dashoffset": 1 } }, { attr: { "stroke-dashoffset": 0 }, duration: 0.55, ease: "power3.out", immediateRender: false }, t);
+    // lifting off: the dash slides on past the end (2 -> 1 is the same as 0 -> -1, one dash-and-gap
+    // later, but kept positive: a negative offset is where browsers disagree)
+    tl.fromTo(mark, { attr: { "stroke-dashoffset": 2 } }, { attr: { "stroke-dashoffset": 1 }, duration: 0.6, ease: "power2.inOut", immediateRender: false }, t + 1.8);
+    tl.to(mark, { opacity: 0, duration: 0.6, ease: "power1.in" }, t + 1.8);
+  }
+
+  _traceLine(tl, o, c, t) {
+    const mark = el("path", { fill: "none", stroke: real(color(c)), "stroke-width": 11, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0 }, this.fxLayer);
+    tl.call(() => { // read the line where it stands now (an edge follows its nodes, an arrow may have moved)
+      mark.setAttribute("d", o.path.getAttribute("d") || "");
+      const dx = gsap.getProperty(o.g, "x") || 0, dy = gsap.getProperty(o.g, "y") || 0;
+      mark.setAttribute("transform", `translate(${dx},${dy})`);
+    }, null, t);
+    this._stroke(tl, mark, t);
+  }
+
+  _traceShape(tl, o, c, t) {
+    const pad = o.type === "array" ? 14 : o.id.includes("[") ? 5 : 10; // an array slot has neighbors close by
+    const mark = o.type === "node"
+      ? el("circle", { r: o.r + pad })
+      : el("rect", { x: -o.w / 2 - pad, y: -o.h / 2 - pad, width: o.w + 2 * pad, height: o.h + 2 * pad, rx: 18 + pad });
+    for (const [k, v] of Object.entries({ fill: "none", stroke: real(color(c)), "stroke-width": o.dot ? 4 : 6, pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0 })) mark.setAttribute(k, v);
+    this.fxLayer.appendChild(mark);
+    tl.call(() => {
+      const p = this.pos(o.id);
+      if (!p) return;
+      // a circle's trace starts at the top and runs clockwise, like a pen ringing it
+      mark.setAttribute("transform", `translate(${p.x},${p.y})` + (o.type === "node" ? " rotate(-90)" : ""));
+    }, null, t);
+    this._stroke(tl, mark, t);
+  }
+
+  // Where an object's ink actually is, in the effects layer's coordinates: measured from what the
+  // browser drew, not from the object's nominal size (that was a guess for text and equation terms,
+  // so an underline could sit off to one side of the words). An equation is the union of its terms.
+  _drawnBox(o) {
+    const parts = o.type === "math" ? [...o.terms.values()].filter((m) => !m.removed) : [o];
+    const into = this.fxLayer.getScreenCTM?.();
+    if (!into) return null;
+    const inv = into.inverse();
+    let b = null;
+    for (const m of parts) {
+      const n = m.text || m.inner || m.g;
+      let r;
+      try { r = n.getBBox(); } catch { continue; }
+      if (!r.width) continue;
+      const M = inv.multiply(n.getScreenCTM());
+      for (const [x, y] of [[r.x, r.y], [r.x + r.width, r.y], [r.x, r.y + r.height], [r.x + r.width, r.y + r.height]]) {
+        const q = new DOMPoint(x, y).matrixTransform(M);
+        b = b ? { x0: Math.min(b.x0, q.x), x1: Math.max(b.x1, q.x), y0: Math.min(b.y0, q.y), y1: Math.max(b.y1, q.y) } : { x0: q.x, x1: q.x, y0: q.y, y1: q.y };
+      }
+    }
+    return b;
+  }
+
   // An accent underline drawn in under an object (read where it stands when it draws), held, faded.
   _underline(tl, o, c, t) {
-    const bar = el("rect", { height: 7, rx: 3.5, fill: real(color(c)), opacity: 0 }, this.fxLayer);
+    // a round-capped stroke drawn on like a pen (stretching a rounded bar from nothing squashed its
+    // ends while it grew, and read as a jitter)
+    const bar = el("line", { stroke: real(color(c)), "stroke-width": 7, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0 }, this.fxLayer);
     tl.call(() => {
-      const box = this._bbox([o.id]);
+      // measured at rest: the payoff's lift is under way when this runs (and at another point of it
+      // on a seek back), so the bar came out a few percent too wide, and in a new place every time
+      const s = gsap.getProperty(o.inner, "scale");
+      gsap.set(o.inner, { scale: 1 });
+      const box = this._drawnBox(o) || this._bbox([o.id]);
+      gsap.set(o.inner, { scale: s });
       if (!box) return;
-      const w = Math.max(60, box.x1 - box.x0 - 40);
-      bar.setAttribute("x", (box.x0 + box.x1) / 2 - w / 2); bar.setAttribute("y", box.y1 + 6); bar.setAttribute("width", w);
+      const w = Math.max(48, box.x1 - box.x0 - 12);
+      const gap = o.type === "line" ? 4 : 9.5; // a code line has the next one close below
+      const x = (box.x0 + box.x1) / 2, y = box.y1 + gap;
+      for (const [k, v] of Object.entries({ x1: x - w / 2 + 3.5, x2: x + w / 2 - 3.5, y1: y, y2: y })) bar.setAttribute(k, v);
     }, null, t);
-    tl.fromTo(bar, { opacity: 0.9, scaleX: 0, transformOrigin: "0% 50%" }, { scaleX: 1, duration: 0.45, ease: "power2.out", immediateRender: false }, t);
-    tl.to(bar, { opacity: 0, duration: 0.6, ease: "power1.in" }, t + 1.8);
+    this._stroke(tl, bar, t);
   }
 
 
@@ -1036,6 +1197,41 @@ export class Motion {
       for (const o of this._resolve(id)) for (const m of this._group(o.id)?.parts || [o]) delete m.home;
   }
 
+  // The offset that puts footprint `b` at the center of the frame, raised just enough to stay clear
+  // of the scene's caption band (a caption sits low in the frame; centering a tall thing over it
+  // used to cancel the centering altogether).
+  _centerOffset(b) {
+    const r = region(this.scene);
+    const dx = r.x + W / 2 - (b.x0 + b.x1) / 2;
+    let dy = r.y + H / 2 - (b.y0 + b.y1) / 2;
+    const caps = [...this.objs.values()].filter((o) => o.type === "caption" && !o.removed && o.scene === this.scene).map((o) => this._home(o)).filter(Boolean);
+    const capTop = Math.min(...caps.map((c) => c.y0));
+    if (Number.isFinite(capTop) && b.y1 + dy > capTop - STAGE_GAP) dy = Math.max(r.y + 40 - b.y0, capTop - STAGE_GAP - b.y1);
+    return { dx, dy };
+  }
+
+  // Whether `made` is part of a layout rather than standing alone: a caption is on screen with it,
+  // or the storyboard adds more to the scene (a pointer aside) while it's still there. Then the
+  // storyboard's spot already balances the frame.
+  _joinedLater(made) {
+    if ([...this.objs.values()].some((o) => o.type === "caption" && !o.removed && o.scene === this.scene)) return true;
+    const sc = this.video?.scenes?.[this.scene], b = this._beat;
+    const bi = sc?.beats?.indexOf(b?.src) ?? -1;
+    if (bi < 0) return true; // no storyboard to read ahead in: keep its spot, as before
+    const left = new Set(made.map((o) => o.id));
+    for (let k = bi; k < sc.beats.length; k++) {
+      const acts = sc.beats[k].actions || [];
+      for (let i = k === bi ? b.ai + 1 : 0; i < acts.length; i++) {
+        const a = acts[i];
+        if (a.do === "exit") { left.delete(a.id); if (!left.size) return false; }
+        if (a.do !== "add") continue;
+        const objs = a.objs || (a.obj ? [a.obj] : []);
+        if (objs.some((x) => x.type !== "pointer" && x.on == null)) return true;
+      }
+    }
+    return false;
+  }
+
   // A new add: things that take up space clear the stage and enter at its center; small additions
   // (a label, an arrow, something placed on staged axes) ride along with the staged group they sit by.
   _stageAdd(tl, made, t) {
@@ -1075,13 +1271,17 @@ export class Motion {
     if (made.some((o) => o.type === "edge" && !(ids.has(o.from) && ids.has(o.to)))) return t;
     const b = this._union(own);
     if (!b || b.x1 - b.x0 > W - 160 || b.y1 - b.y0 > H - 160) return t; // it fills the frame anyway
-    const r = region(this.scene);
-    const dx = r.x + W / 2 - (b.x0 + b.x1) / 2, dy = r.y + H / 2 - (b.y0 + b.y1) / 2;
-    if (Math.hypot(dx, dy) < STAGE_MIN) return t;
+    // Every staged element goes to the exact center, however close its spot already is: a thing
+    // 60 px below center reads as a mistake, not a choice (this used to let anything within 120 px
+    // enter in place, which left lone items visibly low)
+    const { dx, dy } = this._centerOffset(b);
+    // a storyboard that adds more around it later laid the scene out as a whole (a title above,
+    // lines below): moving the first piece to the center pushed all of it off balance
+    if (Math.hypot(dx, dy) < STAGE_MIN && this._joinedLater(made)) return t;
     // only if the center is free: anything already in place there keeps the new element at its spot
     const at = { x0: b.x0 + dx - 50, x1: b.x1 + dx + 50, y0: b.y0 + dy - 50, y1: b.y1 + dy + 50 };
     for (const o of this.objs.values()) {
-      if (o.removed || ids.has(o.id) || o.scene !== this.scene || !(RIDES.has(o.type) || o.type === "caption") || ["term", "line", "arrow"].includes(o.type)) continue;
+      if (o.removed || ids.has(o.id) || o.scene !== this.scene || !RIDES.has(o.type) || ["term", "line", "arrow"].includes(o.type)) continue;
       const h = this._home(o);
       if (h && h.x1 > at.x0 && h.x0 < at.x1 && h.y1 > at.y0 && h.y0 < at.y1) return t;
     }
@@ -1200,10 +1400,11 @@ export class Motion {
     let t = offset, end = offset, payoff = false;
     const narration = beat.narration || ""; // a beat with no words still runs its actions
     const words = narration.split(/\s+/).filter(Boolean);
-    this._beat = { words: words.map(norm), starts: starts || spokenStarts(narration, null), offset, index: beatIndex };
+    this._beat = { words: words.map(norm), starts: starts || spokenStarts(narration, null), offset, index: beatIndex, src: beat, ai: -1 };
     (beat.actions || []).forEach((a, i) => {
       t = Number.isFinite(times[i]) ? offset + times[i] : t;
       this._beat.at = a.at ? atIndex(this._beat.words, a.at) : -1;
+      this._beat.ai = i;
       this._glide = PITCH.level;
       this._steps = null;
       const done = this.act(tl, a, t);
@@ -1356,7 +1557,10 @@ export class Motion {
         if (a.label != null && o.text) this._squashLabel(tl, o.text, String(a.label), t);
         if (a.text != null && o.words?.[0]) {
           this._squashLabel(tl, o.words[0], String(a.text), t);
-          o.words.slice(1).forEach((w) => tl.to(w, { opacity: 0, duration: 6 * FR }, t));
+          // the words after the first fade, then leave the layout: still there at no opacity, they
+          // counted in the text's measured width (a payoff's underline ran on past the new text)
+          o.words.slice(1).forEach((w) => { tl.to(w, { opacity: 0, duration: 6 * FR }, t); tl.set(w, { display: "none" }, t + 6 * FR); });
+          o.enterEnd = Math.max(o.enterEnd ?? 0, t + 15 * FR); // a payoff on it waits for the new text (see "payoff")
           // the new text goes in the first word's element, which sat left of center: center it, and
           // its glow follows (it's a copy of the object)
           o.w = (o.font ? this._textWidth(String(a.text), ...o.font) : o.w - 30) + 30;
@@ -1507,24 +1711,40 @@ export class Motion {
         if (!p || p.type !== "pointer") { this._warn(a, p ? `a ${p.type} isn't a pointer` : "no pointer by that id"); return t; }
         if (!this._resolve(a.target).length) this._warn(a, `its target ${a.target} isn't on screen`);
         const st = p;
+        const from = p.at ?? p.target; // where it points as the timeline is built (st.target changes as it plays)
+        p.at = a.target;
         tl.call(() => { st.prev = st.target; st.target = a.target; st.k = 0; }, null, t);
         tl.to(st, { k: 1, duration: DUR.standard, ease: EASE.move }, t);
+        // The pointer moving on from lit cells to one outside them lets go of those cells: the check
+        // they were singled out for is over (two boxes stayed lit while i slid on past them). Anything
+        // else that's lit stays lit.
+        const cell = /^(.*)\[\d+\]$/;
+        const lit = (this.focusIds || []).filter((id) => cell.test(id));
+        if (lit.includes(from) && !lit.includes(a.target) && cell.exec(a.target)?.[1] === cell.exec(from)[1]) {
+          const rest = this.focusIds.filter((id) => !lit.includes(id));
+          this._focus(tl, rest, t);
+        }
         return t + DUR.standard;
       }
       case "payoff": {
         const o = this._resolve(a.id)[0];
         if (!o) { this._warn(a, "nothing by that id is on screen"); return t; }
         this._glide = PITCH.level;
-        // The point lands: the thing lifts a touch and settles, its glow comes up, and an underline in
-        // the accent color draws in beneath it, left to right, then fades. (Two expanding rings and a
-        // 32% swell read as noise, not emphasis.)
+        // The point lands: the thing lifts a touch and settles, its glow comes up, and an accent stroke
+        // draws in (an underline under words, a trace around a shape or along a line: see _mark), then
+        // fades. (Two expanding rings and a 32% swell read as noise, not emphasis.)
         const pc = COLOR_KEYS.includes(a.color) ? a.color : "c3";
+        // a payoff on something still arriving waits until it has landed: its entrance, the lift, and
+        // the settle all ran into each other (grow, grow, shrink in half a second), and read as the
+        // animation restarting
+        const landed = Math.max(...(o.type === "math" ? [o, ...o.terms.values()] : [o]).map((m) => Math.max(m.enterEnd ?? 0, m.revealEnd ?? 0)));
+        t = Math.max(t, landed - 9 * FR); // an entrance eases out: by here it has visibly settled
         tl.to(o.inner, { scale: 1.06, duration: 0.28, ease: "sine.out", transformOrigin: "50% 50%" }, t);
         tl.to(o.inner, { scale: 1, duration: 0.5, ease: "sine.inOut" }, t + 0.28);
         if (o.shape) tl.to(o.shape, { attr: { fill: real(o.dot ? color(pc) : `var(--m-${pc}-soft)`) }, duration: 0.35, ease: "power2.out" }, t);
-        for (const m of o.type === "math" ? [...o.terms.values()] : [o]) if (m.halo) tl.to(m.halo, { opacity: GLOW, duration: 0.3 }, t);
-        this._underline(tl, o, pc, t + 0.08);
-        return t + 0.9;
+        for (const m of o.type === "math" ? [...o.terms.values()] : [o]) if (m.halo) this._glowTo(tl, m, GLOW, t, 0.3);
+        this._mark(tl, o, pc, t + 0.08);
+        return t + 0.65; // the narration may go on once the mark is drawn (it holds and fades over what follows)
       }
       case "exit": {
         // a composite's parts are objects of their own (an equation's terms, an array's slots and
@@ -1556,6 +1776,7 @@ export class Motion {
   }
 
   _exit(tl, o, t) {
+    if (o.marks?.length) tl.to(o.marks, { opacity: 0, duration: 8 * FR, ease: "power1.in" }, t); // its payoff mark goes with it
     const target = o.type === "edge" || o.type === "arrow" ? o.g : o.inner;
     tl.to(target, { scale: 1.06, duration: 4 * FR, ease: "power1.out", transformOrigin: "50% 50%" }, t); // anticipation
     tl.to(target, { scale: 0, opacity: 0, duration: 10 * FR, ease: EASE.exit }, t + 4 * FR);
@@ -1573,8 +1794,8 @@ export class Motion {
     const r = region(si);
     // the focus state belongs to the scene that's ending
     for (const o of this.objs.values()) if (o.g && o.type !== "treeref") tl.set(o.g, { opacity: 1 }, t);
-    for (const o of this.objs.values()) if (o.halo) tl.set(o.halo, { opacity: 0 }, t);
-    this.focused.clear();
+    for (const o of this.objs.values()) if (o.halo) this._glowTo(tl, o, 0, t, 0);
+    this.focused.clear(); this.focusIds = [];
     if (instant || si === 0 && prev === 0) {
       tl.set(this.cam, { x: r.x + W / 2, y: r.y + H / 2, s: 1, onComplete: () => this.applyCam() }, t);
       tl.call(() => this.applyCam(), null, t);
@@ -1590,14 +1811,22 @@ export class Motion {
     const label = this._label(card, heading, size, "var(--m-ink)", 750, "var(--m-display)");
     label.setAttribute("x", W / 2); label.setAttribute("y", H / 2 - 12);
     const ruleW = Math.min(W * 0.5, Math.max(160, this._textWidth(heading, size, 750, "var(--m-display)") * 0.35));
-    const rule = el("rect", { x: W / 2 - ruleW / 2, y: H / 2 + size * 0.55 + 10, width: ruleW, height: 8, rx: 4, fill: "var(--m-c1)" }, card);
+    // the rule is one pen stroke growing out from its middle, hidden until it draws (a bar stretched
+    // from nothing showed at full width for a few frames first, then snapped to nothing and grew
+    // again: it played twice; two half-strokes left a darker seam where they overlapped as it faded)
+    const ry = H / 2 + size * 0.55 + 14, half = ruleW / 2 - 4;
+    const rule = el("line", { x1: W / 2 - half, y1: ry, x2: W / 2 + half, y2: ry, stroke: "var(--m-c1)", "stroke-width": 8, "stroke-linecap": "round",
+      pathLength: 1, "stroke-dasharray": "0 1", "stroke-dashoffset": -0.5, opacity: 0 }, card);
+    const grow = { k: 0 }; // the dash's share of the line, kept centered
+    const drawRule = () => { rule.setAttribute("stroke-dasharray", `${grow.k} 1`); rule.setAttribute("stroke-dashoffset", grow.k / 2 - 0.5); };
     const travel = 30 * FR, land = t + 20 * FR;
     tl.to(this.cam, { keyframes: [{ s: 0.9, duration: travel / 2, ease: "sine.in" }, { s: 1, duration: travel / 2, ease: "sine.out" }], onUpdate: () => this.applyCam() }, t);
     tl.to(this.cam, { x: r.x + W / 2, y: r.y + H / 2, duration: travel, ease: "power3.inOut", onUpdate: () => this.applyCam() }, t);
     tl.set(card, { opacity: 1 }, land);
     tl.fromTo(label, { y: 36, opacity: 0 }, { y: 0, opacity: 1, duration: 16 * FR, ease: EASE.enter, immediateRender: false }, land);
-    tl.fromTo(rule, { scaleX: 0, transformOrigin: "50% 50%" }, { scaleX: 1, duration: 14 * FR, ease: EASE.enter, immediateRender: false }, land + 5 * FR);
-    tl.to([label, rule], { y: -24, opacity: 0, duration: 10 * FR, ease: EASE.exit, stagger: 2 * FR }, land + 34 * FR);
+    tl.set(rule, { opacity: 1 }, land + 5 * FR);
+    tl.fromTo(grow, { k: 0 }, { k: 1, duration: 14 * FR, ease: EASE.enter, immediateRender: false, onUpdate: drawRule }, land + 5 * FR);
+    tl.to([label, rule], { y: -24, opacity: 0, duration: 10 * FR, ease: EASE.exit }, land + 34 * FR); // they leave as one
     tl.set(card, { opacity: 0 }, land + 47 * FR);
     tl.call(() => card.remove(), null, land + 48 * FR);
     this.events.push({ at: t, beat: -1, do: "section", ids: [], word: heading });
@@ -1669,5 +1898,5 @@ export function actionTimes(beat, starts) {
   });
 }
 
-export const POST_REVEAL = 0.8;
+export const POST_REVEAL = 0.3; // a breath after the payoff's mark is drawn, before the next line
 export const SCENE_GAP = 0.25;

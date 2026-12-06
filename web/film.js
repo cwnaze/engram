@@ -4,10 +4,14 @@
 import { Motion, estimateWords, actionTimes, spokenStarts, mathReady, POST_REVEAL, SCENE_GAP } from "./motion.js";
 import { layoutFindings } from "./layout.js";
 
+const ASK_DELAY = 0.4; // the card settles before the question is read
+const ASK_BREATH = 0.4; // between the question and the countdown
+
 // timings: optional { "si.bi": {starts, duration} } from the voice; otherwise ~150 wpm estimates.
-// checks (an export): { si: {hold, reveal_dur} } puts a pause-and-think window after each of those
-// scenes: the card is up for `hold` seconds, then the answer for `reveal_dur`. Each gets its
-// window's {start, reveal_at, end} filled in.
+// checks (an export): { si: {hold, ask_dur, reveal_dur} } puts a pause-and-think window after each
+// of those scenes: the card comes up and the question is read (`ask_dur`), then the countdown runs
+// for `hold` seconds, then the answer for `reveal_dur`. Each gets its window's {start, ask_at,
+// timer_at, reveal_at, end} filled in.
 export function buildFilm(motion, video, timings = {}, { until = null, checks = null } = {}) {
   const tl = gsap.timeline({ paused: true });
   let t = 0, n = 0;
@@ -30,7 +34,10 @@ export function buildFilm(motion, video, timings = {}, { until = null, checks = 
     }
     const ck = checks?.[si];
     if (ck) {
-      ck.start = t; ck.reveal_at = t + ck.hold; ck.end = ck.reveal_at + ck.reveal_dur;
+      // the countdown starts once the question has been read: started with the card, it ran while
+      // the narrator was still asking, and a long question ran on into the answer
+      ck.start = t; ck.ask_at = t + ASK_DELAY; ck.timer_at = ck.ask_at + (ck.ask_dur || 0) + ASK_BREATH;
+      ck.reveal_at = ck.timer_at + ck.hold; ck.end = ck.reveal_at + ck.reveal_dur;
       t = ck.end;
     }
     t += SCENE_GAP;
@@ -130,11 +137,13 @@ export function checkOverlay(host, checks) {
       const k = ease((t - c.start) / 0.45), out = ease((c.end - t) / 0.35);
       root.style.opacity = String(Math.min(k, out));
       shown.card.style.transform = `translateY(${(1 - k) * 40}px)`;
-      const left = Math.max(0, c.reveal_at - t);
+      // the timer waits, full, while the question is read, and fades in as the countdown starts
+      const timerAt = c.timer_at ?? c.start;
+      const left = Math.max(0, Math.min(c.hold, c.reveal_at - t));
       const revealed = t >= c.reveal_at;
       shown.bar.style.transform = `scaleX(${left / c.hold})`;
       shown.num.textContent = revealed ? "" : String(Math.ceil(left));
-      shown.timer.style.opacity = revealed ? "0" : "1";
+      shown.timer.style.opacity = revealed ? "0" : String(ease((t - timerAt + 0.3) / 0.3));
       const r = ease((t - c.reveal_at) / 0.3);
       shown.items.forEach((el, i) => {
         el.classList.toggle("right", revealed && i === shown.right);

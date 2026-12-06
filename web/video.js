@@ -234,20 +234,25 @@ export function runVideo(lesson, root, d) {
     return [toSpeech(check.question), toSpeech(`Right. ${why}`), toSpeech(`Not quite. ${why}`)];
   }
 
-  // The exported video's pause-and-think segment, played live: the card holds for the countdown
-  // while the question is read, then the reveal is narrated. It runs on its own clock that stops
+  // The exported video's pause-and-think segment, played live: the question is read, then the
+  // countdown runs, then the reveal is narrated. It runs on its own clock that stops
   // while paused, and follows the speed setting.
   function youtubeCheck(si) {
     return new Promise((resolve) => {
       const r = yt.reveals?.[si];
       if (!r) return resolve("continue");
-      const c = { ...r, hold: yt.hold, start: 0, reveal_at: yt.hold, end: Infinity };
+      // the countdown is set once the question has been read (it ran during the question, and a long
+      // one was cut off by the reveal)
+      const c = { ...r, hold: yt.hold, start: 0, timer_at: Infinity, reveal_at: Infinity, end: Infinity };
       const card = checkOverlay(stage, { [si]: c });
       let t = 0, last = performance.now(), raf = 0, revealed = false, over = false, counted = 99;
       const cue = (k) => { const s = cardSound(k); if (s) playSound(s, 1, talking()); };
       cue("appear");
       caption.replaceChildren(); caption.dataset.text = "";
-      narrator.speak(r.ask, (w) => showCaption(r.ask, w));
+      narrator.speak(r.ask, (w) => showCaption(r.ask, w)).then(() => {
+        if (over || revealed) return;
+        c.timer_at = t + 0.4; c.reveal_at = c.timer_at + c.hold;
+      });
       const finish = (outcome) => {
         if (over) return;
         over = true; cancelAnimationFrame(raf); card.remove(); closeCheck = null; narrator.stop(); resolve(outcome);

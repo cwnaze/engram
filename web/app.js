@@ -992,7 +992,7 @@ async function viewStudio(lesson) {
         h("p", { class: "muted" }, lesson.summary), narrationBadge(lesson)),
       del),
     h("h2", { class: "sub" }, "1 · Preview"),
-    h("p", { class: "muted small" }, "This plays exactly as the exported video will: each quick check holds for 10 seconds, then the answer is revealed."),
+    h("p", { class: "muted small" }, "This plays exactly as the exported video will: each quick check is read out, counts down 10 seconds, then the answer is revealed."),
     stage,
     h("h2", { class: "sub" }, "2 · Request changes"), changes,
     h("h2", { class: "sub" }, "3 · Render and download"), render));

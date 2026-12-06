@@ -100,9 +100,16 @@ def test_export_lays_out_checks_audio_and_captions(tmp_path, monkeypatch):
     # the film is the beats, plus the check's hold and reveal after scene 2
     beats_len = sum(len(b.narration.split()) * 0.3 for s in tiny.video.scenes for b in s.beats)
     assert out["duration"] > beats_len + 3.0 + len("The answer is B, the root.".split()) * 0.3
-    assert FakeEncoder.last.frames == int(out["duration"] * 2) + 1
+    # frames come from the exact duration; the reported one is rounded to 0.1 s, so allow a frame
+    assert abs(FakeEncoder.last.frames - (out["duration"] * 2 + 1)) <= 1
     assert written["rate"] == export.RATE and np.count_nonzero(written["samples"]) > 0
-    srt = (tmp_path / "exports" / "tiny" / "tiny-heap.srt").read_text(encoding="utf-8")
+    # the question is read in full before the countdown, and the countdown runs its whole hold
+    # before the answer: nothing overlaps
+    plan = json.loads(export._plan_path(Path(out["mp4"])).read_text(encoding="utf-8"))
+    lines = {line["key"]: line for line in plan["lines"]}
+    ask, reveal = lines["ask.1"], lines["reveal.1"]
+    assert reveal["start"] - (ask["start"] + ask["duration"]) >= 3.0
+    srt =(tmp_path / "exports" / "tiny" / "tiny-heap.srt").read_text(encoding="utf-8")
     assert "Here is a heap" in srt and "Pause the video" in srt and "The answer is B" in srt
     desc = (tmp_path / "exports" / "tiny" / "tiny-heap.txt").read_text(encoding="utf-8")
     assert desc.startswith("Tiny Heap\n\nA heap.")

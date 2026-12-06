@@ -104,6 +104,11 @@ move/morph picks one. Easing, staggers, overlap, arcs, anticipation and follow-t
 
 RULES = """\
 PRODUCTION RULES (from the brief; they are requirements):
+Stand-alone
+- The video stands on its own for any viewer. Never name or hint at a course, course code, school,
+  instructor, exam, or grading ("this course", "COP3530", "UF", "on the exam", "worth points"),
+  in narration or on screen, even though the note and its conventions come from one. Say "we" or
+  state the convention plainly. Example data (words, names, labels) is everyday, never a course code.
 Structure and pacing
 - Scene 1 is a HOOK (kind "hook", under 10 seconds): a question, a surprising visual, or the payoff
   shown first. Bold kinetic type is allowed here.
@@ -296,6 +301,9 @@ last is a recap, and between them 8-14 concept scenes of 60-150 seconds each. Co
 the note. For each concept scene give the plain-words intuition, the fully worked example (real
 numbers, the steps it walks through), and the second example or common mistake. Also pick the
 palette: up to four concepts that each get one color for the whole video.
+
+The video stands alone: never name or hint at a course, course code, school, instructor, exam, or
+grading, though the note comes from one.
 
 Before planning scenes, list every term, piece of notation, and picture convention the lesson
 relies on, including the ones the note takes for granted from earlier lectures ("a reflection across

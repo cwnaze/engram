@@ -2,8 +2,8 @@
 
 The video is the same motion graphics the player shows, rendered frame by frame in a headless
 browser (web/film.html) on the voice's real word timings, with the narration mixed under it. A
-scene's quick check becomes a pause-and-think card: the question and its choices stay on screen
-for CHECK_HOLD seconds with a countdown, then the answer is revealed and the narrator says why
+scene's quick check becomes a pause-and-think card: the narrator reads the question, then the
+choices stay on screen for a CHECK_HOLD-second countdown, then the answer is revealed and the narrator says why
 it's right and, briefly, why each other choice isn't. Claude writes those reveal lines once per
 lesson (cached next to the export).
 
@@ -378,7 +378,7 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
                 key = f"{b['scene']}.{b['beat']}"
                 lines.append({"key": key, "text": spoken(beats_by[key]), "caption": b["narration"], "start": b["start"]})
             for si, c in (info["checks"] or {}).items():
-                lines.append({"key": f"ask.{si}", "text": checks[int(si)]["ask"], "caption": checks[int(si)]["ask"], "start": c["start"] + 0.4})
+                lines.append({"key": f"ask.{si}", "text": checks[int(si)]["ask"], "caption": checks[int(si)]["ask"], "start": c.get("ask_at", c["start"] + 0.4)})
                 lines.append({"key": f"reveal.{si}", "text": checks[int(si)]["reveal"], "caption": checks[int(si)]["reveal"], "start": c["reveal_at"]})
             for line in lines:
                 line.update(samples=voiced[line["key"]]["samples"], duration=voiced[line["key"]]["duration"], starts=voiced[line["key"]]["starts"])
