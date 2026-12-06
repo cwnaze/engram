@@ -442,14 +442,35 @@ def _live_write(plan_id: str) -> None:
             pass
 
 
+def _alive(pid: int) -> bool:
+    """Whether a process is still running. Not os.kill(pid, 0) on Windows: there signal 0 is
+    CTRL_C_EVENT, so it sends Ctrl+C to the process group (or fails) instead of asking."""
+    if os.name == "nt":
+        import ctypes
+
+        kernel = ctypes.windll.kernel32
+        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
 def _live_elsewhere(plan_id: str) -> dict[str, str]:
     """{lesson key: stage} of a generation in another live process, else {}."""
     try:
         data = json.loads(_live_path(plan_id).read_text(encoding="utf-8"))
         pid = int(data["pid"])
-        if pid == os.getpid():
+        if pid == os.getpid() or not _alive(pid):
             return {}
-        os.kill(pid, 0)  # still running?
         return {str(k): str(v) for k, v in (data.get("stages") or {}).items()}
     except (OSError, ValueError, KeyError, TypeError):
         return {}
@@ -549,7 +570,7 @@ def write_unit_exam(plan_id: str) -> Exam:
     missing: list[str] = []
     for _ in range(2):
         p = prompt if not missing else f"{prompt}\n\nYour last test left out these lectures; cover every one: {', '.join(missing)}"
-        exam = lessons_mod._ask_json(UNIT_EXAM_SYSTEM, p, Exam, effort="medium", tier="bulk")
+        exam = lessons_mod._ask_json(UNIT_EXAM_SYSTEM, p, Exam, effort="medium", tier="bulk", step="exam")
         for section in exam.sections:
             section.questions = [q for q in section.questions if _usable(q) and q.lesson in keys]
             for q in section.questions:
@@ -801,7 +822,7 @@ def grade_exam(exam: Exam, answers: dict) -> dict:
                                     "expected": q.answer, "rubric": q.rubric, "answer": given})
             results[q.id] = r
     if written:
-        data = lessons_mod._ask_json(GRADE_EXAM_SYSTEM, json.dumps({"items": written}, ensure_ascii=False), effort="medium", tier="light")
+        data = lessons_mod._ask_json(GRADE_EXAM_SYSTEM, json.dumps({"items": written}, ensure_ascii=False), effort="medium", tier="light", step="grade")
         for g in data.get("grades", []):
             r = results.get(g.get("id"))
             if r is None:

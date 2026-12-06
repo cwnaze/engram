@@ -191,12 +191,13 @@ def _keep_bad_reply(text: str, err: str) -> None:
         pass
 
 
-def _ask_json(system: str, prompt: str, model_cls=None, *, effort: str | None = None, retries: int = 1, tier: str | None = None):
+def _ask_json(system: str, prompt: str, model_cls=None, *, effort: str | None = None, retries: int = 1, tier: str | None = None,
+              step: str | None = None):
     """Ask for JSON, validate it, and on a bad reply retry once with the error attached."""
     last_err = ""
     for _ in range(retries + 1):
         p = prompt if not last_err else f"{prompt}\n\nYour previous reply was invalid: {last_err}\nReply again with corrected JSON only."
-        text = llm.complete(system, p, effort=effort, tier=tier)
+        text = llm.complete(system, p, effort=effort, tier=tier, step=step)
         try:
             data = llm.extract_json(text)
             return model_cls.model_validate(data) if model_cls else data
@@ -291,7 +292,7 @@ def generate_youtube(vault: Vault, note_name: str, section: str = "", focus: str
     prompt = f"Note: {note_name}\n" + (f"Section: {section}\n" if section else "") + \
         (f"The video should focus on: {focus}\n" if focus else "") + f"\n<note>\n{body[:6000]}\n</note>"
     with llm.usage_tag(f"{note_name} › {section}" if section else note_name):
-        named = _ask_json(YOUTUBE_SYSTEM, prompt, tier="light")
+        named = _ask_json(YOUTUBE_SYSTEM, prompt, tier="light", step="youtube")
     lesson = Lesson(title=str(named.get("title") or section or note_name)[:90],
                     summary=str(named.get("summary") or f"You will be able to explain {section or note_name}."),
                     source_note=note_name, source_section=section, youtube=True)
@@ -380,7 +381,7 @@ def _generate(vault: Vault, note_name: str, section: str, focus: str, context: s
         lesson = Lesson.model_validate_json(draft.read_text(encoding="utf-8"))
     else:
         log("Writing guided problems and practice questions")
-        lesson = _ask_json(SYSTEM, prompt, Lesson, tier="bulk")
+        lesson = _ask_json(SYSTEM, prompt, Lesson, tier="bulk", step="lesson")
         lesson.id = slug(lesson.title)
         lesson.source_note = note_name
         lesson.source_section = section
@@ -419,13 +420,13 @@ def more_practice(lesson: Lesson) -> list[Card]:
     existing = "\n".join(f"- {c.prompt}" for c in lesson.practice)
     scenes = "\n".join(b.narration for s in (lesson.video.scenes if lesson.video else lesson.visualize) for b in s.beats)
     prompt = f"Lesson: {lesson.title}\n\nWhat was taught:\n{scenes}\n\nExisting cards (don't repeat):\n{existing}"
-    data = _ask_json(PRACTICE_SYSTEM, prompt, tier="bulk")
+    data = _ask_json(PRACTICE_SYSTEM, prompt, tier="bulk", step="practice")
     return [Card.model_validate(c) for c in data.get("practice", [])]
 
 
 def grade(question: str, expected: str, answer: str) -> dict:
     prompt = f"Question: {question}\nExpected answer: {expected}\nLearner's answer: {answer}"
-    data = _ask_json(GRADE_SYSTEM, prompt, effort="low", tier="light")
+    data = _ask_json(GRADE_SYSTEM, prompt, effort="low", tier="light", step="grade")
     return {"correct": bool(data.get("correct")), "feedback": str(data.get("feedback", ""))}
 
 
@@ -465,7 +466,7 @@ def choreograph(lesson: Lesson, problems: list[str] | None = None) -> Lesson:
     prompt = f"Lesson: {lesson.title}\n\n{json.dumps({'visualize': scenes}, ensure_ascii=False)}"
     if problems:
         prompt += "\n\nFix these problems in particular:\n" + "\n".join(f"- {p}" for p in problems[:40])
-    data = _ask_json(CHOREO_SYSTEM, prompt, effort="medium", tier="bulk")
+    data = _ask_json(CHOREO_SYSTEM, prompt, effort="medium", tier="bulk", step="choreo")
     new = [Scene.model_validate(s) for s in data.get("visualize", [])]
     if len(new) != len(lesson.visualize):
         raise llm.LLMError(f"re-storyboard returned {len(new)} scenes for {len(lesson.visualize)}")
@@ -549,7 +550,7 @@ def add_checks(lesson: Lesson, overwrite: bool = False) -> Lesson:
             beats.append({"narration": b.narration, "visual": v})
         scenes.append({"heading": sc.heading, "beats": beats})
     prompt = f"Lesson: {lesson.title}\n\n{json.dumps({'scenes': scenes}, ensure_ascii=False)}"
-    data = _ask_json(CHECKS_SYSTEM, prompt, effort="low", tier="light")
+    data = _ask_json(CHECKS_SYSTEM, prompt, effort="low", tier="light", step="checks")
     checks = data.get("checks", [])
     if len(checks) != len(todo):
         raise llm.LLMError(f"expected {len(todo)} checks, got {len(checks)}")
@@ -614,7 +615,7 @@ def clarify(lesson: Lesson) -> dict:
         add(f"p{pi}.explanation", c.explanation, put(c, "explanation"))
 
     prompt = f"Lesson: {lesson.title}\n\n{json.dumps(items, ensure_ascii=False)}"
-    edits = (_ask_json(CLARIFY_SYSTEM, prompt, effort="medium", tier="bulk").get("edits") or {})
+    edits = (_ask_json(CLARIFY_SYSTEM, prompt, effort="medium", tier="bulk", step="clarify").get("edits") or {})
     done = narrated = 0
     for key, new in edits.items():
         if key not in items or not isinstance(new, str) or not new.strip() or new.strip() == items[key]["text"]:
@@ -715,7 +716,7 @@ def latexify(lesson: Lesson) -> dict:
         choices(f"p{pi}.choices", c, c.type)
 
     prompt = f"Lesson: {lesson.title}\n\n{json.dumps(items, ensure_ascii=False)}"
-    edits = _ask_json(LATEXIFY_SYSTEM, prompt, effort="low", tier="light").get("edits") or {}
+    edits = _ask_json(LATEXIFY_SYSTEM, prompt, effort="low", tier="light", step="latexify").get("edits") or {}
     out = {}
     for key, new in edits.items():
         if key not in items or new == items[key]:

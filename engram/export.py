@@ -121,7 +121,7 @@ def reveals(lesson: Lesson, log=print) -> dict[int, dict]:
         except (ValueError, KeyError):
             pass
     log("Writing the quick-check reveals")
-    reply = _ask_json(REVEAL_SYSTEM, prompt, effort="low", tier="light")
+    reply = _ask_json(REVEAL_SYSTEM, prompt, effort="low", tier="light", step="reveal")
     by_scene = {int(c.get("scene", 0)) - 1: c for c in reply.get("checks") or [] if isinstance(c, dict)}
     out = {}
     for si, ck in checks.items():

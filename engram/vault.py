@@ -15,6 +15,13 @@ from . import profile as profile_mod
 from .profile import Profile
 
 WIKILINK = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]")
+
+
+def link_name(target: str) -> str:
+    """The note a wikilink target names: Obsidian also links by path ("Course/Notes/Lesson 01" or
+    "...Lesson 01.md"), and notes are known here by file name."""
+    name = target.strip().replace("\\", "/").rsplit("/", 1)[-1]
+    return name[:-3] if name.lower().endswith(".md") else name
 HEADING = re.compile(r"^(#{2,3})\s+(.+?)\s*$", re.M)
 
 
@@ -209,7 +216,8 @@ def hub_units(vault: Vault, body: str, hub: str = "") -> list[dict]:
         return out
 
     def linked(text: str) -> list[str]:
-        return [n for n in dict.fromkeys(l.strip() for l in WIKILINK.findall(text)) if n in files]
+        # Obsidian links a note by name or by its path ("Course/Notes/Lesson 01"); both name the same note
+        return [n for n in dict.fromkeys(link_name(l) for l in WIKILINK.findall(text)) if n in files]
 
     heads = list(ANY_HEADING.finditer(body))
     units = []

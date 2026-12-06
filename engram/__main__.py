@@ -113,6 +113,10 @@ def main(argv: list[str] | None = None) -> None:
     lv.add_argument("--resume", action="store_true", help="keep repairing the last saved storyboard instead of starting over")
     lx = le.add_parser("export", help="render a lesson's video to an MP4 for YouTube, with captions and chapters")
     lx.add_argument("lesson"); lx.add_argument("--voice", default=None); lx.add_argument("--gender", default="female", choices=["female", "male"])
+    ln = le.add_parser("narrate", help="render lessons' narration ahead in a Qwen3-TTS voice, several lines at a time")
+    ln.add_argument("lessons", nargs="*", help="lesson ids"); ln.add_argument("--plan", default="", help="every lesson of this plan")
+    ln.add_argument("--voice", default="", help="a Qwen3-TTS voice id: ryan, aiden, ... or clone:<name>")
+    ln.add_argument("--gender", default="male", choices=["female", "male"], help="the default voice when --voice is empty")
     lc = le.add_parser("upgrade", help="add scene checks and re-storyboard lessons whose pictures sit still")
     lc.add_argument("lessons", nargs="*", help="lesson ids (default: every lesson missing checks)")
     lc.add_argument("--overwrite", action="store_true")
@@ -214,6 +218,30 @@ def main(argv: list[str] | None = None) -> None:
                 out.append({"id": lid, "scenes": len(vid.scenes), "beats": sum(len(s.beats) for s in vid.scenes),
                             "duration_s": report.get("duration"), "failures_left": len(report.get("failures", [])),
                             "report": str(video_mod.FILM / lid / "report.md")})
+            return _out(out)
+
+        if args.cmd == "lesson" and args.action == "narrate":
+            import time
+
+            from .narration import lesson_lines
+
+            ids = list(args.lessons)
+            if args.plan:
+                pl = plans.get(args.plan)
+                if pl is None:
+                    raise KeyError(args.plan)
+                ids += [l.lesson_id for l in pl.lessons if l.lesson_id]
+            if not ids:
+                raise ValueError("name lesson ids or --plan")
+            out = []
+            for lid in dict.fromkeys(ids):
+                lesson = lessons.store.get(lid)
+                if lesson is None:
+                    raise KeyError(lid)
+                start = time.time()
+                counts = tts.render_qwen(lesson_lines(lesson), args.voice, args.gender,
+                                         log=lambda m, lid=lid: print(f"{lid[:32]}  {m}", file=sys.stderr, flush=True))
+                out.append({"id": lid, **counts, "seconds": round(time.time() - start, 1)})
             return _out(out)
 
         if args.cmd == "lesson" and args.action == "upgrade":

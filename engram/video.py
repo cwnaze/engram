@@ -343,7 +343,7 @@ def explain_audit(video: Video, note_name: str) -> list[str]:
     for si, sc in enumerate(video.scenes, 1):
         lines.append(f"Scene {si} ({sc.heading}):")
         lines += [f"  beat {bi}: {b.narration}" for bi, b in enumerate(sc.beats, 1)]
-    data = _ask_json(AUDIT_SYSTEM, f"Lesson from the note: {note_name}\n\n" + "\n".join(lines), effort="low", tier="light")
+    data = _ask_json(AUDIT_SYSTEM, f"Lesson from the note: {note_name}\n\n" + "\n".join(lines), effort="low", tier="light", step="audit")
     out = []
     for g in (data.get("gaps") or [])[:20]:
         if isinstance(g, dict) and g.get("term"):
@@ -385,7 +385,7 @@ def storyboard(note_name: str, body: str, lesson: Lesson, context: str = "", log
     # progress survives a usage limit: the outline and each finished batch are saved to `keep`, and a
     # resumed run continues from them instead of paying for them twice
     saved = json.loads(keep.read_text(encoding="utf-8")) if keep and keep.exists() else {}
-    outline = saved.get("outline") or _ask_json(OUTLINE_SYSTEM, head + "\n\nPlan the video.", effort="low", tier="bulk")
+    outline = saved.get("outline") or _ask_json(OUTLINE_SYSTEM, head + "\n\nPlan the video.", effort="low", tier="bulk", step="outline")
     if keep and not saved:
         keep.write_text(json.dumps({"outline": outline, "scenes": []}, ensure_ascii=False), encoding="utf-8")
     plan = outline.get("scenes") or []
@@ -412,7 +412,7 @@ def storyboard(note_name: str, body: str, lesson: Lesson, context: str = "", log
                   f"{{\"scenes\": [{len(part)} scenes]}} only.")
         # medium effort: the outline (high) already decided what each scene teaches and explains;
         # a batch carries that plan out, and high effort here made each lecture ~20 minutes slower
-        data = _ask_json(STORYBOARD_SYSTEM, prompt, effort="low", tier="bulk")
+        data = _ask_json(STORYBOARD_SYSTEM, prompt, effort="low", tier="bulk", step="storyboard")
         got = [MotionScene.model_validate(x) for x in (data.get("scenes") or [])]
         if len(got) != len(part):
             raise llm.LLMError(f"asked for scenes {first}-{last} and got {len(got)}")
@@ -496,7 +496,7 @@ def repair(video: Video, failures: list[str], beats: list[dict] | None = None, l
                   + f"\n\nReturn only the beats you change, in scenes {', '.join(map(str, batch))}.")
         err = ""
         for _ in range(2):
-            reply = _ask_json(BEAT_REPAIR_SYSTEM, prompt + (f"\n\nYour last fix couldn't be applied: {err}\nReply again." if err else ""), effort="low", tier="bulk")
+            reply = _ask_json(BEAT_REPAIR_SYSTEM, prompt + (f"\n\nYour last fix couldn't be applied: {err}\nReply again." if err else ""), effort="low", tier="bulk", step="repair")
             try:
                 return _beat_patch(video, reply, batch)
             except llm.LimitError:
@@ -607,7 +607,7 @@ def _repair_whole(video: Video, failures: list[str]) -> Video:
     # scenes was most of a video's cost); medium effort, since the failures say what to fix
     err = ""
     for _ in range(2):
-        patch = _ask_json(REPAIR_SYSTEM, prompt + (f"\n\nYour last fix couldn't be applied: {err}\nReply again." if err else ""), effort="low", tier="bulk")
+        patch = _ask_json(REPAIR_SYSTEM, prompt + (f"\n\nYour last fix couldn't be applied: {err}\nReply again." if err else ""), effort="low", tier="bulk", step="repair")
         try:
             return apply_patch(video, patch)
         except llm.LimitError:
@@ -640,7 +640,7 @@ def add_pronunciation(video: Video) -> int:
     lines changed. A spoken line that doesn't keep the caption's word count is dropped."""
     beats = [b for s in video.scenes for b in s.beats]
     lines = "\n".join(f"{i}: {b.narration}" for i, b in enumerate(beats, 1))
-    data = _ask_json(SAY_SYSTEM, f"Narration, one numbered line per sentence:\n{lines}", effort="low", tier="light")
+    data = _ask_json(SAY_SYSTEM, f"Narration, one numbered line per sentence:\n{lines}", effort="low", tier="light", step="say")
     changed = 0
     for k, spoken in (data.get("say") or {}).items():
         try:
@@ -859,7 +859,7 @@ def static_check(video: Video) -> list[str]:
     groups: dict[str, list[str]] = {}
     edges: dict[str, tuple[str, str]] = {}  # edge id -> (from, to)
     stretched: set[str] = set()
-    axes_ids: dict[str, int] = {}  # axes object id -> the scene it was made in
+    axes_ids: dict[str, dict] = {}  # axes object id -> its spec (for placing things on it)
     palette = set(video.palette)
     for si, sc in enumerate(scenes, 1):
         view = si  # the scene region the camera is showing
@@ -885,7 +885,7 @@ def static_check(video: Video) -> list[str]:
                 fails.append(f"{where}: narration is {len(b.narration.split())} words; split it into one-idea beats.")
             if not b.actions:
                 fails.append(f"{where}: nothing moves. Every beat needs at least one action.")
-            # spoken-word gaps between actions (the 3-second rule in words: ~7 words)
+            # spoken-word gaps between actions (the 3-second rule in words: ~7 words; ENGRAM_WORD_GAP)
             words = b.narration.split()
             normed = [re.sub(r"[^\w]+", "", w.lower()) for w in words]
             anchors = []
@@ -898,7 +898,7 @@ def static_check(video: Video) -> list[str]:
             marks = sorted(set(anchors)) + [len(words)]
             prev = 0
             for m in marks:
-                if m - prev > 7:
+                if m - prev > settings.word_gap:
                     fails.append(f"{where}: {m - prev} words with nothing new: \"{' '.join(words[prev:m])}\". "
                                  f"Anchor an action inside that stretch (a focus shift, a build step, a morph, a camera move).")
                 prev = m
@@ -916,10 +916,26 @@ def static_check(video: Video) -> list[str]:
                             fails.append(f"{where}: caption {obj.get('text')!r} is too long; keep captions to 12 words.")
                         if obj.get("type") == "title" and sc.kind == "concept":
                             fails.append(f"{where}: kinetic titles belong in the hook or recap, not an explanation scene.")
+                        # objects are made in list order, so axes earlier in this same add already count
+                        ax = axes_ids.get(obj["on"]) if obj.get("on") is not None else None
+                        if obj.get("on") is not None and ax is None:
+                            fails.append(f"{where}: {obj.get('id')!r} is placed on {obj['on']!r}, which isn't an axes object added before it.")
                         for k, lo, hi in (("x", 96, 1824), ("y", 54, 1026)):
                             v = obj.get(k)
-                            if isinstance(v, (int, float)) and not lo <= v <= hi:
-                                fails.append(f"{where}: {obj.get('id')} {k}={v} is outside the safe area ({lo}-{hi}).")
+                            if not isinstance(v, (int, float)):
+                                continue
+                            if obj.get("on") is not None:
+                                # x, y are plane coordinates: check where they land in pixels
+                                o_ = ax.get(k) if ax else None
+                                if not isinstance(o_, (int, float)):
+                                    continue
+                                u = ax.get("unit") if isinstance(ax.get("unit"), (int, float)) and ax.get("unit") else 90
+                                v = o_ + v * u if k == "x" else o_ - v * u
+                            if not lo <= v <= hi:
+                                shown = f"{k}={obj.get(k)} (pixel {v:g})" if obj.get("on") is not None else f"{k}={v}"
+                                fails.append(f"{where}: {obj.get('id')} {shown} is outside the safe area ({lo}-{hi}).")
+                        if obj.get("type") == "axes":
+                            axes_ids[obj.get("id")] = obj
                         c = obj.get("color")
                         if c and c not in ("ink", "muted") and c not in palette:
                             fails.append(f"{where}: color {c!r} isn't in the palette.")
@@ -935,12 +951,8 @@ def static_check(video: Video) -> list[str]:
                         for m in made:
                             home[m] = si
                 refs = list(a.get("ids") or []) + [a.get(k) for k in ("id", "a", "b", "array", "target") if a.get(k)]
-                for o in (a.get("objs") or ([a["obj"]] if a.get("obj") else [])) + ([a] if do == "move" else []):
-                    if isinstance(o, dict) and o.get("on") is not None and axes_ids.get(o["on"]) is None:
-                        fails.append(f"{where}: {o.get('id')!r} is placed on {o['on']!r}, which isn't an axes object added before it.")
-                for o in (a.get("objs") or ([a["obj"]] if a.get("obj") else [])) if do == "add" else []:
-                    if isinstance(o, dict) and o.get("type") == "axes":
-                        axes_ids[o.get("id")] = si
+                if do == "move" and a.get("on") is not None and axes_ids.get(a["on"]) is None:
+                    fails.append(f"{where}: {a.get('id')!r} is placed on {a['on']!r}, which isn't an axes object added before it.")
                 if do == "camera":
                     refs = list(a.get("focus") or [])
                     n = a.get("scene")
