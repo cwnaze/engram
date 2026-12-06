@@ -23,7 +23,7 @@ from pydantic import ValidationError
 
 from . import llm
 from .config import settings
-from .lessons import _ask_json, _norm_words
+from .lessons import _ask_json, _keep_bad_reply, _norm_words
 from .schema import Lesson, MotionBeat, MotionScene, SceneCheck, Video
 from .writing import WRITING
 
@@ -365,6 +365,21 @@ def _registry(scenes: list[MotionScene]) -> str:
                      for k, v in live.items())
 
 
+def _scene_list(data) -> list:
+    """The scenes in a storyboard batch reply: {"scenes": [...]}, a bare list, one scene object, or the
+    one list of scene-like objects under some other key."""
+    if isinstance(data, list):
+        return [x for x in data if isinstance(x, dict)]
+    if not isinstance(data, dict):
+        return []
+    if isinstance(data.get("scenes"), list):
+        return data["scenes"]
+    if "beats" in data:
+        return [data]
+    lists = [v for v in data.values() if isinstance(v, list) and v and all(isinstance(x, dict) and "beats" in x for x in v)]
+    return lists[0] if len(lists) == 1 else []
+
+
 def storyboard(note_name: str, body: str, lesson: Lesson, context: str = "", log=lambda m: None, keep: Path | None = None) -> Video:
     """Outline the whole video, then storyboard it a couple of scenes at a time."""
     head = f"Lesson: {lesson.title}\nGoal: {lesson.summary}\nNote: {note_name}"
@@ -404,8 +419,16 @@ def storyboard(note_name: str, body: str, lesson: Lesson, context: str = "", log
                   f"{{\"scenes\": [{len(part)} scenes]}} only.")
         # medium effort: the outline (high) already decided what each scene teaches and explains;
         # a batch carries that plan out, and high effort here made each lecture ~20 minutes slower
-        data = _ask_json(STORYBOARD_SYSTEM, prompt, effort="low", tier="bulk", step="storyboard")
-        got = [MotionScene.model_validate(x) for x in (data.get("scenes") or [])]
+        got: list[MotionScene] = []
+        for attempt in range(2):
+            ask = prompt if not attempt else (
+                f"{prompt}\n\nYour last reply had {len(got)} scenes where {len(part)} were asked for, or no "
+                f"\"scenes\" list. Reply again with {{\"scenes\": [{len(part)} scenes]}} only.")
+            data = _ask_json(STORYBOARD_SYSTEM, ask, effort="low", tier="bulk", step="storyboard")
+            got = [MotionScene.model_validate(x) for x in _scene_list(data)]
+            if len(got) == len(part):
+                break
+            _keep_bad_reply(json.dumps(data, ensure_ascii=False)[:200000], f"storyboard scenes {first}-{last}: got {len(got)}")
         if len(got) != len(part):
             raise llm.LLMError(f"asked for scenes {first}-{last} and got {len(got)}")
         scenes += got

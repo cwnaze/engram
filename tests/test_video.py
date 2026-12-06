@@ -64,6 +64,17 @@ def test_static_check_places_objects_on_axes_from_the_same_add():
     assert "'early' is placed on 'ax2', which isn't an axes object added before it" in fails
 
 
+def test_scene_list_reads_every_reply_shape():
+    from engram.video import _scene_list
+
+    s = {"heading": "A", "beats": []}
+    assert _scene_list({"scenes": [s]}) == [s]
+    assert _scene_list([s, s]) == [s, s]
+    assert _scene_list(s) == [s]
+    assert _scene_list({"storyboard": [s, s]}) == [s, s]
+    assert _scene_list({"note": "x"}) == [] and _scene_list("x") == []
+
+
 def test_static_check_flags_color_on_everything():
     busy = Video.model_validate(GOOD).model_dump()
     beat = busy["scenes"][1]["beats"][0]
