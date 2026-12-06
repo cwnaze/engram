@@ -10,7 +10,7 @@
 // 3-frame staggers, anticipation on exits, arcs for travel, no linear or plain ease-in-out on
 // spatial motion, dimming of everything not in focus, and a plain dot grid behind it all.
 
-import { placeLabels } from "./label-layout.js";
+import { placeLabels, objectRect } from "./label-layout.js";
 import { centerText } from "./textcenter.js";
 
 /* global gsap */
@@ -273,7 +273,7 @@ export class Motion {
       const shown = (el) => !el || Number(gsap.getProperty(el, "opacity")) > 0.05;
       for (const o of this.objs.values()) {
         if (o.removed || o.scene !== this.scene || !o.g?.isConnected || !shown(o.g) || (o.inner !== o.g && !shown(o.inner))) continue;
-        const r = o.g.getBoundingClientRect();
+        const r = objectRect(o.g); // not getBoundingClientRect: Firefox inflates equations (label-layout.js)
         if (!r.width && !r.height) continue;
         // in frame units from the frame's center, as they'd sit with no fit applied
         const x0 = ((r.left - view.e) / k - W / 2) / fit, x1 = ((r.right - view.e) / k - W / 2) / fit;

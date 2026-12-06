@@ -1,3 +1,41 @@
+// The on-screen box of an element, the same in every browser. An equation term is a nested <svg>
+// (MathJax's) with a viewBox, and Firefox reports its client rect several times too wide (614 px
+// for a term Chrome measures at 90): terms pushed apart to clear that phantom width ran off the
+// frame. So a nested svg is measured from its own x/y/width/height through its parent's matrix.
+export function screenRect(el) {
+  if (el?.ownerSVGElement && el.tagName.toLowerCase() === "svg") {
+    const m = el.parentNode?.getScreenCTM?.();
+    const x = parseFloat(el.getAttribute("x")) || 0, y = parseFloat(el.getAttribute("y")) || 0;
+    const w = parseFloat(el.getAttribute("width")) || 0, h = parseFloat(el.getAttribute("height")) || 0;
+    if (m && w && h) {
+      const pts = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].map(([px, py]) => [m.a * px + m.c * py + m.e, m.b * px + m.d * py + m.f]);
+      const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+      const left = Math.min(...xs), top = Math.min(...ys), right = Math.max(...xs), bottom = Math.max(...ys);
+      return { left, top, right, bottom, width: right - left, height: bottom - top };
+    }
+  }
+  return el.getBoundingClientRect();
+}
+
+// An object's box: through its equation terms when it has any (see screenRect), else as reported.
+export function objectRect(g) {
+  const maths = g.querySelectorAll?.("svg.m-math");
+  if (!maths?.length) return g.getBoundingClientRect();
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const s of maths) {
+    const r = screenRect(s);
+    if (!r.width && !r.height) continue;
+    left = Math.min(left, r.left); top = Math.min(top, r.top); right = Math.max(right, r.right); bottom = Math.max(bottom, r.bottom);
+  }
+  // the rest of the group (a box, a node's circle) still counts, measured without its equations
+  for (const c of g.children) if (!c.querySelector?.("svg.m-math") && !c.matches?.("svg.m-math")) {
+    const r = c.getBoundingClientRect();
+    if (!r.width && !r.height) continue;
+    left = Math.min(left, r.left); top = Math.min(top, r.top); right = Math.max(right, r.right); bottom = Math.max(bottom, r.bottom);
+  }
+  return left === Infinity ? { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 } : { left, top, right, bottom, width: right - left, height: bottom - top };
+}
+
 // Position visible text in screen coordinates, then convert the displacement back to SVG
 // coordinates. Animation owns the content transforms; layout owns only the enclosing group.
 export function placeLabels(labels, frame, gap) {
@@ -12,7 +50,7 @@ export function placeLabels(labels, frame, gap) {
     const { layer, content, key, priority } = item;
     if (!shown(content)) continue;
     const visual = key.type === "math" ? content.querySelector(".m-math") : content;
-    const r = (visual || content).getBoundingClientRect();
+    const r = visual ? screenRect(visual) : content.getBoundingClientRect();
     if (!r.width || !r.height) continue;
     const m = layer.parentNode.getScreenCTM();
     if (!m || Math.abs(m.a * m.d - m.b * m.c) < 1e-8) continue;
