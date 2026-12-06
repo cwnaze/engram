@@ -851,7 +851,7 @@ def static_check(video: Video) -> list[str]:
     groups: dict[str, list[str]] = {}
     edges: dict[str, tuple[str, str]] = {}  # edge id -> (from, to)
     stretched: set[str] = set()
-    axes_ids: dict[str, int] = {}  # axes object id -> the scene it was made in
+    axes_ids: dict[str, dict] = {}  # axes object id -> its spec (for placing things on it)
     palette = set(video.palette)
     for si, sc in enumerate(scenes, 1):
         view = si  # the scene region the camera is showing
@@ -908,10 +908,26 @@ def static_check(video: Video) -> list[str]:
                             fails.append(f"{where}: caption {obj.get('text')!r} is too long; keep captions to 12 words.")
                         if obj.get("type") == "title" and sc.kind == "concept":
                             fails.append(f"{where}: kinetic titles belong in the hook or recap, not an explanation scene.")
+                        # objects are made in list order, so axes earlier in this same add already count
+                        ax = axes_ids.get(obj["on"]) if obj.get("on") is not None else None
+                        if obj.get("on") is not None and ax is None:
+                            fails.append(f"{where}: {obj.get('id')!r} is placed on {obj['on']!r}, which isn't an axes object added before it.")
                         for k, lo, hi in (("x", 96, 1824), ("y", 54, 1026)):
                             v = obj.get(k)
-                            if isinstance(v, (int, float)) and not lo <= v <= hi:
-                                fails.append(f"{where}: {obj.get('id')} {k}={v} is outside the safe area ({lo}-{hi}).")
+                            if not isinstance(v, (int, float)):
+                                continue
+                            if obj.get("on") is not None:
+                                # x, y are plane coordinates: check where they land in pixels
+                                o_ = ax.get(k) if ax else None
+                                if not isinstance(o_, (int, float)):
+                                    continue
+                                u = ax.get("unit") if isinstance(ax.get("unit"), (int, float)) and ax.get("unit") else 90
+                                v = o_ + v * u if k == "x" else o_ - v * u
+                            if not lo <= v <= hi:
+                                shown = f"{k}={obj.get(k)} (pixel {v:g})" if obj.get("on") is not None else f"{k}={v}"
+                                fails.append(f"{where}: {obj.get('id')} {shown} is outside the safe area ({lo}-{hi}).")
+                        if obj.get("type") == "axes":
+                            axes_ids[obj.get("id")] = obj
                         c = obj.get("color")
                         if c and c not in ("ink", "muted") and c not in palette:
                             fails.append(f"{where}: color {c!r} isn't in the palette.")
@@ -927,12 +943,8 @@ def static_check(video: Video) -> list[str]:
                         for m in made:
                             home[m] = si
                 refs = list(a.get("ids") or []) + [a.get(k) for k in ("id", "a", "b", "array", "target") if a.get(k)]
-                for o in (a.get("objs") or ([a["obj"]] if a.get("obj") else [])) + ([a] if do == "move" else []):
-                    if isinstance(o, dict) and o.get("on") is not None and axes_ids.get(o["on"]) is None:
-                        fails.append(f"{where}: {o.get('id')!r} is placed on {o['on']!r}, which isn't an axes object added before it.")
-                for o in (a.get("objs") or ([a["obj"]] if a.get("obj") else [])) if do == "add" else []:
-                    if isinstance(o, dict) and o.get("type") == "axes":
-                        axes_ids[o.get("id")] = si
+                if do == "move" and a.get("on") is not None and axes_ids.get(a["on"]) is None:
+                    fails.append(f"{where}: {a.get('id')!r} is placed on {a['on']!r}, which isn't an axes object added before it.")
                 if do == "camera":
                     refs = list(a.get("focus") or [])
                     n = a.get("scene")

@@ -618,6 +618,8 @@ def _backends(monkeypatch, llm_value: str, **extra):
 
     from engram import llm
 
+    # routes start empty so a developer's own ENGRAM_LLM_VIDEO/_WRITING/_CHECKS can't leak into a test
+    extra.setdefault("routes", {g: "" for g in ("video", "writing", "checks")})
     monkeypatch.setattr(llm, "settings", dataclasses.replace(llm.settings, llm=llm_value, **extra))
     monkeypatch.setattr(llm, "_resting", {})
     monkeypatch.setattr(llm, "available", lambda name: True)
