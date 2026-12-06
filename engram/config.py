@@ -35,7 +35,11 @@ class Settings:
     host: str
     port: int
     # LLM
-    llm: str  # auto | api | cli
+    # auto | api | cli | codex | agy | openai, or several in order ("cli,codex,agy"): when one hits
+    # its usage limit, engram carries on with the next instead of waiting (engram/llm.py)
+    llm: str
+    # per step group ({"video", "writing", "checks"}): its own backend list, "" = use llm
+    routes: dict
     model: str
     effort: str
     cli_model: str
@@ -44,6 +48,14 @@ class Settings:
     # (pronunciation, read-throughs, grading) use these
     model_bulk: str
     model_light: str
+    # the other backends' models per tier ({"plan", "bulk", "light"}; "" = the tool's own default)
+    codex_models: dict
+    agy_models: dict
+    # any OpenAI-compatible server: a local llama.cpp / LM Studio / Ollama, OpenRouter, Gemini's API
+    openai_url: str
+    openai_key: str
+    openai_models: dict
+    openai_vision: bool  # the model takes images (the video's visual review)
     video_budget: float  # API-equivalent dollars a video may spend before optional review and repair are skipped
     jobs: int  # lessons generated at once when a plan is generated
     # TTS
@@ -59,6 +71,13 @@ class Settings:
     voices: dict
 
 
+def _tiers(name: str, plan: str, bulk: str | None = None, light: str | None = None) -> dict:
+    """ENGRAM_<NAME>_MODEL, _MODEL_BULK and _MODEL_LIGHT; bulk and light default to the plan model."""
+    top = _env(f"ENGRAM_{name}_MODEL", plan)
+    return {"plan": top, "bulk": _env(f"ENGRAM_{name}_MODEL_BULK", top if bulk is None else bulk),
+            "light": _env(f"ENGRAM_{name}_MODEL_LIGHT", top if light is None else light)}
+
+
 def load() -> Settings:
     data = Path(_env("ENGRAM_DATA") or ROOT / "data").expanduser()
     return Settings(
@@ -66,11 +85,18 @@ def load() -> Settings:
         host=_env("ENGRAM_HOST", "127.0.0.1"),
         port=int(_env("ENGRAM_PORT", "8765")),
         llm=_env("ENGRAM_LLM", "auto"),
+        routes={g: _env(f"ENGRAM_LLM_{g.upper()}") for g in ("video", "writing", "checks")},
         model=_env("ENGRAM_MODEL", "claude-opus-5-5"),
         effort=_env("ENGRAM_EFFORT", "medium"),
         cli_model=_env("ENGRAM_CLI_MODEL", "claude-opus-5-5"),
         model_bulk=_env("ENGRAM_MODEL_BULK", "claude-sonnet-5-5"),
         model_light=_env("ENGRAM_MODEL_LIGHT", "claude-haiku-4-5-20251001"),
+        codex_models=_tiers("CODEX", ""),
+        agy_models=_tiers("AGY", "gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-hydrogen-medium"),
+        openai_url=_env("ENGRAM_OPENAI_URL").rstrip("/"),
+        openai_key=_env("ENGRAM_OPENAI_KEY"),
+        openai_models=_tiers("OPENAI", ""),
+        openai_vision=_env("ENGRAM_OPENAI_VISION").lower() in ("1", "true", "yes"),
         video_budget=float(_env("ENGRAM_VIDEO_BUDGET", "1.0")),
         jobs=int(_env("ENGRAM_JOBS", "3")),
         tts=_env("ENGRAM_TTS", "auto"),

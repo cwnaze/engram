@@ -65,4 +65,4 @@ def answer(lesson: Lesson, messages: list[dict], phase: str = "", screen: str = 
               + (f"\n<on_screen>\n{screen.strip()[:2500]}\n</on_screen>" if screen.strip() else "")
               + f"\n\nConversation:\n{transcript}\n\nWrite the tutor's next reply only.")
     with llm.usage_tag(f"chat · {lesson.title}"):
-        return llm.complete(SYSTEM, prompt, effort="low", tier="light").strip()
+        return llm.complete(SYSTEM, prompt, effort="low", tier="light", step="chat").strip()

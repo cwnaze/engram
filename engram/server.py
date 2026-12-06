@@ -114,7 +114,7 @@ def status():
         "setup": vault_profile.current() is None,
         "profile_source": (vault_profile.current().source if vault_profile.current() else ""),
         "llm": llm.backend_name(),
-        "model": settings.model if llm.backend_name() == "api" else (settings.cli_model or "claude code default"),
+        "model": llm.model_label(),
         "tts": tts.available(),
         "tts_default": tts.default_provider(),
         "voices": tts.voices(),

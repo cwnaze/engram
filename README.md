@@ -134,13 +134,36 @@ app opens the session. engram never writes to the calendar; the skills book bloc
 Every run writes `~/.engram.json` (`home`, `url`, `data`) so skills and other tools can find this install.
 The plan and exam formats are the Pydantic models in `engram/schema.py`.
 
-## Claude
+## Models
 
-Lessons are written by Claude from the note's text. Two backends; `auto` picks the first that works:
+Lessons are written by a model from the note's text. `ENGRAM_LLM` picks the backend; `auto` uses the
+Anthropic API if a key is set, else Claude Code:
 
-- **Anthropic API**: set `ANTHROPIC_API_KEY` in `.env`. Uses `claude-opus-5-5` with adaptive thinking.
-- **Claude Code**: if there's no key, engram runs `claude -p` and uses whatever subscription
-  Claude Code is logged into, on `claude-opus-5-5` (`ENGRAM_CLI_MODEL` to change). No API key needed.
+| Backend | Runs on | Setup |
+|---|---|---|
+| `api` | Anthropic API key | `ANTHROPIC_API_KEY` in `.env`; `claude-opus-5-5` with adaptive thinking |
+| `cli` | your Claude subscription | Claude Code installed and logged in (`claude`); `ENGRAM_CLI_MODEL` to change the model |
+| `codex` | your ChatGPT plan | OpenAI's Codex CLI installed and logged in (`codex login`) |
+| `agy` | your Google AI plan (Gemini) | Google's Antigravity CLI installed and logged in (run `agy` once) |
+| `openai` | any OpenAI-compatible server | `ENGRAM_OPENAI_URL`: a local model (llama.cpp `http://127.0.0.1:8080/v1`, LM Studio, Ollama), OpenRouter, or Gemini's API, plus `ENGRAM_OPENAI_KEY` if it needs one |
+
+**List several to keep going past a usage limit**: `ENGRAM_LLM=cli,codex,agy` writes with Claude
+Code until its limit hits, then carries on with Codex, then Antigravity, and goes back to each one
+when its limit resets. A lesson only pauses when every backend is out.
+
+Each backend has a model per tier: the video outline (`plan`), the bulk of the writing (`bulk`), and
+small checks (`light`). Set them with `ENGRAM_CODEX_MODEL`, `ENGRAM_CODEX_MODEL_BULK`,
+`ENGRAM_CODEX_MODEL_LIGHT` (the same for `AGY` and `OPENAI`); blank uses the tool's own default.
+Antigravity defaults to Gemini 4 Neon (`gemini-4-neon-high`, `-medium`) with Hydrogen for checks.
+
+The video's visual review needs a model that sees images: Claude, Codex, or an `openai` model with
+`ENGRAM_OPENAI_VISION=1`. Antigravity can't take images headless, so with only `agy` left the
+review is skipped and the pixel checks still run.
+
+The prompts were tuned on Claude. Other models get engram's JSON repair and one retry with the error
+attached, but expect more retries, and check a lesson or two before generating a whole unit.
+Each service's own terms apply to using it from engram: using a subscription CLI from another
+program is allowed by some and limited by others, so read the one you use.
 
 A lesson takes about 20–30 minutes to generate, most of it the storyboard → render → repair rounds
 for the video. A plan makes `ENGRAM_JOBS` lessons at once (default 3). It's saved to `data/lessons/`, so you only generate it once.
@@ -183,7 +206,7 @@ and runs on the CPU. If a voice fails mid-lesson, the player falls back to the b
 Copy `.env.example` to `.env`. The main settings:
 
 - `ENGRAM_VAULT`: vault path (defaults to the iCloud vault `Notes`)
-- `ENGRAM_LLM`: `auto` | `api` | `cli`
+- `ENGRAM_LLM`: `auto` | `api` | `cli` | `codex` | `agy` | `openai`, or several in order (see Models)
 - `ENGRAM_TTS`: default voice provider
 - `KOKORO_VOICE_FEMALE` / `KOKORO_VOICE_MALE` (and the same pair for `SAY_`, `ELEVENLABS_` and `VOICESTUDIO_`): which
   voice the female/male toggle uses for each provider

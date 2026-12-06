@@ -335,7 +335,7 @@ def explain_audit(video: Video, note_name: str) -> list[str]:
     for si, sc in enumerate(video.scenes, 1):
         lines.append(f"Scene {si} ({sc.heading}):")
         lines += [f"  beat {bi}: {b.narration}" for bi, b in enumerate(sc.beats, 1)]
-    data = _ask_json(AUDIT_SYSTEM, f"Lesson from the note: {note_name}\n\n" + "\n".join(lines), effort="low", tier="light")
+    data = _ask_json(AUDIT_SYSTEM, f"Lesson from the note: {note_name}\n\n" + "\n".join(lines), effort="low", tier="light", step="audit")
     out = []
     for g in (data.get("gaps") or [])[:20]:
         if isinstance(g, dict) and g.get("term"):
@@ -377,7 +377,7 @@ def storyboard(note_name: str, body: str, lesson: Lesson, context: str = "", log
     # progress survives a usage limit: the outline and each finished batch are saved to `keep`, and a
     # resumed run continues from them instead of paying for them twice
     saved = json.loads(keep.read_text(encoding="utf-8")) if keep and keep.exists() else {}
-    outline = saved.get("outline") or _ask_json(OUTLINE_SYSTEM, head + "\n\nPlan the video.", effort="low", tier="bulk")
+    outline = saved.get("outline") or _ask_json(OUTLINE_SYSTEM, head + "\n\nPlan the video.", effort="low", tier="bulk", step="outline")
     if keep and not saved:
         keep.write_text(json.dumps({"outline": outline, "scenes": []}, ensure_ascii=False), encoding="utf-8")
     plan = outline.get("scenes") or []
@@ -404,7 +404,7 @@ def storyboard(note_name: str, body: str, lesson: Lesson, context: str = "", log
                   f"{{\"scenes\": [{len(part)} scenes]}} only.")
         # medium effort: the outline (high) already decided what each scene teaches and explains;
         # a batch carries that plan out, and high effort here made each lecture ~20 minutes slower
-        data = _ask_json(STORYBOARD_SYSTEM, prompt, effort="low", tier="bulk")
+        data = _ask_json(STORYBOARD_SYSTEM, prompt, effort="low", tier="bulk", step="storyboard")
         got = [MotionScene.model_validate(x) for x in (data.get("scenes") or [])]
         if len(got) != len(part):
             raise llm.LLMError(f"asked for scenes {first}-{last} and got {len(got)}")
@@ -488,7 +488,7 @@ def repair(video: Video, failures: list[str], beats: list[dict] | None = None, l
                   + f"\n\nReturn only the beats you change, in scenes {', '.join(map(str, batch))}.")
         err = ""
         for _ in range(2):
-            reply = _ask_json(BEAT_REPAIR_SYSTEM, prompt + (f"\n\nYour last fix couldn't be applied: {err}\nReply again." if err else ""), effort="low", tier="bulk")
+            reply = _ask_json(BEAT_REPAIR_SYSTEM, prompt + (f"\n\nYour last fix couldn't be applied: {err}\nReply again." if err else ""), effort="low", tier="bulk", step="repair")
             try:
                 return _beat_patch(video, reply, batch)
             except llm.LimitError:
@@ -599,7 +599,7 @@ def _repair_whole(video: Video, failures: list[str]) -> Video:
     # scenes was most of a video's cost); medium effort, since the failures say what to fix
     err = ""
     for _ in range(2):
-        patch = _ask_json(REPAIR_SYSTEM, prompt + (f"\n\nYour last fix couldn't be applied: {err}\nReply again." if err else ""), effort="low", tier="bulk")
+        patch = _ask_json(REPAIR_SYSTEM, prompt + (f"\n\nYour last fix couldn't be applied: {err}\nReply again." if err else ""), effort="low", tier="bulk", step="repair")
         try:
             return apply_patch(video, patch)
         except llm.LimitError:
@@ -632,7 +632,7 @@ def add_pronunciation(video: Video) -> int:
     lines changed. A spoken line that doesn't keep the caption's word count is dropped."""
     beats = [b for s in video.scenes for b in s.beats]
     lines = "\n".join(f"{i}: {b.narration}" for i, b in enumerate(beats, 1))
-    data = _ask_json(SAY_SYSTEM, f"Narration, one numbered line per sentence:\n{lines}", effort="low", tier="light")
+    data = _ask_json(SAY_SYSTEM, f"Narration, one numbered line per sentence:\n{lines}", effort="low", tier="light", step="say")
     changed = 0
     for k, spoken in (data.get("say") or {}).items():
         try:

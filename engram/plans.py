@@ -549,7 +549,7 @@ def write_unit_exam(plan_id: str) -> Exam:
     missing: list[str] = []
     for _ in range(2):
         p = prompt if not missing else f"{prompt}\n\nYour last test left out these lectures; cover every one: {', '.join(missing)}"
-        exam = lessons_mod._ask_json(UNIT_EXAM_SYSTEM, p, Exam, effort="medium", tier="bulk")
+        exam = lessons_mod._ask_json(UNIT_EXAM_SYSTEM, p, Exam, effort="medium", tier="bulk", step="exam")
         for section in exam.sections:
             section.questions = [q for q in section.questions if _usable(q) and q.lesson in keys]
             for q in section.questions:
@@ -801,7 +801,7 @@ def grade_exam(exam: Exam, answers: dict) -> dict:
                                     "expected": q.answer, "rubric": q.rubric, "answer": given})
             results[q.id] = r
     if written:
-        data = lessons_mod._ask_json(GRADE_EXAM_SYSTEM, json.dumps({"items": written}, ensure_ascii=False), effort="medium", tier="light")
+        data = lessons_mod._ask_json(GRADE_EXAM_SYSTEM, json.dumps({"items": written}, ensure_ascii=False), effort="medium", tier="light", step="grade")
         for g in data.get("grades", []):
             r = results.get(g.get("id"))
             if r is None:

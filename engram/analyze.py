@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import llm
 from .profile import LECTURE, UNIT, Profile
-from .vault import ANY_HEADING, WIKILINK, Vault, hub_units, lectures, natural_key, split_frontmatter
+from .vault import ANY_HEADING, WIKILINK, Vault, hub_units, lectures, link_name, natural_key, split_frontmatter
 
 NOISE_DIRS = {"attachments", "attachment", "assets", "templates", "template", "daily", "journal",
               "daily notes", "excalidraw", "archive", "_archive", "trash", "media", "images", "files"}
@@ -91,13 +91,13 @@ def scan(root: Path) -> dict:
                 level2.append(m.group(2))
         if sum(1 for t in level2 if lecture_rx.match(t)) >= 2:
             lecture_notes += 1
-        links = [l.strip() for l in WIKILINK.findall(body)]
+        links = [link_name(l) for l in WIKILINK.findall(body)]
         resolved = [l for l in dict.fromkeys(links) if l in stems]
         if len(resolved) >= 4:
             outline = []
             for m in ANY_HEADING.finditer(body):
                 seg_end = next((n.start() for n in ANY_HEADING.finditer(body, m.end())), len(body))
-                n_links = len([l for l in WIKILINK.findall(body[m.end():seg_end]) if l.strip() in stems])
+                n_links = len([l for l in WIKILINK.findall(body[m.end():seg_end]) if link_name(l) in stems])
                 outline.append(f"{'#' * len(m.group(1))} {m.group(2)[:60]}" + (f"  [{n_links} links]" if n_links else ""))
             hubs.append({"name": path.stem, "folder": "/".join(rel.parts[:-1]) or "(root)", "links": len(resolved),
                          "frontmatter": {k: _short(v) for k, v in list(meta.items())[:8]}, "outline": outline[:40]})
@@ -178,7 +178,7 @@ def infer(root: Path, use_claude: bool = True) -> tuple[Profile, dict]:
     prompt = ("Vault scan:\n" + json.dumps(s, ensure_ascii=False) +
               "\n\nHeuristic guess:\n" + guess.model_dump_json(exclude={"vault", "source", "explanation"}))
     try:
-        data = _ask_json(PROFILE_SYSTEM, prompt, effort="medium", tier="light")
+        data = _ask_json(PROFILE_SYSTEM, prompt, effort="medium", tier="light", step="profile")
         p = Profile.model_validate({**guess.model_dump(), **{k: v for k, v in data.items() if k in Profile.model_fields},
                                     "vault": str(root), "source": "claude"})
         return p, s
