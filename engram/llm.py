@@ -654,6 +654,21 @@ def extract_json(text: str) -> dict:
     raise err
 
 
+def extract_json_objects(text: str) -> list:
+    """Every top-level JSON object in a reply that parses (repaired if need be), in order. For a
+    reply that should be one object but came as several in a row, e.g. one per scene."""
+    out = []
+    for a, b in _top_objects(text):
+        piece = _tex_safe(text[a:b])
+        for attempt in (piece, _repair_json(piece)):
+            try:
+                out.append(json.loads(attempt))
+                break
+            except json.JSONDecodeError:
+                continue
+    return out
+
+
 def _top_objects(text: str) -> list[tuple[int, int]]:
     """The spans of the reply's top-level {...} objects (braces inside strings don't count)."""
     spans, depth, start, in_str, esc = [], 0, -1, False, False

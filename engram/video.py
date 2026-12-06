@@ -380,6 +380,28 @@ def _scene_list(data) -> list:
     return lists[0] if len(lists) == 1 else []
 
 
+def _reply_scenes(text: str) -> list:
+    """The scenes in a storyboard batch reply, however it came: one {"scenes": [...]} object, or
+    (Opus sometimes does this) several objects in a row, one per scene, sometimes with a scene's
+    check as an object of its own right after it."""
+    found: list = []
+    for o in llm.extract_json_objects(text):
+        if not isinstance(o, dict):
+            continue
+        if isinstance(o.get("scenes"), list):
+            found += [x for x in o["scenes"] if isinstance(x, dict)]
+        elif "beats" in o:
+            found.append(o)
+        elif "question" in o and found and not found[-1].get("check"):
+            found[-1]["check"] = o  # a stray check belongs to the scene before it
+    if found:
+        return found
+    try:
+        return _scene_list(llm.extract_json(text))  # a bare list, or the scenes under another key
+    except ValueError:
+        return []
+
+
 def storyboard(note_name: str, body: str, lesson: Lesson, context: str = "", log=lambda m: None, keep: Path | None = None) -> Video:
     """Outline the whole video, then storyboard it a couple of scenes at a time."""
     head = f"Lesson: {lesson.title}\nGoal: {lesson.summary}\nNote: {note_name}"
@@ -416,7 +438,8 @@ def storyboard(note_name: str, body: str, lesson: Lesson, context: str = "", log
                      f"Objects on the canvas now (reuse them by id; move one into your scene first):\n{_registry(scenes) or '(none)'}\n\n" if scenes else "")
                   + f"Write scenes {first}-{last} of the plan, following it (scene numbers count from 1 for the "
                   f"whole video, which matters for camera {{scene: n}}). Use the plan's palette. Reply with "
-                  f"{{\"scenes\": [{len(part)} scenes]}} only.")
+                  f"{{\"scenes\": [{len(part)} scenes]}} only: ONE JSON object whose \"scenes\" list holds all "
+                  f"{len(part)} scenes, each with its check inside it. Never one object per scene.")
         # medium effort: the outline (high) already decided what each scene teaches and explains;
         # a batch carries that plan out, and high effort here made each lecture ~20 minutes slower
         got: list[MotionScene] = []
@@ -424,11 +447,16 @@ def storyboard(note_name: str, body: str, lesson: Lesson, context: str = "", log
             ask = prompt if not attempt else (
                 f"{prompt}\n\nYour last reply had {len(got)} scenes where {len(part)} were asked for, or no "
                 f"\"scenes\" list. Reply again with {{\"scenes\": [{len(part)} scenes]}} only.")
-            data = _ask_json(STORYBOARD_SYSTEM, ask, effort="low", tier="bulk", step="storyboard")
-            got = [MotionScene.model_validate(x) for x in _scene_list(data)]
+            text = llm.complete(STORYBOARD_SYSTEM, ask, effort="low", tier="bulk", step="storyboard")
+            try:
+                got = [MotionScene.model_validate(x) for x in _reply_scenes(text)]
+            except ValidationError as e:
+                got = []
+                _keep_bad_reply(text, f"storyboard scenes {first}-{last}: {str(e)[:500]}")
+                continue
             if len(got) == len(part):
                 break
-            _keep_bad_reply(json.dumps(data, ensure_ascii=False)[:200000], f"storyboard scenes {first}-{last}: got {len(got)}")
+            _keep_bad_reply(text, f"storyboard scenes {first}-{last}: got {len(got)}")
         if len(got) != len(part):
             raise llm.LLMError(f"asked for scenes {first}-{last} and got {len(got)}")
         scenes += got

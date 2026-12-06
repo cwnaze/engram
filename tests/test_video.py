@@ -64,6 +64,20 @@ def test_static_check_places_objects_on_axes_from_the_same_add():
     assert "'early' is placed on 'ax2', which isn't an axes object added before it" in fails
 
 
+def test_storyboard_reply_reads_scenes_sent_as_separate_objects():
+    """Opus sometimes answers a two-scene batch with two objects in a row, not one "scenes" list."""
+    from engram.video import _reply_scenes
+
+    a = '{"heading": "A", "kind": "concept", "beats": []}'
+    b = '{"heading": "B", "kind": "concept", "beats": [], "check": null}'
+    check = '{"question": "Why?", "choices": ["x", "y"], "answer": "x", "explanation": "Because."}'
+    assert [s["heading"] for s in _reply_scenes(f'{{"scenes": [{a}, {b}]}}')] == ["A", "B"]
+    assert [s["heading"] for s in _reply_scenes(f"{a}\n\n{b}")] == ["A", "B"]
+    got = _reply_scenes(f"Here you go:\n{a}\n{check}\n{b}")
+    assert [s["heading"] for s in got] == ["A", "B"] and got[0]["check"]["question"] == "Why?"
+    assert _reply_scenes(check) == [] and _reply_scenes("no json") == []
+
+
 def test_scene_list_reads_every_reply_shape():
     from engram.video import _scene_list
 
@@ -198,6 +212,7 @@ def test_storyboard_outlines_then_writes_in_batches(monkeypatch):
                            for k in range(a, b + 1)]}
 
     monkeypatch.setattr(V, "_ask_json", fake)
+    monkeypatch.setattr(V.llm, "complete", lambda system, prompt, **kw: __import__("json").dumps(fake(system, prompt)))  # storyboard batches
     lesson = Lesson.model_validate({"title": "T", "summary": "s", "guided": [{"title": "g", "setup": "s", "steps": [
         {"instruction": "i", "question": "q", "answer_type": "short", "answer": "a", "explanation": "e"}]}],
         "practice": [{"type": "short", "prompt": "p", "answer": "a"}]})
@@ -270,6 +285,7 @@ def test_storyboard_resumes_from_saved_batches(monkeypatch, tmp_path):
         return {"scenes": [{"heading": f"S{k}", "kind": plan[k - 1]["kind"], "beats": [{"narration": f"Scene {k}.", "actions": []}]} for k in range(a, b + 1)]}
 
     monkeypatch.setattr(V, "_ask_json", fake)
+    monkeypatch.setattr(V.llm, "complete", lambda system, prompt, **kw: __import__("json").dumps(fake(system, prompt)))  # storyboard batches
     lesson = Lesson.model_validate({"title": "T", "summary": "s", "guided": [{"title": "g", "setup": "s", "steps": [
         {"instruction": "i", "question": "q", "answer_type": "short", "answer": "a", "explanation": "e"}]}],
         "practice": [{"type": "short", "prompt": "p", "answer": "a"}]})
