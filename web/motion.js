@@ -1332,6 +1332,24 @@ export class Motion {
           [arr.vals[i], arr.vals[j]] = [arr.vals[j], arr.vals[i]];
           return t + DUR.big;
         }
+        // two arrays (rows of a matrix), equations, code blocks or trees: every part travels, like a
+        // move. Swapping only their own elements moved nothing you could see: an array's group holds
+        // just its halo, so "swap R1 and R2" left both rows in place and every later step read wrong.
+        const GA = this._group(a.a), GB = this._group(a.b);
+        if (GA && GB) {
+          const ca = { ...GA.c }, cb = { ...GB.c }, dx = cb.x - ca.x, dy = cb.y - ca.y;
+          const travel = (G, sx, sy) => G.parts.forEach((m, k) => {
+            const at = m.home || this.pos(m.id);
+            if (at) m.home = { x: at.x + sx, y: at.y + sy };
+            this._arcMove(tl, m, () => gsap.getProperty(m.g, "x") + sx, () => gsap.getProperty(m.g, "y") + sy, t + Math.min(k, 6) * FR, DUR.big * 0.8, 0.35, EASE.spring);
+          });
+          travel(GA, dx, dy);
+          travel(GB, -dx, -dy);
+          const sa = this.objs.get(a.a)?.spec, sb = this.objs.get(a.b)?.spec;
+          GA.set(cb.x, cb.y, sb?.x, sb?.y);
+          GB.set(ca.x, ca.y, sa?.x, sa?.y);
+          return t + DUR.big;
+        }
         const A = this._resolve(a.a)[0], B = this._resolve(a.b)[0];
         if (!A || !B) { this._warn(a, `not on screen: ${[!A && a.a, !B && a.b].filter(Boolean).join(", ")}`); return t; }
         let pa = null, pb = null;

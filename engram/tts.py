@@ -579,6 +579,10 @@ def speakable(text: str, provider: str) -> str:
             text = rx.sub(sub, text)
         text = GLUED.sub(_unglue, text)
         text = _respell_verbs(text)
+    elif provider == "qwen":
+        # Qwen reads "Ay" like "aye" too ("Row one of Ay" came out "of I"): the letter's name as Kokoro gets it
+        for rx, sub in KOKORO_SPELLING[:2]:
+            text = rx.sub(sub, text)
     return text
 
 
