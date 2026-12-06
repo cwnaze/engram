@@ -314,6 +314,30 @@ body.resizing-rows, body.resizing-rows * { cursor: row-resize !important; user-s
 .ctl.small { width: auto; padding: 0 12px; border-radius: 99px; font-size: 13px; font-weight: 600; }
 .ctl.small[aria-pressed="true"] { background: var(--paper-2); }
 .rate { padding: 8px; border-radius: 99px; border: 1px solid var(--line); background: var(--card); font-size: 13px; }
+.vol { display: flex; align-items: center; gap: 4px; flex: none; height: 36px; padding: 0 10px 0 4px; border-radius: 99px; border: 1px solid var(--line); background: var(--card); }
+.vol-btn { width: 28px; height: 28px; border: 0; background: none; cursor: pointer; display: grid; place-items: center; font-size: 14px; padding: 0; }
+.vol-slider { -webkit-appearance: none; appearance: none; width: 84px; height: 4px; border-radius: 99px; cursor: pointer; margin: 0;
+  background: linear-gradient(to right, var(--ink) var(--fill, 100%), var(--line) var(--fill, 100%)); }
+.vol-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--ink); border: 0; }
+.vol-slider::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--ink); border: 0; }
+.vol-slider:focus-visible { outline: 2px solid var(--ink); outline-offset: 4px; }
+
+/* fix notes: the form under the player's controls, and the list under the player */
+.note-form { margin-top: 12px; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--line); background: var(--card); display: grid; gap: 10px; }
+.note-form .input { width: 100%; resize: vertical; }
+.note-where { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.note-line { margin: 0; font-style: italic; }
+.fix-notes { margin-top: 16px; }
+.fix-notes-head { margin: 0 0 8px; align-items: baseline; }
+.fix-notes-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.fix-note { display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); }
+.fix-note input { margin-top: 4px; flex: none; }
+.fix-note.resolved .note-text { text-decoration: line-through; color: var(--ink-3); }
+.note-stamp { flex: none; font: 600 12px/1 ui-monospace, monospace; padding: 5px 8px; border-radius: 99px; border: 1px solid var(--line); background: var(--paper-2); color: inherit; cursor: pointer; }
+.note-stamp:disabled { cursor: default; opacity: .5; }
+.note-text { flex: 1; white-space: pre-wrap; }
+.note-del { flex: none; border: 0; background: none; cursor: pointer; color: var(--ink-3); padding: 2px 4px; }
+.note-del:hover { color: inherit; }
 .scrub { flex: 1; display: flex; gap: 4px; padding: 0 6px; }
 .scrub-seg { height: 22px; padding: 0; border: 0; background: none; cursor: pointer; display: flex; align-items: center; position: relative; min-width: 8px; }
 .scrub-seg::before { content: ""; position: absolute; left: 0; right: 0; height: 5px; border-radius: 3px; background: var(--line); }

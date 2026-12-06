@@ -12,6 +12,7 @@ function enabledSaved() { try { return localStorage.getItem("engram.sfx") !== "0
 
 export const sfx = {
   enabled: enabledSaved(),
+  volume: 1, // the player's volume slider, applied on top of each sound's own level
   setEnabled(on) { this.enabled = on; try { localStorage.setItem("engram.sfx", on ? "1" : "0"); } catch {} },
 };
 
@@ -91,7 +92,7 @@ async function decodeAll() {
 // `glide` [from, to] bends its pitch over the sound to match the motion: rising for something going
 // up or arriving, falling for something going down or leaving (the engine works it out).
 export function playSound(name, rate = 1, talking = false, glide = null) {
-  if (!sfx.enabled || !ctx || !manifest) return;
+  if (!sfx.enabled || !sfx.volume || !ctx || !manifest) return;
   // a bell shows direction with its notes (a rising or falling pair), never by sliding in pitch
   if ((manifest.bells || []).includes(name)) {
     const [a, b] = glide || [1, 1];
@@ -115,7 +116,7 @@ export function playSound(name, rate = 1, talking = false, glide = null) {
   src.playbackRate.setValueAtTime(base * from, ctx.currentTime);
   if (to !== from) src.playbackRate.linearRampToValueAtTime(base * to, ctx.currentTime + src.buffer.duration / (base * (from + to) / 2));
   const gain = ctx.createGain();
-  gain.gain.value = (manifest.gain[name] ?? 0.15) * (talking ? (manifest.duck ?? 0.65) : 1);
+  gain.gain.value = (manifest.gain[name] ?? 0.15) * (talking ? (manifest.duck ?? 0.65) : 1) * sfx.volume;
   src.connect(gain).connect(ctx.destination);
   src.start();
 }

@@ -18,10 +18,15 @@ export class Narrator {
     this.onMissing = () => {};
     this.timings = new Map(); // `${provider}|${voice or gender}|${text}` -> {starts, duration} from the voice
     this.rate = 1;
+    this._volume = 1;
     this.muted = false;
     this.token = 0;
     this.paused = false;
   }
+
+  // 0–1. A server voice changes at once; the browser voice takes it from its next line.
+  get volume() { return this._volume; }
+  set volume(v) { this._volume = Math.min(1, Math.max(0, v)); this.audio.volume = this._volume; }
 
   get voice() { return this.voices[this.provider] || ""; }
   set voice(id) { this.voices[this.provider] = id; }
@@ -141,6 +146,7 @@ export class Narrator {
     return new Promise((resolve) => {
       const u = new SpeechSynthesisUtterance(text);
       u.rate = this.rate;
+      u.volume = this._volume;
       const voice = pickVoice(this.gender);
       if (voice) u.voice = voice;
       const starts = [];

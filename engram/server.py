@@ -545,6 +545,87 @@ def set_position(lesson_id: str, req: Position):
     return {"ok": True}
 
 
+class FixNote(BaseModel):
+    """A problem spotted while watching a lesson's video, pinned to where it showed."""
+    text: str
+    scene: int
+    beat: int
+    at: float = 0  # seconds into the lesson, as the player counts them
+    heading: str = ""  # the scene's heading
+    narration: str = ""  # the line on screen when the note was made
+    word: int = -1  # the caption word it was on
+
+
+_notes_lock = threading.Lock()
+
+
+def _notes_path(lesson_id: str) -> Path:
+    if not re.fullmatch(r"[\w.-]+", lesson_id):
+        raise HTTPException(400, "bad lesson id")
+    return settings.data / "notes" / f"{lesson_id}.json"
+
+
+def _read_notes(lesson_id: str) -> list[dict]:
+    path = _notes_path(lesson_id)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+
+
+def _write_notes(lesson_id: str, notes: list[dict]) -> None:
+    path = _notes_path(lesson_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(notes, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+
+
+@app.get("/api/lessons/{lesson_id}/notes")
+def get_notes(lesson_id: str):
+    return _read_notes(lesson_id)
+
+
+@app.post("/api/lessons/{lesson_id}/notes")
+def add_note(lesson_id: str, req: FixNote):
+    lesson = _lesson(lesson_id)
+    if not req.text.strip():
+        raise HTTPException(400, "empty note")
+    note = {"id": uuid.uuid4().hex[:8], **req.model_dump(), "text": req.text.strip(),
+            "lesson_title": lesson.title, "created": time.strftime("%Y-%m-%dT%H:%M:%S"), "resolved": False}
+    with _notes_lock:
+        notes = _read_notes(lesson_id)
+        notes.append(note)
+        notes.sort(key=lambda n: (n["scene"], n["beat"], n["at"]))
+        _write_notes(lesson_id, notes)
+    return note
+
+
+class NotePatch(BaseModel):
+    text: str | None = None
+    resolved: bool | None = None
+
+
+@app.patch("/api/lessons/{lesson_id}/notes/{note_id}")
+def edit_note(lesson_id: str, note_id: str, req: NotePatch):
+    with _notes_lock:
+        notes = _read_notes(lesson_id)
+        note = next((n for n in notes if n["id"] == note_id), None)
+        if note is None:
+            raise HTTPException(404, "no such note")
+        if req.text is not None and req.text.strip():
+            note["text"] = req.text.strip()
+        if req.resolved is not None:
+            note["resolved"] = req.resolved
+        _write_notes(lesson_id, notes)
+    return note
+
+
+@app.delete("/api/lessons/{lesson_id}/notes/{note_id}")
+def delete_note(lesson_id: str, note_id: str):
+    with _notes_lock:
+        notes = _read_notes(lesson_id)
+        _write_notes(lesson_id, [n for n in notes if n["id"] != note_id])
+    return {"ok": True}
+
+
 class ChatReq(BaseModel):
     messages: list[dict]  # [{role: "user" | "assistant", text}]
     phase: str = ""  # visualize | guided | practice

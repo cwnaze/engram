@@ -187,6 +187,7 @@ export class Motion {
     this.fxLayer = el("g", {}, this.world);
     this.overlay = el("g", { class: "m-overlay" }, this.svg);
     this.cam = { x: W / 2, y: H / 2, s: 1 };
+    this.fit = 1; this.autoFit = false; this._fitN = 0; // see _autoFit
     // how far unfocused objects fade: on a dark ground 30% of a color turns to mud, so dark mode fades less
     this.dim = parseFloat(real("var(--m-dim)")) || 0.3;
     // a serif look sets its type in regular weight (the bold weights are for the sans look)
@@ -214,7 +215,7 @@ export class Motion {
   }
 
   applyCam() {
-    const { x, y, s } = this.cam;
+    const { x, y } = this.cam, s = this.cam.s * (this.fit || 1);
     const view = `translate(${W / 2 - x * s} ${H / 2 - y * s}) scale(${s})`;
     this.world.setAttribute("transform", view);
     this.ground.setAttribute("transform", view);
@@ -230,6 +231,7 @@ export class Motion {
     this.camAimed = false;
     this.warnings = [];
     this.scene = 0;
+    this.fit = 1;
     Object.assign(this.cam, { x: W / 2, y: H / 2, s: 1 });
     this.applyCam();
   }
@@ -258,6 +260,34 @@ export class Motion {
     if (view && view.a > 0) placeLabels(this.labels, {
       left: view.e, top: view.f, right: view.e + W * view.a, bottom: view.f + H * view.d,
     }, 8 * view.a);
+    if (this.autoFit && view && view.a > 0 && ++this._fitN % 6 === 0) this._autoFit(view);
+  }
+
+  // Live player only (autoFit on): when anything shown in this scene spills past the frame, ease the
+  // camera out just enough to bring it back in, and back in once it fits again. A storyboard's own
+  // zoom onto something is left alone (cropping is the point there). The export renders without it.
+  _autoFit(view) {
+    let want = 1;
+    if (!this.camAimed) {
+      const k = view.a, M = 40, fit = this.fit || 1; // M: margin kept clear at the frame's edge
+      const shown = (el) => !el || Number(gsap.getProperty(el, "opacity")) > 0.05;
+      for (const o of this.objs.values()) {
+        if (o.removed || o.scene !== this.scene || !o.g?.isConnected || !shown(o.g) || (o.inner !== o.g && !shown(o.inner))) continue;
+        const r = o.g.getBoundingClientRect();
+        if (!r.width && !r.height) continue;
+        // in frame units from the frame's center, as they'd sit with no fit applied
+        const x0 = ((r.left - view.e) / k - W / 2) / fit, x1 = ((r.right - view.e) / k - W / 2) / fit;
+        const y0 = ((r.top - view.f) / k - H / 2) / fit, y1 = ((r.bottom - view.f) / k - H / 2) / fit;
+        const dx = Math.max(-x0, x1), dy = Math.max(-y0, y1);
+        if (dx > W / 2 - M) want = Math.min(want, (W / 2 - M) / dx);
+        if (dy > H / 2 - M) want = Math.min(want, (H / 2 - M) / dy);
+      }
+      want = Math.max(0.55, want); // something very far away is a storyboard bug, not worth shrinking everything to a dot
+    }
+    const fit = this.fit || 1;
+    if (Math.abs(want - fit) < 0.004) return;
+    this.fit = fit + (want - fit) * (want < fit ? 0.35 : 0.1); // out quickly (it's cut off), back in gently
+    this.applyCam();
   }
 
   // A node's or box's tag goes on the side no line touches. Below is the default; when an edge or

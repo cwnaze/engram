@@ -1,6 +1,6 @@
 import { Stage } from "./stage.js";
 import { Narrator } from "./narrator.js";
-import { runVideo } from "./video.js";
+import { runVideo, volumeControl, setVolume, savedVolume } from "./video.js";
 import { mathReady } from "./motion.js";
 import { toSpeech } from "./speech.js";
 import { api, waitJob, h, toast, checkLocal, shuffle, rich } from "./util.js";
@@ -113,6 +113,7 @@ async function boot() {
   };
   // unless a speed was picked, the player matches the exported video's (a touch faster than 1×)
   narrator.rate = Number(safeGet("rate")) || state.status.video_speed || 1;
+  setVolume(narrator, savedVolume(), false);
   renderStatus();
   setupSidebar();
   await Promise.all([loadTree(), loadLessons(), loadPlans()]);
@@ -1235,7 +1236,7 @@ function runVisualize(lesson, root, onFinish) {
   stageEl.append(overlay, finish);
 
   root.replaceChildren(h("div", { class: "player" }, stageEl, caption,
-    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, rate, mute)));
+    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, volumeControl(h, narrator), rate, mute)));
 
   function paintScrub() {
     const cur = beats[idx];
@@ -1366,6 +1367,7 @@ function runVisualize(lesson, root, onFinish) {
         cont.scrollIntoView({ block: "nearest", behavior: "smooth" });
       }
       function keys(e) {
+        if (e.ctrlKey || e.metaKey || e.altKey) return; // leave Ctrl+C and the other shortcuts alone
         const k = "1234".indexOf(e.key) >= 0 ? "1234".indexOf(e.key) : "abcd".indexOf(e.key.toLowerCase());
         if (!checked.has(si) && k >= 0 && buttons[k] && e.key.length === 1) { e.preventDefault(); e.stopPropagation(); pick(buttons[k].dataset.value); }
         else if (e.code === "Space") { e.stopPropagation(); }

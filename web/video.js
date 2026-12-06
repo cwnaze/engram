@@ -5,6 +5,36 @@ import { Motion, estimateWords, actionTimes, spokenStarts, POST_REVEAL } from ".
 import { buildFilm, checkOverlay } from "./film.js";
 import { sfx, loadSfx, playSound, soundFor, cardSound } from "./sfx.js";
 import { toSpeech } from "./speech.js";
+import { api, toast } from "./util.js";
+
+// One volume for everything the player plays (the voice and the sound effects), kept between visits.
+export function setVolume(narrator, v, save = true) {
+  narrator.volume = v;
+  sfx.volume = narrator.volume;
+  if (save) try { localStorage.setItem("engram.volume", String(narrator.volume)); } catch {}
+}
+export function savedVolume() {
+  try { const v = localStorage.getItem("engram.volume"); return v == null ? 1 : Number(v); } catch { return 1; }
+}
+export function volumeControl(h, narrator) {
+  const pct = () => Math.round(narrator.volume * 100);
+  const icon = h("span", { class: "vol-icon", "aria-hidden": "true" });
+  let before = 1; // what the speaker button goes back to after muting
+  const show = () => {
+    icon.textContent = narrator.volume === 0 ? "🔇" : narrator.volume < 0.5 ? "🔉" : "🔊";
+    slider.value = String(pct());
+    slider.title = `Volume ${pct()}%`;
+    slider.style.setProperty("--fill", `${pct()}%`);
+  };
+  const slider = h("input", { type: "range", class: "vol-slider", min: 0, max: 100, step: 5, "aria-label": "Volume",
+    oninput: (e) => { setVolume(narrator, Number(e.target.value) / 100); show(); } });
+  const btn = h("button", { class: "vol-btn", "aria-label": "Mute or unmute", onclick: () => {
+    if (narrator.volume > 0) { before = narrator.volume; setVolume(narrator, 0); } else setVolume(narrator, before || 1);
+    show();
+  } }, icon);
+  show();
+  return h("div", { class: "vol" }, btn, slider);
+}
 
 export function runVideo(lesson, root, d) {
   const { h, rich, shuffle, stripMd, narrator, onFinish, markDone, safeSet, VOICE_NAMES, resume, savePosition, videoTheme, setVideoTheme } = d;
@@ -18,6 +48,8 @@ export function runVideo(lesson, root, d) {
 
   const stage = h("div", { class: "video-stage" });
   const motion = new Motion(stage, video);
+  // the live player pulls back when something runs off the frame; the YouTube preview plays as exported
+  motion.autoFit = !yt;
   // sound effects on the engine's events while it plays (never while it fast-forwards to a seek)
   loadSfx();
   // under speech the sounds duck to a subtle pointer; in a pause they carry the moment
@@ -58,9 +90,83 @@ export function runVideo(lesson, root, d) {
   // fullscreen takes the whole player (stage, captions, controls). iPhone Safari only fullscreens
   // <video> elements, so there the player fills the window instead.
   const fsBtn = h("button", { class: "ctl", "aria-label": "Full screen", title: "Full screen (F)", onclick: () => toggleFullscreen() }, "⛶");
+  // Fix notes: pause on a problem (N or the button), say what's wrong, and it's saved with the scene,
+  // the line and the time, so whoever fixes the storyboard can find the exact spot.
+  const noteBtn = h("button", { class: "ctl small", title: "Note a problem here (N)", onclick: () => openNote() }, "📝 Note");
+  const notesPanel = h("section", { class: "fix-notes", "aria-label": "Fix notes" });
+  let notes = [], noteForm = null, curWord = -1;
+  const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+  // seconds into the lesson: the beats before this one at their voiced (or estimated) length, plus
+  // how far the voice is into this one. Close, not exact (scene moves and checks aren't counted).
+  function lessonTime(i) {
+    let t = 0;
+    for (let k = 0; k < i && k < flat.length; k++) t += (timings[`${flat[k].si}.${flat[k].bi}`] || estimateWords(flat[k].b.narration))?.duration || 0;
+    const a = narrator.audio;
+    return t + (a && a.src && !a.ended && i === idx ? a.currentTime || 0 : 0);
+  }
+  function openNote() {
+    if (noteForm) { noteForm.querySelector("textarea").focus(); return; }
+    if (playing) pause();
+    const cur = flat[idx];
+    if (!cur) return;
+    const at = lessonTime(idx);
+    const where = `Scene ${cur.si + 1} · line ${cur.bi + 1} · ~${clock(at)}`;
+    const box = h("textarea", { class: "input", rows: 3, placeholder: "What's wrong here? (an arrow lands in the wrong place, a label overlaps, the voice is ahead of the picture…)" });
+    const save = h("button", { class: "btn primary small", onclick: () => submit() }, "Save note");
+    const close = () => { noteForm?.remove(); noteForm = null; };
+    async function submit() {
+      const text = box.value.trim();
+      if (!text) { box.focus(); return; }
+      save.disabled = true;
+      try {
+        const n = await api(`/api/lessons/${encodeURIComponent(lesson.id)}/notes`, { method: "POST",
+          body: { text, scene: cur.si, beat: cur.bi, at, heading: video.scenes[cur.si].heading || "", narration: cur.b.narration, word: curWord } });
+        notes.push(n); paintNotes(); close(); toast("Note saved.", 1800);
+      } catch (e) { save.disabled = false; toast(e.message); }
+    }
+    box.addEventListener("keydown", (e) => {
+      e.stopPropagation(); // typing here never drives the player
+      if (e.key === "Escape") { e.preventDefault(); close(); }
+      else if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
+    });
+    noteForm = h("div", { class: "note-form", role: "dialog", "aria-label": "Note a problem" },
+      h("div", { class: "note-where" }, h("strong", {}, "📝 " + where), h("span", { class: "muted small" }, video.scenes[cur.si].heading || "")),
+      h("p", { class: "note-line muted small" }, `“${cur.b.narration}”`),
+      box,
+      h("div", { class: "row gap" }, save, h("button", { class: "btn ghost small", onclick: close }, "Cancel"),
+        h("span", { class: "muted small" }, "Enter saves · Shift+Enter new line · Esc cancels")));
+    player.append(noteForm);
+    setTimeout(() => box.focus({ preventScroll: true }), 30);
+  }
+  function paintNotes() {
+    const open = notes.filter((n) => !n.resolved).length;
+    if (!notes.length) { notesPanel.replaceChildren(h("p", { class: "muted small" }, "Spot something off in the animation? Press N (or 📝 Note) to pin a note to that moment.")); return; }
+    notesPanel.replaceChildren(
+      h("div", { class: "row gap fix-notes-head" }, h("strong", {}, "Fix notes"), h("span", { class: "muted small" }, `${open} open · ${notes.length - open} fixed`)),
+      h("ol", { class: "fix-notes-list" }, notes.map((n) => {
+        const jumpTo = flat.findIndex((x) => x.si === n.scene && x.bi === n.beat);
+        const done = h("input", { type: "checkbox", title: "Fixed", "aria-label": "Mark fixed", onchange: async (e) => {
+          try { Object.assign(n, await api(`/api/lessons/${encodeURIComponent(lesson.id)}/notes/${n.id}`, { method: "PATCH", body: { resolved: e.target.checked } })); paintNotes(); }
+          catch (err) { toast(err.message); }
+        } });
+        done.checked = !!n.resolved;
+        return h("li", { class: `fix-note${n.resolved ? " resolved" : ""}` },
+          done,
+          h("button", { class: "note-stamp", title: "Go to this moment", disabled: jumpTo < 0, onclick: () => { jump(jumpTo, false); player.scrollIntoView({ block: "nearest", behavior: "smooth" }); } },
+            `S${n.scene + 1} · L${n.beat + 1} · ~${clock(n.at)}`),
+          h("span", { class: "note-text" }, n.text),
+          h("button", { class: "note-del", "aria-label": "Delete note", title: "Delete", onclick: async () => {
+            if (!confirm("Delete this note?")) return;
+            try { await api(`/api/lessons/${encodeURIComponent(lesson.id)}/notes/${n.id}`, { method: "DELETE" }); notes = notes.filter((x) => x.id !== n.id); paintNotes(); }
+            catch (err) { toast(err.message); }
+          } }, "✕"));
+      })));
+  }
+  api(`/api/lessons/${encodeURIComponent(lesson.id)}/notes`).then((list) => { notes = list; paintNotes(); }).catch(() => paintNotes());
+
   const player = h("div", { class: "player" }, stage, caption,
-    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, rate, mute, sfxBtn, themeBtn, fsBtn));
-  root.replaceChildren(player);
+    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, volumeControl(h, narrator), rate, mute, sfxBtn, noteBtn, themeBtn, fsBtn));
+  root.replaceChildren(player, notesPanel);
   const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
   const isFull = () => fsElement() === player || player.classList.contains("filled");
   function paintFs() {
@@ -105,6 +211,7 @@ export function runVideo(lesson, root, d) {
       caption.dataset.text = text;
       caption.replaceChildren(...text.split(/\s+/).filter(Boolean).flatMap((w) => [h("span", {}, w), " "]));
     }
+    curWord = upto;
     [...caption.querySelectorAll("span")].forEach((s, i) => s.classList.toggle("said", i <= upto));
   }
 
@@ -299,6 +406,7 @@ export function runVideo(lesson, root, d) {
         cont.scrollIntoView({ block: "nearest", behavior: "smooth" });
       }
       function keys(e) {
+        if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.("input, textarea, select")) return; // Ctrl+C, a note being typed
         const k = "1234".indexOf(e.key) >= 0 ? "1234".indexOf(e.key) : "abcd".indexOf(e.key.toLowerCase());
         if (!checked.has(si) && k >= 0 && buttons[k] && e.key.length === 1) { e.preventDefault(); e.stopPropagation(); pick(buttons[k].dataset.value); }
         else if (e.code === "Space") e.stopPropagation();
@@ -314,6 +422,7 @@ export function runVideo(lesson, root, d) {
     else if (e.key === "ArrowRight") jump(idx + 1);
     else if (e.key === "ArrowLeft") jump(idx - 1);
     else if (e.key.toLowerCase() === "f" && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); toggleFullscreen(); }
+    else if (e.key.toLowerCase() === "n" && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); openNote(); }
     else if (e.key === "Escape" && player.classList.contains("filled")) toggleFullscreen();
   };
   document.addEventListener("keydown", onKey);
