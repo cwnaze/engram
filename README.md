@@ -163,6 +163,9 @@ group can have its own list (a group without one uses `ENGRAM_LLM`):
 For example, keep the storyboards on Claude and hand the rest to Gemini first:
 `ENGRAM_LLM_VIDEO=cli,agy`, `ENGRAM_LLM_WRITING=agy,cli`, `ENGRAM_LLM_CHECKS=agy,cli`.
 `data/usage.jsonl` records each call's step and model, so you can see where the usage goes.
+Storyboard repairs are the biggest cost after the storyboard itself, and most come from the pacing
+check: `ENGRAM_WORD_GAP` (default 7) is the most spoken words allowed without something new on screen.
+Raising it to 12 spends fewer repairs on pacing.
 
 Each backend has a model per tier: the video outline (`plan`), the bulk of the writing (`bulk`), and
 small checks (`light`). Set them with `ENGRAM_CODEX_MODEL`, `ENGRAM_CODEX_MODEL_BULK`,

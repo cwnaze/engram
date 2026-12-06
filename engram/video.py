@@ -877,7 +877,7 @@ def static_check(video: Video) -> list[str]:
                 fails.append(f"{where}: narration is {len(b.narration.split())} words; split it into one-idea beats.")
             if not b.actions:
                 fails.append(f"{where}: nothing moves. Every beat needs at least one action.")
-            # spoken-word gaps between actions (the 3-second rule in words: ~7 words)
+            # spoken-word gaps between actions (the 3-second rule in words: ~7 words; ENGRAM_WORD_GAP)
             words = b.narration.split()
             normed = [re.sub(r"[^\w]+", "", w.lower()) for w in words]
             anchors = []
@@ -890,7 +890,7 @@ def static_check(video: Video) -> list[str]:
             marks = sorted(set(anchors)) + [len(words)]
             prev = 0
             for m in marks:
-                if m - prev > 7:
+                if m - prev > settings.word_gap:
                     fails.append(f"{where}: {m - prev} words with nothing new: \"{' '.join(words[prev:m])}\". "
                                  f"Anchor an action inside that stretch (a focus shift, a build step, a morph, a camera move).")
                 prev = m

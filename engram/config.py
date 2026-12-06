@@ -57,6 +57,7 @@ class Settings:
     openai_models: dict
     openai_vision: bool  # the model takes images (the video's visual review)
     video_budget: float  # API-equivalent dollars a video may spend before optional review and repair are skipped
+    word_gap: int  # most spoken words a storyboard may go without something new on screen (each gap past it is a repair)
     jobs: int  # lessons generated at once when a plan is generated
     # TTS
     tts: str  # auto | elevenlabs | voicestudio | kokoro | say | browser
@@ -98,6 +99,7 @@ def load() -> Settings:
         openai_models=_tiers("OPENAI", ""),
         openai_vision=_env("ENGRAM_OPENAI_VISION").lower() in ("1", "true", "yes"),
         video_budget=float(_env("ENGRAM_VIDEO_BUDGET", "1.0")),
+        word_gap=int(_env("ENGRAM_WORD_GAP", "7")),
         jobs=int(_env("ENGRAM_JOBS", "3")),
         tts=_env("ENGRAM_TTS", "auto"),
         elevenlabs_key=_env("ELEVENLABS_API_KEY"),
