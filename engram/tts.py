@@ -27,6 +27,7 @@ import platform
 import shutil
 import subprocess
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -417,16 +418,81 @@ def warm() -> None:
         warm_qwen()
 
 
+# What warm_qwen is doing, for the player's loading bar: each step's time is kept so the next load
+# can say how long it will take. A first guess stands in until a step has been timed once.
+QWEN_LOAD_TIMES = settings.data / "qwen-load-times.json"
+QWEN_LOAD_GUESS = {"preset_model": 20.0, "anchor": 30.0, "clone_model": 20.0}
+QWEN_LOAD_STEPS = {"preset_model": "Loading the voice model", "anchor": "Making this voice's reference clip",
+                   "clone_model": "Loading the narration model"}
+_warm: dict = {"voice": "", "state": "idle", "step": "", "steps": [], "done": [], "started": 0.0,
+               "step_started": 0.0, "error": "", "seq": 0}
+
+
+def _load_times() -> dict:
+    try:
+        return {**QWEN_LOAD_GUESS, **json.loads(QWEN_LOAD_TIMES.read_text(encoding="utf-8"))}
+    except (OSError, ValueError):
+        return dict(QWEN_LOAD_GUESS)
+
+
+def _keep_load_time(step: str, seconds: float) -> None:
+    times = _load_times()
+    times[step] = round(seconds, 1)
+    try:
+        QWEN_LOAD_TIMES.write_text(json.dumps(times), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def qwen_warm_status() -> dict:
+    """Where the current voice load is: state idle | waiting (the GPU is busy speaking) | loading |
+    ready | error, the step it's on, seconds so far and the expected total."""
+    w, times = _warm, _load_times()
+    now = time.time()
+    total = sum(times[s] for s in w["steps"])
+    done = sum(times[s] for s in w["done"])
+    step_so_far = min(now - w["step_started"], times.get(w["step"], 0) * 0.95) if w["state"] == "loading" and w["step"] else 0
+    return {"voice": w["voice"], "state": w["state"], "step": QWEN_LOAD_STEPS.get(w["step"], ""),
+            "elapsed": round(now - w["started"], 1) if w["started"] else 0, "expected": round(total, 1),
+            "progress": round((done + step_so_far) / total, 3) if total else (1.0 if w["state"] == "ready" else 0.0),
+            "error": w["error"]}
+
+
 def warm_qwen(voice: str = "") -> None:
     """Load the Qwen3-TTS model a voice needs, in the background (the player asks when it's picked)."""
     if "qwen" not in available():
         return
+    _warm["seq"] += 1
+    seq = _warm["seq"]
+    _warm.update(voice=voice, state="waiting", step="", steps=[], done=[], started=time.time(),
+                 step_started=time.time(), error="")
 
     def load():
         with _qwen_lock:
-            if not voice.startswith("clone:") and voice:
-                _qwen_anchor(voice)  # made once per speaker (loads the preset model for it)
-            _load_qwen(QWEN_CLONE_MODEL)
+            if seq != _warm["seq"]:  # a newer voice was picked while this one waited for the GPU
+                return
+            preset = voice and not voice.startswith("clone:")
+            steps = []
+            if preset and not (ANCHORS / f"{voice}.wav").exists():
+                steps += ([] if _qwen["repo"] == QWEN_MODEL else ["preset_model"]) + ["anchor"]
+            if _qwen["repo"] != QWEN_CLONE_MODEL or steps:
+                steps.append("clone_model")
+            _warm.update(state="loading", steps=steps, started=time.time())
+            try:
+                for step in steps:
+                    _warm.update(step=step, step_started=time.time())
+                    t = time.time()
+                    if step == "preset_model":
+                        _load_qwen(QWEN_MODEL)
+                    elif step == "anchor":
+                        _qwen_anchor(voice)
+                    else:
+                        _load_qwen(QWEN_CLONE_MODEL)
+                    _keep_load_time(step, time.time() - t)
+                    _warm["done"].append(step)
+                _warm.update(state="ready", step="")
+            except Exception as e:  # shown in the player; the next line tries again
+                _warm.update(state="error", step="", error=str(e)[:200])
 
     threading.Thread(target=load, daemon=True).start()
 

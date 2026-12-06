@@ -191,7 +191,9 @@ function renderStatus() {
     h("div", { class: "status-row" }, h("span", { class: `dot ${s.llm !== "none" ? "ok" : "bad"}` }), h("span", {}, s.llm === "api" ? `Claude API · ${s.model}` : s.llm === "cli" ? "Claude Code (subscription)" : "No Claude backend")),
     h("label", { class: "status-row voice" }, h("span", {}, "Voice"), select),
     h("div", { class: "status-row voice" }, h("span", {}, studioVoices() ? "Narrator" : voiceName()), voiceControl(), previewButton()),
+    h("div", { id: "voice-load", class: "voice-load", role: "status", "aria-live": "polite", hidden: true }),
   );
+  renderVoiceLoad();
 }
 
 function voiceName() {
@@ -207,9 +209,46 @@ function studioVoices() {
   return list?.length ? list : null;
 }
 
-// Qwen3-TTS loads its model on first use (a few seconds): start that as soon as it's picked.
+// Qwen3-TTS loads its model on first use (and a new preset voice first makes its reference clip):
+// start that as soon as it's picked, and show how far along it is under the voice menu.
+let voiceLoad = null, voiceLoadTimer = null;
 function warmVoice() {
-  if (narrator.provider === "qwen") api("/api/tts/qwen/warm", { method: "POST", body: { voice: narrator.voice } }).catch(() => {});
+  clearTimeout(voiceLoadTimer);
+  if (narrator.provider !== "qwen") { voiceLoad = null; renderVoiceLoad(); return; }
+  api("/api/tts/qwen/warm", { method: "POST", body: { voice: narrator.voice } }).then(trackVoiceLoad).catch(() => {});
+}
+
+function trackVoiceLoad(s) {
+  voiceLoad = s;
+  renderVoiceLoad();
+  clearTimeout(voiceLoadTimer);
+  if (s.state === "waiting" || s.state === "loading") {
+    voiceLoadTimer = setTimeout(() => api("/api/tts/qwen/warm").then(trackVoiceLoad).catch(() => {}), 600);
+  } else if (s.state === "ready" || s.state === "error") {
+    voiceLoadTimer = setTimeout(() => { voiceLoad = null; renderVoiceLoad(); }, s.state === "ready" ? 2500 : 8000);
+  }
+}
+
+function renderVoiceLoad() {
+  const el = document.getElementById("voice-load");
+  if (!el) return;
+  const s = voiceLoad;
+  // nothing to show: no load running, or the voice was already loaded (no steps to wait for)
+  if (!s || s.state === "idle" || (s.state === "ready" && !s.expected)) { el.hidden = true; el.replaceChildren(); return; }
+  el.hidden = false;
+  const name = studioVoices()?.find((v) => v.id === s.voice)?.name || "the voice";
+  const pct = s.state === "ready" ? 100 : Math.round(Math.min(0.97, s.progress || 0) * 100);
+  const left = Math.round(Math.max(0, s.expected - s.elapsed));
+  const label = s.state === "waiting" ? `Waiting for the GPU to finish a line before loading ${name}…`
+    : s.state === "loading" ? `${s.step}: ${left > 1 ? `about ${left}s left` : "almost done"}`
+    : s.state === "ready" ? `${name} is ready.`
+    : `${name} didn't load: ${s.error || "unknown error"}. The next line will try again.`;
+  el.replaceChildren(
+    h("div", { class: "voice-load-text" }, label),
+    s.state === "error" ? null : h("div", { class: `voice-load-bar${s.state === "waiting" ? " waiting" : ""}`, role: "progressbar",
+      "aria-label": `Loading ${name}`, "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(pct) },
+      h("i", { style: `width:${s.state === "waiting" ? 100 : pct}%` })),
+  );
 }
 
 // Hear the chosen voice: a sample line, made on the spot (VoiceStudio's take is slow, and cached after).

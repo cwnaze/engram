@@ -891,7 +891,13 @@ class Warm(BaseModel):
 def warm_qwen(req: Warm):
     """Load the Qwen3-TTS model for this voice now, so its first line doesn't wait."""
     tts.warm_qwen(req.voice)
-    return {"ok": True}
+    return tts.qwen_warm_status()
+
+
+@app.get("/api/tts/qwen/warm")
+def warm_qwen_status():
+    """How far the voice load is, for the player's loading bar."""
+    return tts.qwen_warm_status()
 
 
 @app.get("/api/audio/{name}")
