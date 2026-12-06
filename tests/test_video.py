@@ -78,6 +78,20 @@ def test_storyboard_reply_reads_scenes_sent_as_separate_objects():
     assert _reply_scenes(check) == [] and _reply_scenes("no json") == []
 
 
+def test_storyboard_reply_survives_actions_closed_before_their_at_key():
+    """The real failure: an action closed with } before its "at", then a stray ], many times over."""
+    from engram.video import _reply_scenes
+
+    bad = ('{"heading": "A", "kind": "concept", "beats": [{"narration": "n", "actions": ['
+           '{"do": "focus", "ids": ["kt"]},"at": "A times"]}, {"narration": "m", "actions": ['
+           '{"do": "unfocus"},"at": "next"]}]}')
+    good = '{"heading": "B", "kind": "concept", "beats": [{"narration": "x", "actions": [{"do": "add", "obj": {"type": "node", "id": "n"}, "at": "x"}]}]}'
+    got = _reply_scenes('{"scenes": [' + bad + ", " + good + "]}")
+    assert [s["heading"] for s in got] == ["A", "B"]
+    assert got[0]["beats"][0]["actions"] == [{"do": "focus", "ids": ["kt"], "at": "A times"}]
+    assert got[1]["beats"][0]["actions"][0]["obj"] == {"type": "node", "id": "n"}  # a legit },"at" is left alone
+
+
 def test_scene_list_reads_every_reply_shape():
     from engram.video import _scene_list
 

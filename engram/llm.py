@@ -642,6 +642,9 @@ def extract_json(text: str) -> dict:
             return json.loads(_repair_json(raw))
         except json.JSONDecodeError as e:
             err = e
+        fixed = _fix_brackets(_repair_json(raw))
+        if fixed is not None:
+            return fixed
     # more than one object: a reply that broke off and started over ("Wait, corrected output:")
     # means the last one that parses
     for a, b in reversed(_top_objects(text)):
@@ -652,6 +655,42 @@ def extract_json(text: str) -> dict:
             except json.JSONDecodeError:
                 continue
     raise err
+
+
+def _fix_brackets(raw: str, tries: int = 300):  # one reply repeated the same slip ~20 times
+    """Parse JSON with misplaced closing brackets, as long storyboard replies sometimes have: an action
+    closed with } before its "at" key, then a stray ] later. At each parse error, try deleting the
+    nearest } or ] just before it, or inserting } or ] at it, and keep the edit that gets the parse
+    furthest. None when that doesn't lead to valid JSON."""
+    def err_at(s: str):
+        try:
+            return json.loads(s), None
+        except json.JSONDecodeError as e:
+            return None, e.pos
+
+    data, pos = err_at(raw)
+    for _ in range(tries):
+        if pos is None:
+            return data
+        cands = []
+        back = raw[max(0, pos - 80):pos]
+        for k in range(len(back) - 1, -1, -1):
+            if back[k] in "}]":
+                i = pos - len(back) + k
+                cands.append(raw[:i] + raw[i + 1:])
+                break
+        cands += [raw[:pos] + c + raw[pos:] for c in "}]"]
+        best = None
+        for c in cands:
+            d, p = err_at(c)
+            if p is None:
+                return d
+            if p > pos and (best is None or p > best[1]):
+                best = (c, p)
+        if best is None:
+            return None
+        raw, pos = best
+    return None
 
 
 def extract_json_objects(text: str) -> list:
