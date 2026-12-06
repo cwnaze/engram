@@ -442,14 +442,35 @@ def _live_write(plan_id: str) -> None:
             pass
 
 
+def _alive(pid: int) -> bool:
+    """Whether a process is still running. Not os.kill(pid, 0) on Windows: there signal 0 is
+    CTRL_C_EVENT, so it sends Ctrl+C to the process group (or fails) instead of asking."""
+    if os.name == "nt":
+        import ctypes
+
+        kernel = ctypes.windll.kernel32
+        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
 def _live_elsewhere(plan_id: str) -> dict[str, str]:
     """{lesson key: stage} of a generation in another live process, else {}."""
     try:
         data = json.loads(_live_path(plan_id).read_text(encoding="utf-8"))
         pid = int(data["pid"])
-        if pid == os.getpid():
+        if pid == os.getpid() or not _alive(pid):
             return {}
-        os.kill(pid, 0)  # still running?
         return {str(k): str(v) for k, v in (data.get("stages") or {}).items()}
     except (OSError, ValueError, KeyError, TypeError):
         return {}
