@@ -247,6 +247,13 @@ export class Motion {
     return { x: gsap.getProperty(o.g, "x"), y: gsap.getProperty(o.g, "y") };
   }
 
+  // pos(id) for a tween that reads it when it starts, falling back to `o` itself: the timeline is
+  // built for a whole scene before it plays, so a later action may have removed the id by then
+  // ("Cannot read properties of null (reading 'x')")
+  _posOr(id, o) {
+    return this.pos(id) || { x: gsap.getProperty(o.g, "x"), y: gsap.getProperty(o.g, "y") };
+  }
+
   toWorld(x, y) {
     const r = region(this.scene);
     return { x: r.x + Number(x ?? W / 2), y: r.y + Number(y ?? H / 2) };
@@ -1173,7 +1180,7 @@ export class Motion {
     let k = 0;
     for (const f of going) for (const o of f.parts) {
       if (o.removed) continue;
-      this._arcMove(tl, o, () => this.pos(o.id).x - f.dx, () => this.pos(o.id).y - f.dy, t + Math.min(k++, 6) * FR, DUR.standard * 1.3, 0.12);
+      this._arcMove(tl, o, () => this._posOr(o.id, o).x - f.dx, () => this._posOr(o.id, o).y - f.dy, t + Math.min(k++, 6) * FR, DUR.standard * 1.3, 0.12);
     }
     return t + DUR.small;
   }
@@ -1465,7 +1472,7 @@ export class Motion {
             const at = m.home || this.pos(m.id); // its last recorded spot (the build-time one can be stale)
             if (at) m.home = { x: at.x + dx, y: at.y + dy }; // where it stands now, for layout checks
             m.scene = this.scene; // it lives in this scene from here on
-            tl.set(m.g, { x: () => this.pos(m.id).x + dx, y: () => this.pos(m.id).y + dy }, t);
+            tl.set(m.g, { x: () => this._posOr(m.id, m).x + dx, y: () => this._posOr(m.id, m).y + dy }, t);
             tl.fromTo(m.inner, { scale: 0.85, opacity: 0 }, { scale: 1, opacity: 1, duration: DUR.standard, ease: EASE.enter, immediateRender: false }, t);
           }
           if (group) group.set(p.x, p.y, a.x, a.y);
@@ -1476,7 +1483,7 @@ export class Motion {
           // the whole tree / array / equation / code block travels, keeping its layout
           const dx = p.x - group.c.x, dy = p.y - group.c.y;
           group.parts.forEach((m) => { const at = m.home || this.pos(m.id); if (at) m.home = { x: at.x + dx, y: at.y + dy }; m.scene = this.scene; });
-          group.parts.forEach((m, k) => this._arcMove(tl, m, () => this.pos(m.id).x + dx, () => this.pos(m.id).y + dy, t + Math.min(k, 6) * FR, DUR.big * 0.9, a.arc ?? 0.15));
+          group.parts.forEach((m, k) => this._arcMove(tl, m, () => this._posOr(m.id, m).x + dx, () => this._posOr(m.id, m).y + dy, t + Math.min(k, 6) * FR, DUR.big * 0.9, a.arc ?? 0.15));
           group.set(p.x, p.y, a.x, a.y);
           return t + DUR.big;
         }
@@ -1495,8 +1502,9 @@ export class Motion {
           const vi = this.objs.get(arr.vals[i]), vj = this.objs.get(arr.vals[j]);
           const si = arr.slots[i], sj = arr.slots[j];
           if (!vi || !vj || !this.pos(si) || !this.pos(sj)) { this._warn(a, `no boxes ${a.i} and ${a.j} in ${a.array}`); return t; }
-          this._arcMove(tl, vi, () => this.pos(sj).x, () => this.pos(sj).y, t, DUR.big * 0.8, 0.35, EASE.spring);
-          this._arcMove(tl, vj, () => this.pos(si).x, () => this.pos(si).y, t + 2 * FR, DUR.big * 0.8, 0.35, EASE.spring);
+          const oi = this.objs.get(si), oj = this.objs.get(sj); // held, in case the slots are gone when it plays
+          this._arcMove(tl, vi, () => this._posOr(sj, oj).x, () => this._posOr(sj, oj).y, t, DUR.big * 0.8, 0.35, EASE.spring);
+          this._arcMove(tl, vj, () => this._posOr(si, oi).x, () => this._posOr(si, oi).y, t + 2 * FR, DUR.big * 0.8, 0.35, EASE.spring);
           [arr.vals[i], arr.vals[j]] = [arr.vals[j], arr.vals[i]];
           return t + DUR.big;
         }
