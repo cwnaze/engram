@@ -151,6 +151,19 @@ Anthropic API if a key is set, else Claude Code:
 Code until its limit hits, then carries on with Codex, then Antigravity, and goes back to each one
 when its limit resets. A lesson only pauses when every backend is out.
 
+**Route each kind of work to its own models.** Every call belongs to one of three groups, and each
+group can have its own list (a group without one uses `ENGRAM_LLM`):
+
+| Group | Steps | Setting |
+|---|---|---|
+| video | outline, storyboard, repairs, visual review | `ENGRAM_LLM_VIDEO` |
+| writing | lesson text, worked problems, practice, unit exam | `ENGRAM_LLM_WRITING` |
+| checks | grading, read-throughs, pronunciation, small fix-ups | `ENGRAM_LLM_CHECKS` |
+
+For example, keep the storyboards on Claude and hand the rest to Gemini first:
+`ENGRAM_LLM_VIDEO=cli,agy`, `ENGRAM_LLM_WRITING=agy,cli`, `ENGRAM_LLM_CHECKS=agy,cli`.
+`data/usage.jsonl` records each call's step and model, so you can see where the usage goes.
+
 Each backend has a model per tier: the video outline (`plan`), the bulk of the writing (`bulk`), and
 small checks (`light`). Set them with `ENGRAM_CODEX_MODEL`, `ENGRAM_CODEX_MODEL_BULK`,
 `ENGRAM_CODEX_MODEL_LIGHT` (the same for `AGY` and `OPENAI`); blank uses the tool's own default.
