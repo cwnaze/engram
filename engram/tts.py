@@ -1032,22 +1032,56 @@ def render_qwen(lines: list[str], voice: str = "", gender: str = "female", log=N
         else:
             todo.append((resolved, text, out, side))
     CACHE.mkdir(parents=True, exist_ok=True)
-    made = failed = 0
-    for at in range(0, len(todo), QWEN_BATCH):
-        chunk = todo[at:at + QWEN_BATCH]
-        audios, rate = _qwen_batch([t for _, t, _, _ in chunk], chunk[0][0])
+    counts = {"made": 0, "failed": 0}
+
+    def render(chunk: list) -> None:
+        try:
+            audios, rate = _qwen_batch([t for _, t, _, _ in chunk], chunk[0][0])
+        except Exception as e:  # out of GPU memory (another app took some): free it, then halve the batch
+            if "out of memory" not in str(e).lower() or len(chunk) == 1:
+                raise
+            _free_gpu()
+            half = len(chunk) // 2
+            render(chunk[:half])
+            render(chunk[half:])
+            return
         for (_, _, out, side), audio in zip(chunk, audios):
             if not len(audio):
-                failed += 1  # left uncached: playback makes it live instead
+                counts["failed"] += 1  # left uncached: playback makes it live instead
                 continue
             tmp = out.with_suffix(".tmp.wav")
             _write_wav(tmp, audio, rate)
             tmp.replace(out)
             side.write_text(json.dumps({"starts": [], "duration": round(len(audio) / rate, 3)}), encoding="utf-8")
-            made += 1
+            counts["made"] += 1
+
+    for at in range(0, len(todo), QWEN_BATCH):
+        render(todo[at:at + QWEN_BATCH])
+        # every batch has different lengths, so PyTorch's pool of freed GPU memory kept growing (13 GB
+        # held for 2 GB in use after a lesson and a half); on Windows that spills into system RAM
+        _free_gpu()
         if log:
-            log(f"qwen: {made + failed}/{len(todo)} lines made")
-    return {"made": made, "already": cached_n, "failed": failed}
+            log(f"qwen: {counts['made'] + counts['failed']}/{len(todo)} lines made{_gpu_note()}")
+    return {"made": counts["made"], "already": cached_n, "failed": counts["failed"]}
+
+
+def _free_gpu() -> None:
+    if _qwen_backend() == "cuda":
+        import gc
+
+        import torch
+
+        gc.collect()
+        torch.cuda.empty_cache()
+
+
+def _gpu_note() -> str:
+    """GPU memory in use, for progress lines (a steady climb would show a leak)."""
+    if _qwen_backend() != "cuda":
+        return ""
+    import torch
+
+    return f" (GPU {torch.cuda.memory_allocated() / 2**30:.1f} GB in use, {torch.cuda.memory_reserved() / 2**30:.1f} GB held)"
 
 
 def _qwen_tts(text: str, voice: str, out: Path) -> dict:
