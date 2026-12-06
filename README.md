@@ -165,6 +165,8 @@ For example, keep the storyboards on Claude and hand the rest to Gemini first:
 `ENGRAM_LLM_VIDEO=cli,agy`, `ENGRAM_LLM_WRITING=agy,cli`, `ENGRAM_LLM_CHECKS=agy,cli`.
 Repairs are many short patches, so they can go to Gemini first too (`ENGRAM_LLM_REPAIR=agy,cli`)
 while the storyboard and the visual review (Antigravity can't see images) stay on Claude.
+`ENGRAM_MODEL_VIDEO` picks the Claude model for the outline, storyboard and visual review (for
+example `claude-opus-5-5`); without it they use `ENGRAM_MODEL_BULK`.
 `data/usage.jsonl` records each call's step and model, so you can see where the usage goes.
 Storyboard repairs are the biggest cost after the storyboard itself, and most come from the pacing
 check: `ENGRAM_WORD_GAP` (default 7) is the most spoken words allowed without something new on screen.

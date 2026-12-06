@@ -49,6 +49,7 @@ class Settings:
     # (pronunciation, read-throughs, grading) use these
     model_bulk: str
     model_light: str
+    model_video: str  # Claude model for outline/storyboard/visual review; "" = the tier's model
     # the other backends' models per tier ({"plan", "bulk", "light"}; "" = the tool's own default)
     codex_models: dict
     agy_models: dict
@@ -93,6 +94,7 @@ def load() -> Settings:
         cli_model=_env("ENGRAM_CLI_MODEL", "claude-opus-5-5"),
         model_bulk=_env("ENGRAM_MODEL_BULK", "claude-sonnet-5-5"),
         model_light=_env("ENGRAM_MODEL_LIGHT", "claude-haiku-4-5-20251001"),
+        model_video=_env("ENGRAM_MODEL_VIDEO"),
         codex_models=_tiers("CODEX", ""),
         agy_models=_tiers("AGY", "gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-hydrogen-medium"),
         openai_url=_env("ENGRAM_OPENAI_URL").rstrip("/"),

@@ -232,9 +232,12 @@ def backend_name(step: str | None = None) -> str:
         return next((n for n in names if _resting.get(n, now) <= now), names[0])
 
 
-def _model(backend: str, tier: str | None) -> str | None:
+def _model(backend: str, tier: str | None, step: str | None = None) -> str | None:
     t = tier if tier in ("bulk", "light") else "plan"
     if backend in ("api", "cli"):
+        # the video's own steps (not its repairs) can run on a stronger Claude: ENGRAM_MODEL_VIDEO
+        if settings.model_video and STEP_GROUP.get(step or "") == "video":
+            return settings.model_video
         return model_for(tier)
     table = {"codex": settings.codex_models, "agy": settings.agy_models, "openai": settings.openai_models}[backend]
     return table.get(t) or None
@@ -298,7 +301,7 @@ def _at_step(step: str | None):
 def complete(system: str, prompt: str, *, effort: str | None = None, max_tokens: int = 64000, tier: str | None = None,
              step: str | None = None) -> str:
     def call(backend: str) -> str:
-        model = _model(backend, tier)
+        model = _model(backend, tier, step)
         if backend == "api":
             return _complete_api(system, prompt, effort or settings.effort, max_tokens, model)
         if backend == "cli":
@@ -682,7 +685,7 @@ def complete_json_with_images(system: str, prompt: str, images: list[str], tier:
     ENGRAM_OPENAI_VISION says it sees)."""
 
     def call(backend: str) -> str:
-        model = _model(backend, tier)
+        model = _model(backend, tier, "review")
         if backend == "api":
             return _images_api(system, prompt, images, model)
         if backend == "cli":

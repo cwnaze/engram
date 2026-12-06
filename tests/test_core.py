@@ -800,6 +800,15 @@ def test_each_step_group_routes_to_its_own_backends(monkeypatch):
     assert llm.chain("latexify") == ["agy", "cli"] and llm.chain("repair") == ["cli"]  # repairs follow the video
 
 
+def test_video_steps_can_use_their_own_claude_model(monkeypatch):
+    llm = _backends(monkeypatch, "cli", model_bulk="sonnet", model_video="opus")
+    assert llm._model("cli", "bulk", "storyboard") == "opus" and llm._model("api", "bulk", "review") == "opus"
+    assert llm._model("cli", "bulk", "repair") == "sonnet" and llm._model("cli", "bulk", "lesson") == "sonnet"
+    assert llm._model("agy", "bulk", "storyboard") != "opus"  # Claude only
+    llm = _backends(monkeypatch, "cli", model_bulk="sonnet", model_video="")
+    assert llm._model("cli", "bulk", "storyboard") == "sonnet"
+
+
 def test_repairs_can_have_their_own_backends(monkeypatch):
     llm = _backends(monkeypatch, "cli", routes={"video": "cli", "repair": "agy,cli"})
     assert llm.chain("repair") == ["agy", "cli"] and llm.chain("storyboard") == ["cli"] and llm.chain("review") == ["cli"]
