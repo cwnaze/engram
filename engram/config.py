@@ -11,18 +11,41 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_VAULT = Path.home() / "Library/Mobile Documents/iCloud~md~obsidian/Documents/Notes"
 
 
-def _load_dotenv(path: Path) -> None:
+ENV_FILE = ROOT / ".env"
+# set in the shell that started engram: these win over .env, so the settings page can't change them
+SHELL_KEYS = frozenset(os.environ)
+
+
+def read_dotenv(path: Path | None = None) -> dict[str, str]:
+    path = path or ENV_FILE
+    out: dict[str, str] = {}
     if not path.exists():
-        return
+        return out
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
-        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+        out[key.strip()] = value.strip().strip('"').strip("'")
+    return out
 
 
-_load_dotenv(ROOT / ".env")
+_from_file: dict[str, str] = {}
+
+
+def _apply_dotenv() -> None:
+    """Put .env into the environment (under anything the shell set), dropping keys it no longer has."""
+    global _from_file
+    fresh = read_dotenv()
+    for key in set(_from_file) - set(fresh) - SHELL_KEYS:
+        os.environ.pop(key, None)
+    for key, value in fresh.items():
+        if key not in SHELL_KEYS:
+            os.environ[key] = value
+    _from_file = fresh
+
+
+_apply_dotenv()
 
 
 def _env(key: str, default: str = "") -> str:
@@ -130,3 +153,12 @@ def load() -> Settings:
 
 
 settings = load()
+
+
+def reload() -> None:
+    """Re-read .env and update `settings` in place, so every module that imported it sees the change.
+    Paths, host and port are read into module constants at import, so those still need a restart."""
+    _apply_dotenv()
+    fresh = load()
+    for name in fresh.__dataclass_fields__:
+        object.__setattr__(settings, name, getattr(fresh, name))

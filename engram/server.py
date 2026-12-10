@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
-from fastapi import Body, FastAPI, HTTPException
+from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
@@ -141,6 +141,48 @@ def status():
         "voice_options": {p: tts.voice_options(p) for p in ("voicestudio", "qwen") if p in tts.available()},
         "secretary": secretary.status(),
     }
+
+
+# ---------------------------------------------------------------- settings (.env)
+
+# loopback only: these read and write API keys, even if engram is served on the network
+_LOCAL = {"127.0.0.1", "::1", "localhost", "testclient"}
+
+
+def _local_only(request: Request) -> None:
+    if (request.client.host if request.client else "") not in _LOCAL:
+        raise HTTPException(403, "Settings can only be changed on the computer engram runs on")
+
+
+@app.get("/api/settings")
+def get_settings(request: Request):
+    from . import options
+
+    _local_only(request)
+    return options.describe()
+
+
+@app.post("/api/settings")
+def save_settings(request: Request, req: dict = Body()):
+    from . import options
+
+    _local_only(request)
+    try:
+        out = options.save(req.get("values") or {})
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {**options.describe(), **out}
+
+
+@app.post("/api/settings/elevenlabs/voices")
+def elevenlabs_voices(request: Request, req: dict = Body(default={})):
+    from . import options
+
+    _local_only(request)
+    try:
+        return {"voices": options.elevenlabs_voices(req.get("key") or "")}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 # ---------------------------------------------------------------- setup (vault profile)

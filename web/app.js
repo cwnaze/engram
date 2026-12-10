@@ -189,7 +189,8 @@ function renderStatus() {
     h("a", { class: "status-row", href: "#/setup", title: `${s.vault || "No vault yet"} · change how engram reads it` },
       h("span", { class: `dot ${s.vault_ok ? "ok" : "bad"}` }), h("span", { class: "truncate" }, s.setup ? "Set up your vault" : s.vault_ok ? s.vault_name : "Vault not found")),
     s.secretary?.connected ? h("div", { class: "status-row" }, h("span", { class: "dot ok" }), h("span", {}, "Secretary calendar")) : null,
-    h("div", { class: "status-row" }, h("span", { class: `dot ${s.llm !== "none" ? "ok" : "bad"}` }), h("span", {}, s.llm === "api" ? `Claude API · ${s.model}` : s.llm === "cli" ? "Claude Code (subscription)" : "No Claude backend")),
+    h("a", { class: "status-row", href: "#/settings", title: "Change the model backend in Settings" }, h("span", { class: `dot ${s.llm !== "none" ? "ok" : "bad"}` }), h("span", {}, s.llm === "api" ? `Claude API · ${s.model}` : s.llm === "cli" ? "Claude Code (subscription)" : s.llm === "none" ? "No model backend" : s.model)),
+    h("a", { class: "status-row settings-link", href: "#/settings" }, h("span", { class: "gear", "aria-hidden": "true" }, "⚙"), h("span", {}, "Settings")),
     h("label", { class: "status-row voice" }, h("span", {}, "Voice"), select),
     h("label", { class: "status-row voice" }, h("span", {}, "Theme"),
       h("select", { "aria-label": "Theme", onchange: (e) => { setVideoTheme(e.target.value); route(); } },
@@ -526,6 +527,165 @@ async function viewSetup() {
   }
 }
 
+// ---------------------------------------------------------------- settings
+
+// Everything engram reads from .env, editable here: voices and their keys, model backends, generation.
+// Saved to .env; most changes apply at once, the rest (marked) when engram restarts.
+async function viewSettings() {
+  let info;
+  try { info = await api("/api/settings"); } catch (e) { return setMain(h("p", { class: "error" }, e.message)); }
+  const here = location.hash;
+  const changes = new Map(); // key -> new value ("" removes it, so the default applies)
+  let elVoices = null; // the ElevenLabs account's voices, once loaded
+  const bar = h("div", { class: "settings-bar", hidden: true });
+
+  const original = (f) => f.kind === "secret" ? null : f.value;
+  function set(f, value) {
+    if (f.kind !== "secret" && value === original(f)) changes.delete(f.key); else changes.set(f.key, value);
+    drawBar();
+  }
+  function drawBar() {
+    bar.hidden = !changes.size;
+    bar.replaceChildren(
+      h("span", {}, `${changes.size} unsaved change${changes.size === 1 ? "" : "s"}`),
+      h("button", { class: "btn ghost small", onclick: () => draw() }, "Discard"),
+      h("button", { class: "btn primary small", onclick: save }, "Save"));
+  }
+
+  async function save(e) {
+    e.target.disabled = true;
+    const before = state.status.tts_default;
+    try {
+      const r = await api("/api/settings", { method: "POST", body: { values: Object.fromEntries(changes) } });
+      info = r;
+      state.status = await api("/api/status");
+      // a new key or a new default provider: switch the narrator to it, else the browser's old pick sticks
+      if (state.status.tts_default !== before || !state.status.tts.includes(narrator.provider)) {
+        narrator.provider = state.status.tts_default; safeSet("voice.provider", narrator.provider);
+        document.dispatchEvent(new CustomEvent("narratorchange"));
+      }
+      renderStatus();
+      toast(r.restart?.length ? `Saved. Restart engram to apply: ${r.restart.join(", ")}.` : "Saved.", r.restart?.length ? 6500 : 2500);
+      draw();
+    } catch (err) { toast(err.message, 6000); e.target.disabled = false; }
+  }
+
+  async function loadVoices(btn, out) {
+    btn.disabled = true; btn.textContent = "Checking…";
+    try {
+      elVoices = (await api("/api/settings/elevenlabs/voices", { method: "POST", body: { key: changes.get("ELEVENLABS_API_KEY") || "" } })).voices;
+      out.replaceChildren(h("span", { class: "dot ok" }), h("span", {}, `Connected · ${elVoices.length} voices`));
+      if (location.hash === here) draw(true); // keep what's typed, a new key included
+    } catch (err) {
+      out.replaceChildren(h("span", { class: "dot bad" }), h("span", {}, err.message));
+      btn.disabled = false; btn.textContent = "Check key and load voices";
+    }
+  }
+
+  let preview = null;
+  function play(url, btn) {
+    if (preview) { preview.pause(); preview = null; }
+    if (!url) return;
+    preview = new Audio(url); preview.play().catch(() => toast("Couldn't play that sample"));
+    btn?.blur();
+  }
+
+  function control(f) {
+    const locked = f.source === "shell";
+    const current = changes.has(f.key) ? changes.get(f.key) : f.value;
+    const id = `set-${f.key}`;
+    if (f.kind === "secret") {
+      const input = h("input", { id, class: "input mono", type: "password", autocomplete: "off", spellcheck: "false", disabled: locked,
+        placeholder: f.set ? `Saved (${f.hint}). Type to replace` : f.placeholder || "Not set",
+        value: changes.get(f.key) || "", oninput: (e) => e.target.value ? set(f, e.target.value) : (changes.delete(f.key), drawBar()) });
+      return h("div", { class: "row gap tight" }, input, f.set && !locked
+        ? h("button", { class: "btn ghost small", title: "Remove this key", onclick: () => { set(f, ""); input.value = ""; input.placeholder = "Will be removed when you save"; } }, "Remove") : null);
+    }
+    if (f.kind === "select") {
+      return h("select", { id, class: "input", disabled: locked, onchange: (e) => set(f, e.target.value === f.default && !f.value ? "" : e.target.value) },
+        f.options.map((o) => h("option", { value: o, selected: o === (current || f.default) }, o + (o === f.default ? " (default)" : ""))));
+    }
+    if (f.kind === "bool") {
+      const on = (current || f.default) === "true";
+      return h("input", { id, type: "checkbox", class: "toggle", checked: on, disabled: locked, onchange: (e) => set(f, e.target.checked ? "true" : "") });
+    }
+    if (f.kind === "elevenlabs-voice") {
+      const input = h("input", { id, class: "input mono", type: "text", spellcheck: "false", disabled: locked, placeholder: f.default,
+        value: current, oninput: (e) => set(f, e.target.value.trim()) });
+      if (!elVoices) return input;
+      const chosen = current || f.default;
+      const pick = h("select", { class: "input", disabled: locked, "aria-label": `${f.label} from your account`, onchange: (e) => {
+        input.value = e.target.value === f.default ? "" : e.target.value; set(f, input.value);
+        play(elVoices.find((v) => v.id === e.target.value)?.preview);
+      } },
+        elVoices.some((v) => v.id === chosen) ? null : h("option", { value: chosen, selected: true }, chosen),
+        ["cloned", "generated", "professional", "premade"].concat([...new Set(elVoices.map((v) => v.category))])
+          .filter((c, i, a) => a.indexOf(c) === i && elVoices.some((v) => v.category === c))
+          .map((c) => h("optgroup", { label: c === "premade" ? "ElevenLabs voices" : c[0].toUpperCase() + c.slice(1) },
+            elVoices.filter((v) => v.category === c).map((v) => h("option", { value: v.id, selected: v.id === chosen },
+              [v.name, v.labels.accent, v.labels.description || v.labels.descriptive].filter(Boolean).join(" · "))))));
+      const hear = h("button", { class: "ctl small", title: "Hear a sample", "aria-label": "Hear a sample",
+        onclick: (e) => play(elVoices.find((v) => v.id === pick.value)?.preview, e.currentTarget) }, "▶");
+      return h("div", { class: "row gap tight" }, pick, hear);
+    }
+    return h("input", { id, class: "input", type: "text",
+      inputmode: f.kind === "int" ? "numeric" : f.kind === "number" ? "decimal" : null, spellcheck: "false", disabled: locked,
+      placeholder: f.placeholder || f.default, value: current, oninput: (e) => set(f, e.target.value.trim()) });
+  }
+
+  function field(f) {
+    return h("div", { class: `setting${f.kind === "bool" ? " inline" : ""}` },
+      h("label", { class: "setting-label", for: `set-${f.key}` }, f.label,
+        f.restart ? h("span", { class: "setting-tag" }, "restart") : null,
+        f.source === "shell" ? h("span", { class: "setting-tag" }, "set in shell") : null),
+      control(f),
+      f.help ? h("p", { class: "muted small setting-help" }, f.help) : null);
+  }
+
+  function extras(s) {
+    const a = info.available;
+    if (s.id === "voice") {
+      return h("div", { class: "row gap wrap tight" }, h("span", { class: "muted small" }, "Ready here:"),
+        a.tts.map((p) => h("span", { class: `chip static${p === a.tts_default ? " active" : ""}` }, VOICE_NAMES[p]?.split(" (")[0] || p)));
+    }
+    if (s.id === "llm") {
+      return h("div", { class: "row gap wrap tight" }, h("span", { class: "muted small" }, "Installed or configured:"),
+        Object.entries(a.llm).map(([b, ok]) => h("span", { class: `chip static${b === a.llm_now ? " active" : ""}${ok ? "" : " off"}`,
+          title: ok ? (b === a.llm_now ? "In use now" : "Available") : "Not set up" }, b)));
+    }
+    if (s.id === "elevenlabs") {
+      const out = h("span", { class: "status-row small" });
+      if (elVoices) return h("div", { class: "row gap tight" }, h("span", { class: "status-row small" }, h("span", { class: "dot ok" }), h("span", {}, `Connected · ${elVoices.length} voices`)));
+      const btn = h("button", { class: "btn small", onclick: () => loadVoices(btn, out) }, "Check key and load voices");
+      return h("div", { class: "row gap tight" }, btn, out);
+    }
+    return null;
+  }
+
+  function draw(keep = false) {
+    if (!keep) changes.clear();
+    setMain(h("section", { class: "lesson settings-view" },
+      h("header", { class: "lesson-head" }, h("div", {},
+        h("div", { class: "eyebrow" }, "engram"),
+        h("h1", { class: "display sm" }, "Settings"),
+        h("p", { class: "muted" }, "Voices, AI models and everything else engram can be set up with. Saved to ", h("code", {}, info.env_file),
+          "; most changes apply right away."))),
+      h("nav", { class: "settings-toc row gap wrap" }, info.sections.map((s) => h("a", { class: "chip", href: `#/settings`, onclick: (e) => {
+        e.preventDefault(); document.getElementById(`sec-${s.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      } }, s.title)), h("a", { class: "chip", href: "#/setup" }, "Vault ↗")),
+      info.sections.map((s) => h("div", { class: "panel settings-section", id: `sec-${s.id}` },
+        h("div", { class: "settings-head" }, h("h3", {}, s.title),
+          s.link ? h("a", { class: "small", href: s.link, target: "_blank", rel: "noopener" }, s.id === "elevenlabs" ? "Get an API key ↗" : "Website ↗") : null),
+        s.intro ? h("p", { class: "muted small" }, s.intro) : null,
+        extras(s),
+        h("div", { class: "settings-grid" }, s.fields.map(field)))),
+      bar));
+    drawBar();
+  }
+  draw();
+  cleanup = () => { if (preview) preview.pause(); };
+}
+
 // ---------------------------------------------------------------- routing
 
 function route() {
@@ -536,6 +696,7 @@ function route() {
   if (parts[0] === "note" && parts[1]) return viewNote(parts.slice(1).join("/"));
   if (parts[0] === "lesson" && parts[1]) return viewLesson(parts[1], parts[2] || "", parts[3] === "in" ? { planId: parts[4], sid: parts[5] } : null);
   if (parts[0] === "review") return viewReview();
+  if (parts[0] === "settings") return viewSettings();
   if (parts[0] === "setup" || state.status?.setup) return viewSetup();
   if (parts[0] === "plan" && parts[1]) return viewPlan(parts[1]);
   if (parts[0] === "session" && parts[1] && parts[2]) return viewSession(parts[1], parts[2]);
