@@ -492,7 +492,8 @@ async function viewSetup() {
   const vaultEl = h("div", { class: "panel setup-step" });
   const includeEl = h("div", { class: "panel setup-step", id: "setup-include" });
   const rulesEl = h("div", { class: "panel setup-step", id: "setup-rules" });
-  const bar = h("div", { class: "settings-bar setup-bar", hidden: true });
+  const finish = h("div", { class: "setup-finish" }); // first run: the one button that finishes setup; after, save status
+  let rulesOpen = false;
   const live = { lecture: h("div", { class: "pattern-examples" }), unit: h("div", { class: "pattern-examples" }) };
 
   // ---- step 1: the vault
@@ -551,6 +552,7 @@ async function viewSetup() {
         const r = await api("/api/setup/preview", { method: "POST", body: { profile } });
         if (n !== seq || location.hash !== here) return;
         pv = fill(r.preview); drawInclude(); drawExamples();
+        if (!first) await persist(); // once a vault is set up, changes save as they're made
       } catch (e) { toast(e.message); }
     }, 250);
   }
@@ -600,57 +602,68 @@ async function viewSetup() {
   }
 
   // ---- step 3: how the vault is organized, as controls rather than rules to type
+  // step 3, folded away by default: most vaults never need it. Closed, it says in one line what
+  // engram found; open, each rule is a label and its control, nothing else.
   function drawRules() {
-    if (phase !== "ready" || !pv) return placeholder(rulesEl, 3, "How your notes are organized", "How engram finds courses, hubs, units and lectures, as settings you can adjust.");
+    if (phase !== "ready" || !pv) return placeholder(rulesEl, 3, "How engram reads your vault", "How it finds courses, hubs, units and lectures.");
     rulesEl.classList.remove("locked");
     const keys = pv.keys.map((k) => k.key);
     const types = pv.types.map((t) => t.value);
     const set = (k) => (v) => { profile[k] = v; changed(); };
-    rulesEl.replaceChildren(
-      stepHead(3, "How your notes are organized", profile.explanation || "engram worked these out from your vault. Change anything that's off; the counts above update as you go."),
-      ruleGroup("Grouping", "What makes a course or project.",
-        rule("Group notes by", "The first of these frontmatter fields a note has names its group. Order matters: an earlier field wins.",
-          chips(profile.group_keys, set("group_keys"), keys, "Add a field")),
-        rule("Otherwise, group by", "For notes without any of those fields.",
-          h("select", { class: "input", onchange: (e) => set("group_fallback")(e.target.value) },
-            [["folder", "Their top-level folder"], ...keys.filter((k) => k !== "folder").map((k) => [k, `The “${k}” field`])]
+    const list = (a) => a.length > 2 ? `${a.slice(0, 2).join(", ")} and ${a.length - 2} more` : a.join(" and ");
+    const gist = [profile.group_keys.length ? `Grouped by ${list(profile.group_keys)}` : `Grouped by ${profile.group_fallback === "folder" ? "folder" : profile.group_fallback}`,
+      profile.hub_types.length ? `hubs have type ${list(profile.hub_types)}` : "no hub type"].join(" · ");
+    const fold = h("details", { class: "rules-fold", ontoggle: (e) => { rulesOpen = e.target.open; } },
+      h("summary", {}, stepHead(3, "How engram reads your vault", gist), h("span", { class: "fold-hint" }, "Adjust")),
+      h("div", { class: "rules-body" },
+        profile.explanation ? h("p", { class: "muted small rules-explain" }, profile.explanation) : null,
+        ruleGroup("Courses and projects",
+          rule("Group notes by", "First field a note has wins", chips(profile.group_keys, set("group_keys"), keys, "Add a field")),
+          rule("Otherwise by", "", h("select", { class: "input", onchange: (e) => set("group_fallback")(e.target.value) },
+            [["folder", "Top-level folder"], ...keys.filter((k) => k !== "folder").map((k) => [k, `The “${k}” field`])]
               .map(([v, l]) => h("option", { value: v, selected: v === profile.group_fallback }, l))))),
-      ruleGroup("Hubs", "A hub is a note that lists a course's units, like a table of contents.",
-        rule("Note type field", "The frontmatter field that says what kind of note it is.",
-          h("select", { class: "input", onchange: (e) => { set("type_key")(e.target.value); } },
+        ruleGroup("Hubs",
+          rule("Note type field", "", h("select", { class: "input", onchange: (e) => set("type_key")(e.target.value) },
             h("option", { value: "", selected: !profile.type_key }, "None"),
             [...new Set([profile.type_key, ...keys].filter(Boolean))].map((k) => h("option", { value: k, selected: k === profile.type_key }, k)))),
-        rule("Hub notes have type", "", chips(profile.hub_types, set("hub_types"), types, "Add a type")),
-        toggleRule("A note named like its folder is that folder's hub", profile.folder_hubs, set("folder_hubs"))),
-      ruleGroup("Units and lectures", "How a course breaks into units, and a note into lectures.",
-        rule("Unit headings in a hub start with", "Each such heading starts a unit; the notes linked under it are its lessons.",
-          pattern(profile.unit_heading, set("unit_heading"), live.unit)),
-        toggleRule("No unit headings? Use the hub folder's sub-folders as units", profile.unit_folders, set("unit_folders")),
-        rule("Lecture headings in a note start with", "A note with two or more of these ## headings is split into one lesson per lecture.",
-          pattern(profile.lecture_heading, set("lecture_heading"), live.lecture))),
-      ruleGroup("Leave out", "What engram never shows or sends to the model.",
-        rule("Notes of type", "", chips(profile.hidden_types, set("hidden_types"), types, "Add a type")),
-        rule("Headings that aren't material", "Left out of a note's sections.", chips(profile.ignore_sections, set("ignore_sections"), ["related", "references", "attachment", "formulas", "see also"], "Add a heading")),
-        rule("Cut from what the model reads", "This ## heading and everything after it.", chips(profile.strip_sections, set("strip_sections"), ["Attachment", "Related", "References"], "Add a heading"))));
+          rule("Hub types", "", chips(profile.hub_types, set("hub_types"), types, "Add a type")),
+          toggleRule("A note named like its folder is that folder's hub", profile.folder_hubs, set("folder_hubs"))),
+        ruleGroup("Units and lectures",
+          rule("Unit headings", "In a hub", pattern(profile.unit_heading, set("unit_heading"), live.unit)),
+          toggleRule("No unit headings: use sub-folders as units", profile.unit_folders, set("unit_folders")),
+          rule("Lecture headings", "Splits a note into lessons", pattern(profile.lecture_heading, set("lecture_heading"), live.lecture))),
+        ruleGroup("Leave out",
+          rule("Note types", "", chips(profile.hidden_types, set("hidden_types"), types, "Add a type")),
+          rule("Headings", "Not material", chips(profile.ignore_sections, set("ignore_sections"), ["related", "references", "attachment", "formulas", "see also"], "Add a heading")),
+          rule("Cut for the model", "This heading and after", chips(profile.strip_sections, set("strip_sections"), ["Attachment", "Related", "References"], "Add a heading")))));
+    fold.open = rulesOpen;
+    rulesEl.replaceChildren(fold);
     drawExamples();
   }
 
   function drawExamples() {
     if (!pv) return;
     const show = (el, list, none) => el.replaceChildren(...(list.length
-      ? [h("span", { class: "muted small" }, "Matches in your vault:"), ...list.map((t) => h("span", { class: "example" }, t))]
+      ? [h("span", { class: "muted small" }, "Matches"), ...list.slice(0, 3).map((t) => h("span", { class: "example", title: t }, t))]
       : [h("span", { class: "muted small" }, none)]));
     show(live.unit, pv.unit_examples, "No hub headings match yet.");
     show(live.lecture, pv.lecture_examples, "No note headings match yet.");
   }
 
   function drawBar() {
-    bar.hidden = phase !== "ready" || !profile || !pv;
-    bar.classList.toggle("dirty", !first && dirty);
-    bar.replaceChildren(...[
-      h("span", {}, first ? "Next: pick a narrator voice and check the model" : dirty ? "Unsaved changes" : "Saved"),
-      !first && dirty ? h("button", { class: "btn ghost small", onclick: () => viewSetup() }, "Discard") : null,
-      h("button", { class: "btn primary small", disabled: !first && !dirty, onclick: save }, first ? "Use this vault" : "Save")].filter(Boolean));
+    const ready = phase === "ready" && profile && pv;
+    if (!first) { finish.replaceChildren(); return; }
+    finish.replaceChildren(...(ready ? [
+      h("button", { class: "btn primary", onclick: save }, "Use this vault"),
+      h("span", { class: "muted small" }, "Next, pick a narrator voice and a model.")] : []));
+  }
+
+  let saving = Promise.resolve();
+  function persist() {
+    saving = saving.then(() => api("/api/setup/save", { method: "POST", body: { profile } }))
+      .then(async () => { dirty = false; await loadTree(); })
+      .catch((e) => toast(`Couldn't save: ${e.message}`, 6000));
+    return saving;
   }
 
   async function save(e) {
@@ -660,8 +673,8 @@ async function viewSetup() {
       state.status = await api("/api/status"); renderStatus();
       await loadTree(); await loadLessons();
       dirty = false;
-      if (first) { toast("Vault set up. Now pick a narrator voice and check the model.", 4200); location.hash = "#/settings"; }
-      else { toast("Saved."); drawBar(); }
+      toast("Vault set up. Now pick a narrator voice and a model.", 4200);
+      location.hash = "#/settings";
     } catch (err) { toast(err.message); e.target.disabled = false; }
   }
 
@@ -669,10 +682,10 @@ async function viewSetup() {
 
   setMain(h("section", { class: "lesson setup-view" },
     h("header", { class: "lesson-head" }, h("div", {},
-      h("div", { class: "eyebrow" }, first ? "Welcome to engram" : "Vault"),
       h("h1", { class: "display sm" }, first ? "Set up your vault" : "Your vault"),
-      h("p", { class: "muted" }, "engram turns your Obsidian notes into lessons, organized the way you already organize them: your courses or projects, the hub notes that list their units, and the lectures inside them."))),
-    vaultEl, includeEl, rulesEl, bar));
+      h("p", { class: "muted" }, first ? "engram turns your Obsidian notes into lessons, organized the way you already organize them."
+        : "Changes save as you make them."))),
+    vaultEl, includeEl, rulesEl, finish));
   drawAll();
   if (profile) {
     try { const r = await api("/api/setup/preview", { method: "POST", body: { profile } }); pv = fill(r.preview); profile = r.profile; phase = "ready"; }
@@ -692,14 +705,15 @@ function stepHead(n, title, text) {
   return h("div", { class: "step-head" }, h("span", { class: "step-num", "aria-hidden": "true" }, n),
     h("div", {}, h("h3", {}, title), text ? h("p", { class: "muted small" }, text) : null));
 }
-function ruleGroup(title, text, ...rules) {
-  return h("fieldset", { class: "rule-group" }, h("legend", {}, title), text ? h("p", { class: "muted small rule-intro" }, text) : null, ...rules);
+function ruleGroup(title, ...rules) {
+  return h("fieldset", { class: "rule-group" }, h("legend", {}, title), ...rules);
 }
 function rule(label, help, control) {
   return h("div", { class: "rule" }, h("div", { class: "rule-label" }, h("span", {}, label), help ? h("span", { class: "muted small" }, help) : null), control);
 }
 function toggleRule(label, on, onChange) {
-  return h("label", { class: "rule rule-toggle" }, h("input", { type: "checkbox", class: "toggle", checked: !!on, onchange: (e) => onChange(e.target.checked) }), h("span", {}, label));
+  return h("label", { class: "rule rule-toggle" }, h("span", { "aria-hidden": "true" }),
+    h("span", { class: "rule-check" }, h("input", { type: "checkbox", class: "toggle", checked: !!on, onchange: (e) => onChange(e.target.checked) }), h("span", {}, label)));
 }
 
 // An editable list of chips: remove with ×, add by typing (Enter or comma) or from the suggestions
@@ -769,33 +783,23 @@ function pattern(src, onChange, examples) {
 
 // Everything engram reads from .env, editable here: voices and their keys, model backends, generation.
 // Saved to .env; most changes apply at once, the rest (marked) when engram restarts.
+const PLAY_ICON = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5.2v9.6a.6.6 0 0 0 .9.5l7.4-4.8a.6.6 0 0 0 0-1L7.9 4.7a.6.6 0 0 0-.9.5z"/></svg>';
+
 async function viewSettings() {
   let info;
   try { info = await api("/api/settings"); } catch (e) { return setMain(h("p", { class: "error" }, e.message)); }
   const here = location.hash;
-  const changes = new Map(); // key -> new value ("" removes it, so the default applies)
   let elVoices = null; // the ElevenLabs account's voices, once loaded
-  const bar = h("div", { class: "settings-bar", hidden: true });
+  const panels = new Map(); // section id -> its panel, redrawn alone after a save
 
-  const original = (f) => f.kind === "secret" ? null : f.value;
-  function set(f, value) {
-    if (f.kind !== "secret" && value === original(f)) changes.delete(f.key); else changes.set(f.key, value);
-    drawBar();
-  }
-  function drawBar() {
-    bar.hidden = !changes.size;
-    bar.classList.add("dirty");
-    bar.replaceChildren(
-      h("span", {}, `${changes.size} unsaved change${changes.size === 1 ? "" : "s"}`),
-      h("button", { class: "btn ghost small", onclick: () => draw() }, "Discard"),
-      h("button", { class: "btn primary small", onclick: save }, "Save"));
-  }
-
-  async function save(e) {
-    e.target.disabled = true;
+  // Each field saves on its own when it changes (a typed value once you leave it or press Enter);
+  // only the section it's in redraws, with the field marked saved.
+  async function set(f, value) {
+    if (f.kind !== "secret" && value === (f.value || "")) return;
     const before = state.status.tts_default;
+    const focus = document.activeElement?.id;
     try {
-      const r = await api("/api/settings", { method: "POST", body: { values: Object.fromEntries(changes) } });
+      const r = await api("/api/settings", { method: "POST", body: { values: { [f.key]: value } } });
       info = r;
       state.status = await api("/api/status");
       // a new key or a new default provider: switch the narrator to it, else the browser's old pick sticks
@@ -804,17 +808,24 @@ async function viewSettings() {
         document.dispatchEvent(new CustomEvent("narratorchange"));
       }
       renderStatus();
-      toast(r.restart?.length ? `Saved. Restart engram to apply: ${r.restart.join(", ")}.` : "Saved.", r.restart?.length ? 6500 : 2500);
-      draw();
-    } catch (err) { toast(err.message, 6000); e.target.disabled = false; }
+      if (r.restart?.length) toast(`Saved. Restart engram to apply ${r.restart.join(", ")}.`, 6000);
+      if (location.hash !== here) return;
+      const sec = info.sections.find((x) => x.fields.some((y) => y.key === f.key));
+      const old = panels.get(sec.id), fresh = section(sec, f.key);
+      old.replaceWith(fresh); panels.set(sec.id, fresh);
+      if (focus) document.getElementById(focus)?.focus();
+    } catch (err) {
+      toast(err.message, 6000);
+      document.getElementById(`set-${f.key}`)?.classList.add("bad");
+    }
   }
 
   async function loadVoices(btn, out) {
     btn.disabled = true; btn.textContent = "Checking…";
     try {
-      elVoices = (await api("/api/settings/elevenlabs/voices", { method: "POST", body: { key: changes.get("ELEVENLABS_API_KEY") || "" } })).voices;
+      elVoices = (await api("/api/settings/elevenlabs/voices", { method: "POST", body: { key: document.getElementById("set-ELEVENLABS_API_KEY")?.value || "" } })).voices;
       out.replaceChildren(h("span", { class: "dot ok" }), h("span", {}, `Connected · ${elVoices.length} voices`));
-      if (location.hash === here) draw(true); // keep what's typed, a new key included
+      if (location.hash === here) { const sec = info.sections.find((x) => x.id === "elevenlabs"), fresh = section(sec); panels.get("elevenlabs").replaceWith(fresh); panels.set("elevenlabs", fresh); }
     } catch (err) {
       out.replaceChildren(h("span", { class: "dot bad" }), h("span", {}, err.message));
       btn.disabled = false; btn.textContent = "Check key and load voices";
@@ -831,17 +842,17 @@ async function viewSettings() {
 
   function control(f) {
     const locked = f.source === "shell";
-    const current = changes.has(f.key) ? changes.get(f.key) : f.value;
+    const current = f.value;
     const id = `set-${f.key}`;
     if (f.kind === "secret") {
       const input = h("input", { id, class: "input mono", type: "password", autocomplete: "off", spellcheck: "false", disabled: locked,
-        placeholder: f.set ? `Saved (${f.hint}). Type to replace` : f.placeholder || "Not set",
-        value: changes.get(f.key) || "", oninput: (e) => e.target.value ? set(f, e.target.value) : (changes.delete(f.key), drawBar()) });
+        placeholder: f.set ? `Saved, ending ${f.hint.replace("…", "")}. Paste a new one to replace it` : f.placeholder || "Not set",
+        onchange: (e) => { if (e.target.value.trim()) set(f, e.target.value.trim()); } });
       return h("div", { class: "row gap tight" }, input, f.set && !locked
-        ? h("button", { class: "btn ghost small", title: "Remove this key", onclick: () => { set(f, ""); input.value = ""; input.placeholder = "Will be removed when you save"; } }, "Remove") : null);
+        ? h("button", { class: "btn ghost small", title: "Remove this key", onclick: () => set(f, "") }, "Remove") : null);
     }
     if (f.kind === "select") {
-      return h("select", { id, class: "input", disabled: locked, onchange: (e) => set(f, e.target.value === f.default && !f.value ? "" : e.target.value) },
+      return h("select", { id, class: "input", disabled: locked, onchange: (e) => set(f, e.target.value === f.default ? "" : e.target.value) },
         f.options.map((o) => h("option", { value: o, selected: o === (current || f.default) }, o + (o === f.default ? " (default)" : ""))));
     }
     if (f.kind === "bool") {
@@ -850,11 +861,11 @@ async function viewSettings() {
     }
     if (f.kind === "elevenlabs-voice") {
       const input = h("input", { id, class: "input mono", type: "text", spellcheck: "false", disabled: locked, placeholder: f.default,
-        value: current, oninput: (e) => set(f, e.target.value.trim()) });
+        value: current, onchange: (e) => set(f, e.target.value.trim()) });
       if (!elVoices) return input;
       const chosen = current || f.default;
       const pick = h("select", { class: "input", disabled: locked, "aria-label": `${f.label} from your account`, onchange: (e) => {
-        input.value = e.target.value === f.default ? "" : e.target.value; set(f, input.value);
+        set(f, e.target.value === f.default ? "" : e.target.value);
         play(elVoices.find((v) => v.id === e.target.value)?.preview);
       } },
         elVoices.some((v) => v.id === chosen) ? null : h("option", { value: chosen, selected: true }, chosen),
@@ -863,18 +874,20 @@ async function viewSettings() {
           .map((c) => h("optgroup", { label: c === "premade" ? "ElevenLabs voices" : c[0].toUpperCase() + c.slice(1) },
             elVoices.filter((v) => v.category === c).map((v) => h("option", { value: v.id, selected: v.id === chosen },
               [v.name, v.labels.accent, v.labels.description || v.labels.descriptive].filter(Boolean).join(" · "))))));
-      const hear = h("button", { class: "ctl small", title: "Hear a sample", "aria-label": "Hear a sample",
-        onclick: (e) => play(elVoices.find((v) => v.id === pick.value)?.preview, e.currentTarget) }, "▶");
+      const hear = h("button", { class: "icon-btn", title: "Hear a sample", "aria-label": "Hear a sample", html: PLAY_ICON,
+        onclick: (e) => play(elVoices.find((v) => v.id === pick.value)?.preview, e.currentTarget) });
       return h("div", { class: "row gap tight" }, pick, hear);
     }
     return h("input", { id, class: "input", type: "text",
       inputmode: f.kind === "int" ? "numeric" : f.kind === "number" ? "decimal" : null, spellcheck: "false", disabled: locked,
-      placeholder: f.placeholder || f.default, value: current, oninput: (e) => set(f, e.target.value.trim()) });
+      placeholder: f.placeholder || f.default, value: current, onchange: (e) => set(f, e.target.value.trim()),
+      onkeydown: (e) => { if (e.key === "Enter") e.target.blur(); } });
   }
 
-  function field(f) {
+  function field(f, saved) {
     return h("div", { class: `setting${f.kind === "bool" ? " inline" : ""}` },
       h("label", { class: "setting-label", for: `set-${f.key}` }, f.label,
+        saved === f.key ? h("span", { class: "setting-saved", role: "status" }, "Saved") : null,
         f.restart ? h("span", { class: "setting-tag" }, "restart") : null,
         f.source === "shell" ? h("span", { class: "setting-tag" }, "set in shell") : null),
       control(f),
@@ -901,25 +914,26 @@ async function viewSettings() {
     return null;
   }
 
-  function draw(keep = false) {
-    if (!keep) changes.clear();
+  function section(s, saved) {
+    return h("div", { class: "panel settings-section", id: `sec-${s.id}` },
+      h("div", { class: "settings-head" }, h("h3", {}, s.title),
+        s.link ? h("a", { class: "small", href: s.link, target: "_blank", rel: "noopener" }, s.id === "elevenlabs" ? "Get an API key" : "Website") : null),
+      s.intro ? h("p", { class: "muted small" }, s.intro) : null,
+      extras(s),
+      h("div", { class: "settings-grid" }, s.fields.map((f) => field(f, saved))));
+  }
+
+  function draw() {
+    panels.clear();
+    const list = info.sections.map((s) => { const el = section(s); panels.set(s.id, el); return el; });
     setMain(h("section", { class: "lesson settings-view" },
       h("header", { class: "lesson-head" }, h("div", {},
-        h("div", { class: "eyebrow" }, "engram"),
         h("h1", { class: "display sm" }, "Settings"),
-        h("p", { class: "muted" }, "Voices, AI models and everything else engram can be set up with. Saved to ", h("code", {}, info.env_file),
-          "; most changes apply right away."))),
+        h("p", { class: "muted" }, "Voices, AI models and everything else engram can be set up with. Each change saves as you make it, to ", h("code", {}, info.env_file), "."))),
       h("nav", { class: "settings-toc row gap wrap" }, info.sections.map((s) => h("a", { class: "chip", href: `#/settings`, onclick: (e) => {
         e.preventDefault(); document.getElementById(`sec-${s.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
-      } }, s.title)), h("a", { class: "chip", href: "#/setup" }, "Vault ↗")),
-      info.sections.map((s) => h("div", { class: "panel settings-section", id: `sec-${s.id}` },
-        h("div", { class: "settings-head" }, h("h3", {}, s.title),
-          s.link ? h("a", { class: "small", href: s.link, target: "_blank", rel: "noopener" }, s.id === "elevenlabs" ? "Get an API key ↗" : "Website ↗") : null),
-        s.intro ? h("p", { class: "muted small" }, s.intro) : null,
-        extras(s),
-        h("div", { class: "settings-grid" }, s.fields.map(field)))),
-      bar));
-    drawBar();
+      } }, s.title)), h("a", { class: "chip", href: "#/setup" }, "Vault")),
+      list));
   }
   draw();
   cleanup = () => { if (preview) preview.pause(); };

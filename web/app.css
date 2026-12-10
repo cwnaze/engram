@@ -836,23 +836,6 @@ a.status-row:hover { background: var(--card); }
 .setting .row.tight .input { flex: 1; min-width: 0; }
 .chip.static { cursor: default; }
 .chip.off { opacity: .45; text-decoration: line-through; }
-/* floats over the page: the sidebar's surface (one tone off the panels) with a hairline edge and a
-   real drop shadow, so it reads as a layer above them in every theme; a gold dot marks unsaved work */
-.settings-bar {
-  position: sticky; bottom: 16px; z-index: 10; max-width: 860px; margin-top: 24px; display: flex; align-items: center; gap: 8px;
-  padding: 8px 8px 8px 18px; border-radius: var(--radius); background: var(--paper-2); border: 1px solid var(--line); color: var(--ink);
-  box-shadow: 0 12px 28px -10px rgb(0 0 0 / 40%), 0 2px 6px -2px rgb(0 0 0 / 18%); font-size: 14px; font-weight: 600;
-  animation: bar-in .4s var(--out);
-}
-.settings-bar.dirty span::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 10px; border-radius: 50%; background: var(--gold); vertical-align: 1px; }
-.settings-bar .btn { box-shadow: none; }
-.settings-bar .btn.ghost { background: transparent; border-color: transparent; color: var(--ink-2); }
-.settings-bar .btn.ghost:hover:not(:disabled) { color: var(--ink); background: var(--card); transform: none; }
-.settings-bar .btn.primary:disabled { opacity: .45; }
-@keyframes bar-in { from { opacity: 0; transform: translateY(10px); } }
-@media (prefers-reduced-motion: reduce) { .settings-bar { animation: none; } }
-.settings-bar[hidden] { display: none; }
-.settings-bar span { margin-right: auto; }
 @media (max-width: 640px) { .settings-grid { grid-template-columns: 1fr; } }
 
 /* ---------------------------------------------------------------- vault setup */
@@ -890,14 +873,6 @@ a.status-row:hover { background: var(--card); }
 .folder-chip { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 6px 12px 6px 9px; border-radius: 99px; border: 1px solid var(--line); cursor: pointer; font-size: 13.5px; font-weight: 600; transition: opacity .15s; }
 .folder-chip.off { opacity: .5; }
 .toggle { width: 18px; height: 18px; flex: none; accent-color: var(--accent); cursor: pointer; }
-.rule-group { border: 0; border-top: 1px solid var(--line); margin: 4px 0 0; padding: 16px 0 0; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-.rule-group legend { font: 600 15px var(--display); padding: 0 10px 0 0; }
-.rule-intro { margin: -8px 0 0; }
-.rule { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
-.rule-label { display: flex; flex-direction: column; gap: 1px; font-weight: 650; font-size: 14px; }
-.rule-label .muted { font-weight: 400; }
-.rule .input { max-width: 420px; }
-.rule-toggle { flex-direction: row; align-items: center; gap: 10px; font-size: 14px; cursor: pointer; display: flex; }
 .chips-edit { display: flex; flex-direction: column; gap: 6px; }
 .chips-box { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 42px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); cursor: text; transition: border-color .15s, box-shadow .15s; }
 .chips-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
@@ -905,7 +880,6 @@ a.status-row:hover { background: var(--card); }
 .chip-tag button { border: 0; background: none; color: var(--ink-3); cursor: pointer; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 15px; line-height: 1; }
 .chip-tag button:hover { background: var(--line); color: var(--ink); }
 .chip-input { flex: 1; min-width: 110px; border: 0; outline: none; background: none; padding: 4px; font: inherit; font-size: 13.5px; color: var(--ink); }
-.chip-suggest { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip-add { border: 1px dashed var(--line); background: none; color: var(--ink-2); border-radius: 99px; padding: 2px 10px; font-size: 12.5px; cursor: pointer; }
 .chip-add:hover { border-color: var(--accent); color: var(--accent); }
 .pattern { display: flex; flex-direction: column; gap: 8px; }
@@ -926,3 +900,33 @@ a.status-row:hover { background: var(--card); }
 .setup-loading p { margin: 2px 0 0; }
 .error-text { color: var(--bad); margin: 0 0 0 44px; }
 @media (max-width: 640px) { .vault-chosen { flex-wrap: wrap; } .vault-chosen .vault-text { flex-basis: calc(100% - 50px); } .setup-loading { padding-left: 0; } .error-text { margin-left: 0; } }
+
+/* step 3, folded: one line of what engram found; open, a label column and a control column */
+.setup-finish { max-width: 860px; margin-top: 22px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.setup-finish:empty { display: none; }
+.rules-fold > summary { list-style: none; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; cursor: pointer; border-radius: 10px; }
+.rules-fold > summary::-webkit-details-marker { display: none; }
+.rules-fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+.fold-hint { flex: none; display: inline-flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.fold-hint::after { content: ""; width: 7px; height: 7px; border-right: 1.6px solid currentColor; border-bottom: 1.6px solid currentColor; transform: translateY(-2px) rotate(45deg); transition: transform .2s var(--out); }
+.rules-fold[open] .fold-hint::after { transform: translateY(1px) rotate(-135deg); }
+.rules-fold > summary:hover .fold-hint { color: var(--ink); }
+.rules-body { margin: 18px 0 0 44px; display: flex; flex-direction: column; gap: 26px; }
+.rules-explain { margin: 0; max-width: 68ch; }
+.rule-group { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; }
+.rule-group legend { padding: 0 0 8px; font-size: 13px; font-weight: 700; color: var(--ink); }
+.rule { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 16px; align-items: start; padding: 12px 0; border-top: 1px solid var(--line); min-width: 0; }
+.rule-label { display: flex; flex-direction: column; gap: 2px; padding-top: 8px; font-size: 13.5px; font-weight: 600; color: var(--ink-2); }
+.rule-label .muted { font-weight: 400; font-size: 12.5px; }
+.rule .input { max-width: 340px; }
+.rule-toggle { cursor: pointer; }
+.rule-check { display: flex; align-items: center; gap: 10px; font-size: 13.5px; }
+.chip-suggest { display: none; flex-wrap: wrap; gap: 6px; }
+.chips-edit:focus-within .chip-suggest { display: flex; }
+.pattern .linkish { visibility: hidden; }
+.pattern:hover .linkish, .pattern:focus-within .linkish { visibility: visible; }
+.example { max-width: 26ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.setting-saved { font-size: 11.5px; font-weight: 700; color: var(--teal); animation: saved-fade 2.4s var(--out) forwards; }
+@keyframes saved-fade { 0%, 60% { opacity: 1; } 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .setting-saved { animation: none; } }
+@media (max-width: 640px) { .rules-body { margin-left: 0; } .rule { grid-template-columns: 1fr; gap: 6px; } .rule-label { padding-top: 0; } .rule-toggle > span:first-child { display: none; } }
