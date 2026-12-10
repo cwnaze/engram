@@ -1081,11 +1081,11 @@ function viewHome() {
 
 function lessonCard(l) {
   return h("a", { class: "lesson-card", href: `#/lesson/${l.id}` },
-    h("strong", {}, l.title), h("span", { class: "muted" }, l.summary),
+    h("strong", {}, l.title), h("span", { class: "muted card-summary" }, l.summary),
     h("span", { class: "card-foot" },
-      h("span", { class: "pips" }, PHASES.map((p) => h("i", { class: l.done.includes(p.key) ? "on" : "" }))),
-      l.srs?.due ? h("span", { class: "badge" }, `${l.srs.due} due`) : null,
-      l.source_note ? h("span", { class: "muted small truncate" }, l.source_note) : null));
+      l.youtube ? h("span", { class: "yt-tag" }, "YouTube") : progressRing(PHASES.filter((p) => l.done.includes(p.key)).length),
+      h("span", { class: "muted small truncate card-source", title: l.source_note || "" }, l.source_note || ""),
+      l.srs?.due ? h("span", { class: "due-pill", title: `${l.srs.due} review card${l.srs.due === 1 ? "" : "s"} due` }, `${l.srs.due} due`) : null));
 }
 
 // ---------------------------------------------------------------- note → lesson

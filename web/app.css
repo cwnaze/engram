@@ -190,7 +190,10 @@ a.foot-dot:hover { color: var(--ink); }
 .lesson-card { background: var(--card); border-radius: var(--radius); padding: 16px; box-shadow: var(--shadow); text-decoration: none; display: flex; flex-direction: column; gap: 6px; transition: transform .2s var(--out); }
 .lesson-card:hover { transform: translateY(-2px); }
 .lesson-card .muted { font-size: 14px; }
-.card-foot { display: flex; align-items: center; gap: 10px; margin-top: auto; padding-top: 6px; }
+.card-foot { display: flex; align-items: center; gap: 10px; margin-top: auto; padding-top: 10px; min-width: 0; }
+.card-summary { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.card-source { flex: 1; }
+.due-pill { flex: none; white-space: nowrap; font-size: 12px; font-weight: 700; padding: 2px 9px; border-radius: 99px; background: var(--accent-soft); color: var(--ink); }
 
 /* note view */
 .note-view { max-width: 760px; }
