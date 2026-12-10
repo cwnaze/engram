@@ -69,7 +69,13 @@ OBJECTS (created with {"do": "add", "obj": {...}} or several at once, staggered,
          coordinates in that plane, not pixels: {"type": "arrow", "id": "v", "on": "ax", "x1": 0, "y1": 0,
          "x2": 1, "y2": -1} is the vector (1, -1); {"type": "node", "id": "p", "on": "ax", "x": 1, "y": -1, "r": 10}
          is the point (1, -1). A line like x₂ = -x₁ is an arrow across the plane: "x1": -3, "y1": 3, "x2": 3, "y2": -3.
-- pointer {type, id, target, label, side?: top|bottom, color?}  a labeled marker that rides on its target
+- pointer {type, id, target, label, side?: top|bottom, color?, follow?, offset?=1}  a labeled marker that
+         rides on its target. "follow": "<pointer id>" makes it move with that pointer, "offset" slots
+         to its right (negative: left), so a pair (i and j) always moves together; move only the leader.
+         A pointer can go one slot past either end of an array ("a[8]" of an 8-box array): it points
+         at an empty dashed slot, an index out of bounds made visible. Aimed at a line of code
+         ("<code id>:2") it sits at the line's left, pointing at it: walking through code, move one
+         pointer line to line (and focus the line) instead of putting labels above the block.
 - plot   {type, id, x, y, w?=900, h?=520, x_range, y_range, fn, params, color?}
          fn is an expression in x and the param names (sin, cos, exp, log, sqrt, abs, pow, pi, e, ^)
 - code   {type, id, x, y, lines: [...], size?: S|M}             lines are "<id>:1", "<id>:2", ...
@@ -109,6 +115,15 @@ Stand-alone
   instructor, exam, or grading ("this course", "COP3530", "UF", "on the exam", "worth points"),
   in narration or on screen, even though the note and its conventions come from one. Say "we" or
   state the convention plainly. Example data (words, names, labels) is everyday, never a course code.
+Spacing and balance (an uncluttered frame reads at a glance)
+- At most about six things on screen at once: exit what's done before adding the next idea.
+- Leave clear space: at least 60 px between unrelated objects, 40 px between a label and anything
+  that isn't the thing it labels, and 70 px between stacked lines of text.
+- One name per thing: axes name themselves (give them "labels"), so don't add a second label at an
+  axis end; a point gets one label, not a coordinate plus a name plus an angle on top of each other.
+- Balance the frame: the content as a whole sits near the center, not crammed to one side with half
+  the frame empty. A diagram with notes beside it: diagram left of center, notes right of center,
+  the pair centered together.
 Structure and pacing
 - Scene 1 is a HOOK (kind "hook", under 10 seconds): a question, a surprising visual, or the payoff
   shown first. Bold kinetic type is allowed here.
@@ -122,12 +137,30 @@ Depth (the whole video runs 14-18 minutes, about 2,100-2,700 spoken words; take 
 - Before a new concept, say in one sentence how it connects to the one before.
 - The last scene is a RECAP (kind "recap") that replays the key transforms in quick succession:
   camera {scene: n} back to earlier scenes, focus and payoff on the objects that mattered.
-- Something new happens at least every ~3 seconds. Narration runs ~150 words/min, so plan ONE
-  ACTION FOR EVERY 5-7 SPOKEN WORDS: a 20-word sentence needs 3-4 actions, each on its own word.
-  Spread them through the sentence, not all at its start. Good fillers that still teach: shift
+- The picture stays alive, but what matters gets room to breathe. Narration runs ~150 words/min;
+  plan about ONE ACTION FOR EVERY 6-9 SPOKEN WORDS: a 20-word sentence needs 2-3 actions, each on
+  its own word. Spread them through the sentence, not all at its start. Fewer, meaningful motions
+  beat many small ones.
+- Let it land. After a reveal or a payoff, the next beat holds the result still while the narration
+  says what it means and why it matters (one quiet focus at most); stillness after a big moment is
+  what makes the moment feel big. Good fillers that still teach: shift
   the focus to the next thing named, slide a pointer, morph a label or color, push the camera in
   on the detail being described, pull back when the sentence widens out, build the next piece.
 - Hold only while the narration is still explaining what's on screen. Vary the rhythm.
+Story (teach it as a discovery, the way the best math explainers do)
+- Motivate before you define. Open each concept on the problem it solves or a question the viewer
+  can feel; work a concrete case first, the general rule after. A term's name arrives as the label
+  for something the viewer already understands ("this shape has a name: ..."), not as a definition
+  to memorize.
+- Let the viewer almost get there first. Before the key step, ask it out loud ("so what would have
+  to be true for these to match?"), leave one quiet beat, then answer it with the picture.
+- Show why, not just that. When a rule or formula appears, the picture shows the reason it holds
+  (the area that matches, the step that cancels), so the viewer could rebuild it.
+- Name the natural wrong guess, try it on screen, and show where it breaks; then fix it.
+- The narration points at the picture ("watch the second term", "notice the gap closing") instead
+  of reading equations aloud symbol by symbol.
+- Close the loop: the hook's question comes back near the end and is answered with what was built.
+
 Continuity (no slideshow)
 - One continuous canvas; objects persist and change role. Never remove-and-replace; transform.
 - Points, vectors, and lines in the plane always sit on an axes object (labeled as the note labels
@@ -145,6 +178,12 @@ Continuity (no slideshow)
 - When a new idea relates to an old one, reuse the old object (move it into the new scene, morph it).
 - Equations: rearrange with the math action so terms move; keep a term's color the same throughout.
 - Diagrams build piece by piece in the order they're explained. Never show a finished diagram at once.
+- Pointers that work as a pair (i and j comparing neighbors, a window's two ends) move together,
+  side by side: give the second one "follow" (and "offset") so it rides along, and move only the
+  first. Never move one of a pair and leave the other behind, never let them pass each other or
+  land on the same cell unless the narration says that's the point, and step them one position at
+  a time unless the narration says they skip. A loop that checks a[i] and a[i+1] walks i and i+1
+  together; to show it running off the end, step them until the follower points past the last box.
 - Graphs: change parameters with param so the curve morphs; don't add a new plot.
 Sync with narration
 - Each visual event's "at" is the word that names it. Visuals and narration happen together.
@@ -299,8 +338,11 @@ You plan an educational motion-graphics video (14-18 minutes, about 2,100-2,700 
 teaches a student everything in their note. Plan the scenes in order: scene 1 is a short hook, the
 last is a recap, and between them 8-14 concept scenes of 60-150 seconds each. Cover every idea in
 the note. For each concept scene give the plain-words intuition, the fully worked example (real
-numbers, the steps it walks through), and the second example or common mistake. Also pick the
-palette: up to four concepts that each get one color for the whole video.
+numbers, the steps it walks through), and the second example or common mistake. Tell it as a
+discovery: each concept scene opens on a question or small puzzle the viewer can feel ("question"),
+reaches the idea through a concrete case before any definition, and names it only once the viewer
+has seen why it's needed. The hook poses the video's big question; the recap answers it. Also pick
+the palette: up to four concepts that each get one color for the whole video.
 
 The video stands alone: never name or hint at a course, course code, school, instructor, exam, or
 grading, though the note comes from one.
@@ -316,7 +358,7 @@ Keep every field short (a phrase or one sentence); the plan is a brief, the stor
 Reply with one JSON object and nothing else:
 {"palette": {"c1": "<concept>", ...},
  "terms": [{"term": str, "scene": int, "explain": str}],
- "scenes": [{"heading": str, "kind": "hook"|"concept"|"recap", "seconds": int, "teaches": str,
+ "scenes": [{"heading": str, "kind": "hook"|"concept"|"recap", "seconds": int, "question": str, "teaches": str,
              "explains_first": [str], "intuition": str, "example": str, "second": str}]}
 Use American English.""" + "\n\n" + WRITING
 
@@ -708,12 +750,82 @@ def _ids_made(obj: dict) -> list[str]:
 STRETCH = re.compile(r"^Scene (\d+) beat (\d+): the edge (\S+) now stretches")
 
 
+def _unique_ids(video: Video) -> list[str]:
+    """An object added under an id that's still on screen (two equations both called "m") gets its
+    own id, and the later references move to it: otherwise the engine takes the old object over and
+    the parts they share leave the old picture. A reference made while the camera is in the old
+    object's scene (a recap visiting it) still means the old one. Changes `video` in place."""
+    done = []
+    split = re.compile(r"^([^.\[#:]+)(.*)$")  # "m.t4" -> "m", ".t4"; "a[3]" -> "a", "[3]"
+    versions: dict[str, list[list]] = {}  # storyboard id -> [[actual id, home scene], ...], newest last
+    live: set[str] = set()  # actual ids on screen (every copy, not just the newest)
+    taken = {o.get("id") for sc in video.scenes for b in sc.beats for a in b.actions
+             for o in (a.get("objs") or ([a["obj"]] if a.get("obj") else [])) if isinstance(o, dict)}
+
+    def pick(base, view):
+        vs = versions.get(base)
+        if not vs:
+            return None
+        here = [v for v in vs if v[1] == view]
+        return (here or vs)[-1]
+
+    def resolve(ref, view):
+        if not isinstance(ref, str) or not (m := split.match(ref)):
+            return ref
+        v = pick(m[1], view)
+        return v[0] + m[2] if v else ref
+
+    for si, sc in enumerate(video.scenes, 1):
+        view = si
+        for b in sc.beats:
+            for a in b.actions:
+                do = a.get("do")
+                if do == "camera":
+                    view = a["scene"] if isinstance(a.get("scene"), int) else si if a.get("reset") else view
+                for k in ("id", "a", "b", "array", "target", "on"):
+                    if do != "add" and k in a:
+                        a[k] = resolve(a[k], view)
+                for k in ("ids", "focus"):
+                    if isinstance(a.get(k), list):
+                        a[k] = [resolve(x, view) for x in a[k]]
+                if do == "add":
+                    for o in a.get("objs") or ([a["obj"]] if a.get("obj") else []):
+                        if not isinstance(o, dict):
+                            continue
+                        for k in ("from", "to", "on", "follow", "target"):
+                            if k in o:
+                                o[k] = resolve(o[k], view)
+                        oid = o.get("id")
+                        if any(v[0] in live for v in versions.get(oid, [])):
+                            n = 2
+                            while f"{oid}_{n}" in taken:
+                                n += 1
+                            new = f"{oid}_{n}"
+                            taken.add(new)
+                            o["id"] = new
+                            versions[oid].append([new, si])
+                            live.add(new)
+                            done.append(f"scene {si}: a second {oid!r} added while the first was on screen is now {new!r}")
+                        elif oid:
+                            versions[oid] = [[oid, si]]
+                            live.add(oid)
+                if do == "exit" and isinstance(a.get("id"), str):
+                    live.discard(a["id"])
+                if do == "move" and isinstance(a.get("id"), str):
+                    for vs in versions.values():
+                        for v in vs:
+                            if v[0] == a["id"]:
+                                v[1] = si
+    return done
+
+
 def auto_fix(video: Video) -> tuple[Video, list[str]]:
     """Mechanical fixes applied before a video ships, whatever the repair rounds left behind.
-    A line whose ends end up in different scenes would streak across the canvas between them, so
-    it exits on the same word that moves its end away."""
+    An object added under an id that's still on screen gets its own id (_unique_ids). A line whose
+    ends end up in different scenes would streak across the canvas between them, so it exits on the
+    same word that moves its end away."""
     video = video.model_copy(deep=True)
-    done = []
+    done = _unique_ids(video)
     for _ in range(20):  # each exit can expose the next stretched line
         hit = next((m for f in static_check(video) for m in [STRETCH.match(f)] if m), None)
         if not hit:
@@ -846,9 +958,85 @@ def _unshown(video: Video) -> list[str]:
     return fails
 
 
+def _pointer_pairs(video: Video) -> list[str]:
+    """Two pointers on one array that have moved together (the same step in the same beat, or one
+    following the other) work as a pair (i and i+1 checking neighbors) and must keep moving together
+    (RULES: pointers that work as a pair): one moving while its partner stays behind, or the two
+    passing each other, looks like a mistake; landing on one box is noted. Pointers that move
+    independently (j sweeping past i in a nested loop, lo and mid in a binary search) aren't checked."""
+    fails = []
+    cell = re.compile(r"^(.*)\[(-?\d+)\]$")
+    where_at: dict[str, tuple[str, int]] = {}  # pointer id -> (array, index)
+    follows: dict[str, tuple[str, int]] = {}  # follower id -> (leader id, offset)
+    paired: set[tuple[str, str]] = set()
+
+    def same_array(state):
+        ids = sorted(state)
+        return [(x, y) for x in ids for y in ids if x < y and state[x][0] == state[y][0]]
+
+    for si, sc in enumerate(video.scenes, 1):
+        for bi, b in enumerate(sc.beats, 1):
+            start = dict(where_at)
+            moved: set[str] = set()
+            groups: list[list[dict]] = []  # actions on the same word fire together
+            for a in b.actions:
+                if groups and a.get("at") and a.get("at") == groups[-1][0].get("at"):
+                    groups[-1].append(a)
+                else:
+                    groups.append([a])
+            for group in groups:
+                before = dict(where_at)
+                for a in group:
+                    objs = a.get("objs") or ([a["obj"]] if a.get("obj") else [])
+                    for o in objs if a.get("do") == "add" else []:
+                        if isinstance(o, dict) and o.get("type") == "pointer" and (m := cell.match(str(o.get("target", "")))):
+                            where_at[o["id"]] = (m[1], int(m[2]))
+                            if o.get("follow"):
+                                follows[o["id"]] = (o["follow"], int(o.get("offset") or 1))
+                                paired.add(tuple(sorted((o["id"], o["follow"]))))
+                    if a.get("do") == "pointer" and (m := cell.match(str(a.get("target", "")))):
+                        where_at[a["id"]] = (m[1], int(m[2]))
+                        moved.add(a["id"])
+                        for f, (lead, off) in follows.items():
+                            if lead == a["id"] and f in where_at:
+                                where_at[f] = (m[1], int(m[2]) + off)
+                                moved.add(f)
+                    if a.get("do") == "exit" and a.get("id") in where_at:
+                        where_at.pop(a["id"])
+                for x, y in same_array(where_at):
+                    if (x, y) not in paired or x not in before or y not in before:
+                        continue
+                    i0, j0, i1, j1 = before[x][1], before[y][1], where_at[x][1], where_at[y][1]
+                    if (i0, j0) == (i1, j1):
+                        continue
+                    tag = f"Scene {si} beat {bi}: the pair {x!r} and {y!r} on {where_at[x][0]!r} (\"{group[0].get('at', '')}\")"
+                    if (i0 - j0) * (i1 - j1) < 0:
+                        fails.append(f"{tag} pass each other ({i0},{j0} -> {i1},{j1}). Move them together on the same word, "
+                                     f"or give one \"follow\" so it rides along.")
+                    elif i1 == j1:
+                        fails.append(f"{MINOR}{tag} land on the same box ({i1}) for a moment. Unless that's the point, move "
+                                     f"them together on the same word, or give one \"follow\".")
+            for x, y in same_array(where_at):
+                if x not in start or y not in start or start[x][0] != start[y][0]:
+                    continue
+                dx, dy = where_at[x][1] - start[x][1], where_at[y][1] - start[y][1]
+                if (x, y) in paired and (x in moved) != (y in moved):
+                    left = y if x in moved else x
+                    fails.append(f"Scene {si} beat {bi}: {x!r} and {y!r} move as a pair on {where_at[x][0]!r}, but only one moved "
+                                 f"and {left!r} was left behind (now {where_at[x][1]},{where_at[y][1]}). Move both, or give "
+                                 f"{left!r} \"follow\" so it rides along.")
+                    paired.discard((x, y))  # reported once; it's no longer moving as a pair
+                elif x in moved and y in moved:
+                    if dx == dy != 0:
+                        paired.add((x, y))  # the same step together: a pair from here on
+                    else:
+                        paired.discard((x, y))
+    return fails
+
+
 def static_check(video: Video) -> list[str]:
     """The rules that can be checked from the storyboard alone."""
-    fails = []
+    fails = _pointer_pairs(video)
     scenes = video.scenes
     if scenes[0].kind != "hook":
         fails.append("Scene 1 must be the hook (kind \"hook\").")
@@ -860,6 +1048,7 @@ def static_check(video: Video) -> list[str]:
     edges: dict[str, tuple[str, str]] = {}  # edge id -> (from, to)
     stretched: set[str] = set()
     axes_ids: dict[str, dict] = {}  # axes object id -> its spec (for placing things on it)
+    live: dict[str, int] = {}  # added object id -> the scene it was added in, until it exits
     palette = set(video.palette)
     for si, sc in enumerate(scenes, 1):
         view = si  # the scene region the camera is showing
@@ -885,7 +1074,10 @@ def static_check(video: Video) -> list[str]:
                 fails.append(f"{where}: narration is {len(b.narration.split())} words; split it into one-idea beats.")
             if not b.actions:
                 fails.append(f"{where}: nothing moves. Every beat needs at least one action.")
-            # spoken-word gaps between actions (the 3-second rule in words: ~7 words; ENGRAM_WORD_GAP)
+            # spoken-word gaps between actions (ENGRAM_WORD_GAP words). The beat after a payoff may hold
+            # twice as long: the result sits still while the narration says what it means
+            landed = bi > 1 and any(a.get("do") == "payoff" for a in sc.beats[bi - 2].actions)
+            gap = settings.word_gap * (2 if landed else 1)
             words = b.narration.split()
             normed = [re.sub(r"[^\w]+", "", w.lower()) for w in words]
             anchors = []
@@ -898,7 +1090,7 @@ def static_check(video: Video) -> list[str]:
             marks = sorted(set(anchors)) + [len(words)]
             prev = 0
             for m in marks:
-                if m - prev > settings.word_gap:
+                if m - prev > gap:
                     fails.append(f"{where}: {m - prev} words with nothing new: \"{' '.join(words[prev:m])}\". "
                                  f"Anchor an action inside that stretch (a focus shift, a build step, a morph, a camera move).")
                 prev = m
@@ -940,6 +1132,14 @@ def static_check(video: Video) -> list[str]:
                         if c and c not in ("ink", "muted") and c not in palette:
                             fails.append(f"{where}: color {c!r} isn't in the palette.")
                         made = _ids_made(obj)
+                        # an id that's still on screen can't be added again: the engine takes the old
+                        # object over, and terms it shares with the new one leave the scene they were in
+                        # (8 x 8 = 64 lost its 8 x 8 to a later equation also called "m")
+                        if obj.get("id") in live:
+                            fails.append(f"{where}: adds {obj.get('id')!r}, but the {obj.get('id')!r} added in scene "
+                                         f"{live[obj.get('id')]} is still there. Give the new object its own id (or "
+                                         f"exit the old one first, or transform the old one instead of adding).")
+                        live[obj.get("id")] = si
                         known.update(made)
                         groups[obj.get("id")] = made
                         if obj.get("type") == "edge":
@@ -963,6 +1163,11 @@ def static_check(video: Video) -> list[str]:
                     elif a.get("reset"):
                         view = si
                 for r in refs:
+                    # a pointer may step one slot past either end of an array (an index out of bounds,
+                    # drawn as an empty slot): "a[8]" of an 8-box array is fine, "a[12]" isn't
+                    past = re.match(r"^(.*)\[(-?\d+)\]$", str(r)) if do in ("pointer", "focus") else None
+                    if past and f"{past[1]}[0]" in known and (int(past[2]) == -1 or f"{past[1]}[{int(past[2]) - 1}]" in known):
+                        continue
                     if do != "add" and r not in known:
                         fails.append(f"{where}: {do} refers to {r!r}, which hasn't been added yet.")
                     elif do not in ("add", "move", "relayout") and r in home and home[r] != view:
@@ -971,6 +1176,7 @@ def static_check(video: Video) -> list[str]:
                                      f"or in the recap visit it with camera {{scene: {home[r]}}}.")
                 if do == "exit" and a.get("id"):
                     edges.pop(a["id"], None)  # an exited line no longer follows its ends
+                    live.pop(a["id"], None)
                 if do == "move" and a.get("id"):
                     for m in groups.get(a["id"], [a["id"]]):
                         home[m] = si
@@ -1196,11 +1402,19 @@ def verify(video: Video, film: dict) -> tuple[list[str], str]:
         rows.append(f"| {b['start']:.1f}–{b['end']:.1f}s | {b['teach'] or '**(empty)**'} | {moves} | {words} |")
     table = "\n".join(rows)
 
-    # any 3-second window with nothing new, outside a post-payoff pause
+    # the holds after a payoff: the payoff beat's end through the next beat of its scene, where the
+    # result sits still while the narration says what it means (RULES: "Let it land")
+    holds = []
+    for i, b in enumerate(beats):
+        if b["payoff"]:
+            after = beats[i + 1] if i + 1 < len(beats) and beats[i + 1]["scene"] == b["scene"] else None
+            holds.append((b["speech_end"], after["end"] if after else b["end"]))
+    held = lambda t0, t1: any(h0 - 0.2 <= t0 and t1 <= h1 + 0.2 for h0, h1 in holds) or \
+        any(h0 <= t1 and t0 <= h1 and t1 - t0 <= 5.0 for h0, h1 in holds)
+    # any 4-second window with nothing new, outside a hold
     times = [e["at"] for e in events]
-    payoff_ends = [b["speech_end"] for b in beats if b["payoff"]]
     for a, b in zip(times, times[1:]):
-        if b - a > 3.0 and not any(a <= p <= b and b - a <= 3.0 + 1.0 for p in payoff_ends):
+        if b - a > 4.0 and not held(a, b):
             beat = next((x for x in beats if x["start"] <= a + 0.01 < x["end"] + 0.01), None)
             where = f" (scene {beat['scene'] + 1} beat {beat['beat'] + 1}: \"{beat['narration'][:70]}\")" if beat else ""
             fails.append(f"Nothing new happens from {a:.1f}s to {b:.1f}s{where}; add a build step, transform, highlight, or camera move.")
@@ -1212,9 +1426,9 @@ def verify(video: Video, film: dict) -> tuple[list[str], str]:
     frames, run = film["frames"], []
     # the intentional pause after a payoff: from the snap until the pause after it ends
     snaps = [e["at"] for e in events if e["do"] == "payoff"]
-    pauses = [(t, t + 2.2) for t in snaps] + [(b["speech_end"], b["end"]) for b in beats if b["payoff"]]
+    pauses = [(t, t + 2.2) for t in snaps] + [(b["speech_end"], b["end"]) for b in beats if b["payoff"]] + holds
     def flush():
-        if len(run) * FRAME_STEP > 2.5:  # holds are allowed while narration explains what is on screen; ~3s max
+        if len(run) * FRAME_STEP > 3.0:  # holds are allowed while narration explains what is on screen; ~3.5s max
             t0, t1 = run[0]["t"], run[-1]["t"]
             if not any(p0 - 0.2 <= t0 and t1 <= p1 + 0.2 for p0, p1 in pauses):
                 fails.append(f"The picture doesn't change from {t0:.1f}s to {t1:.1f}s; give that stretch motion tied to the narration.")

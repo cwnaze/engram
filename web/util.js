@@ -94,7 +94,55 @@ export function rich(text) {
     .replace(/`([^`]+)`/g, "<code>$1</code>")
     .replace(/\n/g, "<br>");
   if (window.renderMathInElement) {
+    fixKatex();
     try { window.renderMathInElement(el, { delimiters: [{ left: "$$", right: "$$", display: true }, { left: "$", right: "$", display: false }], throwOnError: false }); } catch {}
   }
   return el;
 }
+
+// The themes: each styles the whole app and the videos (and the exported MP4) together. `mode` is
+// whether the app around the video is light or dark.
+export const THEMES = {
+  night: { name: "Night", mode: "dark" },
+  paper: { name: "Paper", mode: "light" },
+  chalkboard: { name: "Chalkboard", mode: "dark" },
+  blueprint: { name: "Blueprint", mode: "dark" },
+  notebook: { name: "Notebook", mode: "light" },
+  studio: { name: "Studio", mode: "light" },
+};
+
+// Put a theme on the page: data-vtheme picks the colors, data-theme the light or dark app.
+export function applyTheme(t) {
+  const key = THEMES[t] ? t : "night";
+  document.documentElement.dataset.vtheme = key;
+  document.documentElement.dataset.theme = THEMES[key].mode;
+  return key;
+}
+
+// Load the theme's video fonts before a video is built: the engine measures text as it builds, and
+// a font the browser hasn't fetched yet measured as the fallback, so words came out spaced wrong.
+// A font that doesn't arrive within 3 s is skipped (the video still builds, in the fallback).
+export async function themeFonts() {
+  const css = getComputedStyle(document.documentElement);
+  const fams = [css.getPropertyValue("--m-font"), css.getPropertyValue("--m-display")].map((f) => f.split(",")[0].trim()).filter(Boolean);
+  const loads = [...new Set(fams)].flatMap((f) => [400, 650, 750].map((w) => document.fonts.load(`${w} 40px ${f}`)));
+  await Promise.race([Promise.allSettled(loads), new Promise((r) => setTimeout(r, 3000))]);
+}
+
+// TeX that KaTeX can't parse though LaTeX can: a prime straight after a spacing command
+// ("\vec r\,'(t)") failed as "Got group of unknown type", and the card showed the raw source in red.
+// The prime goes on an empty group instead ("\vec r\,{}'(t)"), which looks the same.
+export const texFix = (tex) => String(tex).replace(/(\\[,;:!> ])(\s*)(?=')/g, "$1$2{}");
+
+// Every KaTeX call in the app goes through texFix: its two entry points are wrapped once, here (the
+// auto-render that rich() uses calls katex.render too).
+export function fixKatex() {
+  const k = typeof window === "undefined" ? null : window.katex;
+  if (!k || k.__fixed) return;
+  const render = k.render, toString = k.renderToString;
+  k.render = (tex, ...rest) => render.call(k, texFix(tex), ...rest);
+  k.renderToString = (tex, ...rest) => toString.call(k, texFix(tex), ...rest);
+  k.__fixed = true;
+}
+fixKatex();
+if (typeof window !== "undefined") window.addEventListener?.("load", fixKatex);

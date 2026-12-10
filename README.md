@@ -167,7 +167,7 @@ Repairs are many short patches, so they can go to Gemini first too (`ENGRAM_LLM_
 while the storyboard and the visual review (Antigravity can't see images) stay on Claude.
 `data/usage.jsonl` records each call's step and model, so you can see where the usage goes.
 Storyboard repairs are the biggest cost after the storyboard itself, and most come from the pacing
-check: `ENGRAM_WORD_GAP` (default 7) is the most spoken words allowed without something new on screen.
+check: `ENGRAM_WORD_GAP` (default 9) is the most spoken words allowed without something new on screen (twice that in the beat right after a payoff, which holds the result still).
 Raising it to 12 spends fewer repairs on pacing.
 
 Each backend has a model per tier: the video outline (`plan`), the bulk of the writing (`bulk`), and

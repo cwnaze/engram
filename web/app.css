@@ -334,6 +334,8 @@ body.resizing-rows, body.resizing-rows * { cursor: row-resize !important; user-s
 .step-log li::before { content: "✓"; position: absolute; left: 12px; color: var(--teal); font-weight: 800; }
 .step-log li.shown { background: var(--gold-soft); } .step-log li.shown::before { content: "•"; color: #8a5a00; }
 .step-log strong { font-family: var(--mono); font-size: 13.5px; white-space: nowrap; }
+.step-log li.long { flex-direction: column; gap: 4px; }
+.step-log li.long strong { font-family: var(--sans); font-size: 14px; font-weight: 600; white-space: normal; }
 .step-card { background: var(--card); border-radius: var(--radius); padding: 18px 20px; box-shadow: var(--shadow); }
 .step-card.in, .card-q.in, .practice-done.in { animation: rise .55s var(--out) both; }
 .step-card.done { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
@@ -655,6 +657,7 @@ a.status-row:hover { background: var(--card); }
 .x-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .x-why { font: 600 30px/1.3 var(--m-font); color: var(--m-muted); display: none; }
 .x-choice.wrong .x-why:not(:empty) { display: block; }
+.x-check.x-measure .x-why:not(:empty) { display: block; } /* measured at its tallest (film.js fit) */
 .x-choice.right { border-color: var(--m-c2); background: var(--m-c2-soft); }
 .x-choice.right .x-key { background: var(--m-c2); color: var(--m-card); }
 .x-timer { display: flex; align-items: center; gap: 28px; }
@@ -723,3 +726,62 @@ a.status-row:hover { background: var(--card); }
 
 .link-btn { border: 0; background: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; text-decoration: underline; }
 .link-btn:disabled { color: var(--ink-3); cursor: default; }
+
+/* ---------- themes ----------
+   Each theme styles the app and its videos together (data-vtheme on the page root, set by
+   applyTheme in util.js); Night and Paper are the video looks above, on the dark and light app.
+   Concept colors (c1-c4) stay distinct from each other and readable on the theme's ground
+   (tests/test_themes.py checks the contrast). Last in the file, so a theme wins over the
+   light and dark palettes. */
+
+/* Chalkboard: a dark green board, chalk-white writing, soft chalk colors, handwritten type. */
+:root[data-vtheme="chalkboard"] {
+  --paper: #17231e; --paper-2: #1d2b25; --card: #22322b; --ink: #eef0e8; --ink-2: #bcc6bd; --ink-3: #8f9c92;
+  --line: #2f4239; --accent: #f2d57a; --accent-ink: #17231e; --accent-soft: #3a3a22; --teal: #7fd6b0; --teal-soft: #1b3a2e;
+  --gold: #f2d57a; --gold-soft: #3a3420; --bad: #f4908a; --bad-soft: #42241f; --stage: #1a2722;
+  --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 10px 30px -14px rgb(0 0 0 / 60%);
+  color-scheme: dark;
+  --m-bg-a: #26392f; --m-bg-b: #172620; --m-card: #2a3f36; --m-ink: #f1f1e8; --m-muted: #a3b0a6; --m-dot: transparent; --m-dim: 0.35; --m-glow: #fff6d0; --m-halo: #1c2b24;
+  --m-c1: #8fd3f4; --m-c1-soft: #1f3a44; --m-c2: #f6e27a; --m-c2-soft: #3d3a1e; --m-c3: #f59a9a; --m-c3-soft: #44262a; --m-c4: #c9aef2; --m-c4-soft: #322a46;
+  --m-ink-soft: #2f443a; --m-muted-soft: #2a3d34; --m-focus: #f1f1e8; --m-band: #f1f1e8; --m-band-ink: #1a2a22; --m-code-bg: #142019; --m-code-ink: #e6ece4;
+  --m-font: "Patrick Hand", "Comic Neue", system-ui, sans-serif; --m-display: "Patrick Hand", "Comic Neue", system-ui, sans-serif; --m-type: light;
+}
+
+/* Blueprint: deep blue paper, white linework on a faint graph grid, technical type. */
+:root[data-vtheme="blueprint"] {
+  --paper: #0f2340; --paper-2: #132a4c; --card: #173158; --ink: #eaf2ff; --ink-2: #b3c5e0; --ink-3: #8aa1c4;
+  --line: #26436e; --accent: #7cc4ff; --accent-ink: #0f2340; --accent-soft: #1c3a63; --teal: #6fe0c0; --teal-soft: #16403f;
+  --gold: #ffd479; --gold-soft: #3a3524; --bad: #ff8f86; --bad-soft: #44262f; --stage: #11284a;
+  --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 10px 30px -14px rgb(0 0 0 / 60%);
+  color-scheme: dark;
+  --m-bg-a: #17365f; --m-bg-b: #0e2444; --m-card: #1b3a66; --m-ink: #f2f7ff; --m-muted: #a3b8d8; --m-dot: transparent; --m-grid: rgb(170 205 255 / 11%); --m-dim: 0.35; --m-glow: #bfe3ff; --m-halo: #10284a;
+  --m-c1: #7fd8ff; --m-c1-soft: #14385a; --m-c2: #ffd166; --m-c2-soft: #3d3720; --m-c3: #ff8a80; --m-c3-soft: #45283a; --m-c4: #c8adff; --m-c4-soft: #2e2c5c;
+  --m-ink-soft: #22406b; --m-muted-soft: #1d3a63; --m-focus: #f2f7ff; --m-band: #f2f7ff; --m-band-ink: #0f2340; --m-code-bg: #0b1c36; --m-code-ink: #dfe9fa;
+  --m-font: "Space Grotesk", system-ui, sans-serif; --m-display: "Space Grotesk", system-ui, sans-serif;
+}
+
+/* Notebook: cream paper with faint blue rules, ink-blue writing, a handwritten title. */
+:root[data-vtheme="notebook"] {
+  --paper: #f7f3e8; --paper-2: #efe9d9; --card: #fffdf6; --ink: #1d2433; --ink-2: #4b5468; --ink-3: #6b7386;
+  --line: #e0d8c4; --accent: #2b4fa8; --accent-ink: #ffffff; --accent-soft: #e2e8f6; --teal: #1f7a5a; --teal-soft: #dcefe5;
+  --gold: #c98a00; --gold-soft: #f6ebcd; --bad: #b8382c; --bad-soft: #f6dfda; --stage: #fffdf6;
+  --shadow: 0 1px 2px rgb(60 50 20 / 6%), 0 8px 24px -12px rgb(60 50 20 / 18%);
+  color-scheme: light;
+  --m-bg-a: #fbf7ec; --m-bg-b: #f1ead8; --m-card: #fffdf6; --m-ink: #1d2a4a; --m-muted: #586176; --m-dot: transparent; --m-rule: #d6deed; --m-dim: 0.3; --m-glow: #9aa8c7; --m-halo: #f6f1e3;
+  --m-c1: #2350c8; --m-c1-soft: #dde5f8; --m-c2: #157a50; --m-c2-soft: #d8efe2; --m-c3: #b8382c; --m-c3-soft: #f7dcd8; --m-c4: #a62c84; --m-c4-soft: #f4dcec;
+  --m-ink-soft: #ece6d6; --m-muted-soft: #e6dfcd; --m-focus: #1d2a4a; --m-band: #1d2a4a; --m-band-ink: #fbf7ec; --m-code-bg: #1d2a4a; --m-code-ink: #eef1f7;
+  --m-font: "Literata", Georgia, serif; --m-display: "Caveat", "Literata", Georgia, serif; --m-type: light;
+}
+
+/* Studio: neutral gray, clean sans, one bold orange accent. */
+:root[data-vtheme="studio"] {
+  --paper: #ececec; --paper-2: #e2e2e2; --card: #f8f8f8; --ink: #111111; --ink-2: #4a4a4a; --ink-3: #696969;
+  --line: #d4d4d4; --accent: #e8501a; --accent-ink: #ffffff; --accent-soft: #fde2d6; --teal: #12805c; --teal-soft: #dbf0e7;
+  --gold: #b97f00; --gold-soft: #f8ebcc; --bad: #c2362b; --bad-soft: #f9e0dd; --stage: #f8f8f8;
+  --shadow: 0 1px 2px rgb(0 0 0 / 6%), 0 8px 24px -12px rgb(0 0 0 / 18%);
+  color-scheme: light;
+  --m-bg-a: #f1f1f1; --m-bg-b: #e4e4e4; --m-card: #fafafa; --m-ink: #121212; --m-muted: #646464; --m-dot: transparent; --m-dim: 0.28; --m-glow: #9a9a9a; --m-halo: #ededed;
+  --m-c1: #c2410c; --m-c1-soft: #fde2d6; --m-c2: #1c62d6; --m-c2-soft: #dbe8fd; --m-c3: #0d7f56; --m-c3-soft: #d6f0e5; --m-c4: #7e36e8; --m-c4-soft: #e9ddfe;
+  --m-ink-soft: #e4e4e4; --m-muted-soft: #dddddd; --m-focus: #121212; --m-band: #121212; --m-band-ink: #f2f2f2; --m-code-bg: #161616; --m-code-ink: #ececec;
+  --m-font: "Manrope", system-ui, sans-serif; --m-display: "Manrope", system-ui, sans-serif;
+}

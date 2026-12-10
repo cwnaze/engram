@@ -22,10 +22,21 @@ const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
 // "**bold**" -> accent-colored words; each word animates in on its own delay.
 function richWords(text, container, { stagger = 45, startDelay = 0 } = {}) {
-  const parts = String(text ?? "").split(/(\*\*[^*]+\*\*)/g);
+  // math ($…$) is one piece, typeset (split into words, it showed as raw TeX: "From $(1,0)$")
+  const parts = String(text ?? "").split(/(\$[^$]+\$|\*\*[^*]+\*\*)/g);
   let i = 0;
   for (const part of parts) {
     if (!part) continue;
+    if (/^\$[^$]+\$$/.test(part)) {
+      const span = h("span", "w m");
+      if (window.katex) {
+        try { window.katex.render(part.slice(1, -1), span, { throwOnError: false }); } catch { span.textContent = part.slice(1, -1); }
+      } else span.textContent = part.slice(1, -1);
+      span.style.setProperty("--d", `${startDelay + i * stagger}ms`);
+      container.append(span);
+      i++;
+      continue;
+    }
     const em = part.startsWith("**") && part.endsWith("**");
     const words = (em ? part.slice(2, -2) : part).split(/(\s+)/);
     for (const w of words) {
@@ -312,7 +323,7 @@ function render(v) {
     }
     case "list": {
       const el = h("div", "viz v-list");
-      if (v.title) el.append(h("div", "viz-title", v.title));
+      if (v.title) { const t = h("div", "viz-title"); richWords(v.title, t, { stagger: 0 }); el.append(t); } // titles can hold math too
       const ul = h("ul");
       const lis = (v.items || []).map((it, i) => {
         const li = h("li");
@@ -363,7 +374,7 @@ function render(v) {
       for (const side of ["left", "right"]) {
         const col = h("div", `cmp-col cmp-${side}`);
         const data = v[side] || {};
-        col.append(h("div", "cmp-head", data.title || ""));
+        const head = h("div", "cmp-head"); richWords(data.title || "", head, { stagger: 0 }); col.append(head);
         const ul = h("ul");
         (data.items || []).forEach((it, i) => {
           const li = h("li"); li.style.setProperty("--d", `${(side === "left" ? 0 : 200) + i * 260}ms`);

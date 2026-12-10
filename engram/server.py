@@ -20,7 +20,7 @@ from pydantic import BaseModel, ValidationError
 from . import export as exporter
 from . import llm, narration, plans, secretary, tts
 from .config import ROOT, settings
-from .lessons import add_video, generate, generate_youtube, grade, more_practice, revise_video, slug, stage_progress, store
+from .lessons import add_video, generate, generate_youtube, grade, more_practice, revise_video, slug, stage_progress, store, wake_paused
 from .schema import Exam, Lesson, Plan
 from .srs import GRADES, srs
 from . import profile as vault_profile
@@ -91,6 +91,24 @@ def sfx_manifest():
 
     sfx.ensure()
     return sfx.manifest()
+
+
+@app.get("/api/music")
+def music_list():
+    """The music bed's tracks (data/music), in the order music.pick counts them."""
+    from . import music
+
+    return {"tracks": [f"/api/music/{p.name}" for p in music.tracks()]}
+
+
+@app.get("/api/music/{name}")
+def music_file(name: str):
+    from . import music
+
+    path = next((p for p in music.tracks() if p.name == name), None)  # only a listed track, never a path
+    if path is None:
+        raise HTTPException(404, "no such track")
+    return FileResponse(path, headers={"Cache-Control": "max-age=86400"})
 
 
 @app.get("/api/sfx/{name}")
@@ -377,6 +395,13 @@ def dismiss_job(job_id: str):
     return {"ok": True}
 
 
+@app.post("/api/jobs/wake")
+def wake_jobs():
+    """Resume now: every job paused for the usage limit stops waiting (the limit was reset early)."""
+    wake_paused()
+    return {"ok": True}
+
+
 @app.get("/api/jobs/{job_id}")
 def job(job_id: str):
     if job_id not in jobs:
@@ -651,8 +676,9 @@ class ExportReq(BaseModel):
     voice: str = ""  # a narration provider; default: VoiceStudio while it's running, else the default voice
     gender: str = "female"
     voicestudio_voice: str = ""  # a voice id for a provider with a menu of voices (VoiceStudio, Qwen); else by gender
-    theme: str = "night"  # the video look: "night" (dark serif) or "paper" (light)
+    theme: str = "night"  # the theme to render in (export.THEMES): night, paper, chalkboard, blueprint, notebook, studio
     sound_effects: bool = True  # whooshes, ticks and chimes on the video's events
+    music: bool = True  # the quiet music bed from data/music (music.py), when there are tracks
 
 
 @app.get("/api/lessons/{lesson_id}/export/engram")
@@ -679,7 +705,7 @@ def export_lesson(lesson_id: str, req: ExportReq):
 
     def work(job):
         exporter.export(lesson_id, voice, req.gender, voicestudio_voice=req.voicestudio_voice, log=lambda m: job.__setitem__("stage", m),
-                        progress=lambda p: job.__setitem__("pct", p), theme=req.theme, sound_effects=req.sound_effects)
+                        progress=lambda p: job.__setitem__("pct", p), theme=req.theme, sound_effects=req.sound_effects, music=req.music)
         return {"id": lesson_id, "title": f"{lesson.title} (video)", "files": _export_files(lesson_id)}
 
     job_id = _run_job(work, meta={"kind": "export", "title": f"Exporting {lesson.title}", "note": lesson.source_note, "lesson": lesson_id},
@@ -703,7 +729,7 @@ def export_unit_youtube(plan_id: str, req: ExportReq):
 
     def work(job):
         exporter.export_unit_videos(plan, voice, req.gender, job, theme=req.theme, sound_effects=req.sound_effects,
-                                    voicestudio_voice=req.voicestudio_voice)
+                                    voicestudio_voice=req.voicestudio_voice, music=req.music)
         return {"title": plan.title, "files": unit_exports(plan_id)}
 
     job_id = _run_job(work, with_status=True, meta={"kind": "unit-export", "plan": plan_id,

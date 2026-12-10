@@ -1,6 +1,6 @@
 """Sound effects for the videos, synthesized here (no recorded samples, so nothing to license):
 a warm swell of air settling on a low bell for a new section, a quiet swoosh for the camera, soft
-pentatonic bells for things that travel or rearrange, lock-detent clicks for each step (a piece
+pentatonic bells for things that travel or rearrange, vault-dial clicks for each step (a piece
 landing, a value flipping), a soft bell chord when a point lands, a chime on a revealed answer.
 
 Each sound is written as a few slightly different takes (pitch and timing vary a little) so a
@@ -21,7 +21,7 @@ from .config import settings
 
 RATE = 48000
 TAKES = 6
-VERSION = "10"  # bump to regenerate the files after changing a sound
+VERSION = "23"  # bump to regenerate the files after changing a sound
 DIR = settings.data / "sfx"
 
 # engine action -> sound. "do:kind" (the object it acts on) wins over "do"; actions not listed are
@@ -38,24 +38,32 @@ MAP = {
     # (it moved on nearly every beat, a rhythm rather than a signal) make none.
     "add": "knock", "add:text": "", "add:title": "", "add:caption": "", "add:code": "tap",
     "add:math": "", "add:arrow": "bell", "add:edge": "", "add:plot": "bell", "add:axes": "bell", "add:pointer": "",
-    "pointer": "tick", "focus": "", "unfocus": "", "morph": "blip", "payoff": "resolve", "exit": "",
+    "pointer": "peg", "focus": "", "focus:item": "peg", "unfocus": "", "morph": "blip", "payoff": "resolve", "exit": "",
     # an array value flipping to a new one: the detent (counting up ticks a touch higher, down lower)
     "set": "tick",
-    # a word or phrase of on-screen text appearing as the narrator says it: a soft tap each
+    # a word of on-screen text appearing as the narrator says it: a very soft chime, each word of a
+    # label a note higher up the key (the engine picks the note), well under the payoff chord
     "reveal:word": "word",
-    # one step of something built step by step (an array's boxes, a tree's nodes): one click each
-    "step:click": "tick",
+    # traversal (a pointer sliding on, the highlight landing on the next item of a list: "pointer",
+    # "focus:item" above) ticks the same tik as a list building
+    # one step of something built step by step (an array's boxes, a tree's nodes, a list of three or
+    # more things added together): a small, crisp
+    # watch tick each, every one the same
+    "step:click": "peg",
 }
 # loudness of each sound, set from a target of how far under the voice it sits while the voice speaks
 # (clicks 8 dB under, bells 8, the payoff chord 6, a new section 5, the camera swoosh 11: clear, never
 # over the words). The short detent clicks need far more gain than a long sound to be heard at all;
 # set by ear-level rather than peak, they had sunk 15-17 dB under the voice and went unheard.
-GAIN = {"passage": 0.22, "swoosh": 0.17, "resolve": 0.25, "bell": 0.15, "bell-up": 0.17, "bell-down": 0.18, "knock": 0.50, "tap": 0.62, "tick": 0.78, "tock": 0.43, "thump": 0.32, "blip": 0.74, "chime": 0.22, "word": 0.46}
+GAIN = {"passage": 0.26, "swoosh": 0.17, "resolve": 0.2, "bell": 0.12, "bell-up": 0.15, "bell-down": 0.15, "knock": 0.48, "tap": 0.49, "tick": 0.55, "peg": 0.51, "tock": 0.41, "thump": 0.27, "blip": 0.52, "chime": 0.23, "word": 0.046}
 # seconds before the same sound may play again: focus happens constantly, so its thump is spaced out
 COOLDOWN = {"thump": 2.5, "bell": 0.35, "bell-up": 0.35, "bell-down": 0.35, "blip": 0.5}  # bells never pile up
 # A bell shows direction with its notes, not by sliding in pitch (a slide sounded like a "pew"): the
 # motion's pitch glide picks a rising pair, a falling pair or a single note, and the bell isn't bent.
 BELLS = {"bell"}
+# sounds the player keeps on their exact note (no random detune, no following the playback speed):
+# a run's ticks are even, and the word chimes are notes of the key
+STEADY = {"peg", "word"}
 
 
 def bell_for(name: str, glide) -> tuple[str, tuple[float, float]]:
@@ -67,7 +75,7 @@ def bell_for(name: str, glide) -> tuple[str, tuple[float, float]]:
 # Two sounds at nearly the same moment blur into noise: within GAP seconds only the more important
 # one plays (lower is more important).
 GAP = 0.15
-PRIORITY = {"passage": 0, "resolve": 1, "bell-up": 2, "bell-down": 2, "bell": 3, "tick": 4, "knock": 5, "word": 6, "blip": 7,
+PRIORITY = {"passage": 0, "resolve": 1, "bell-up": 2, "bell-down": 2, "bell": 3, "tick": 4, "peg": 4, "knock": 5, "word": 6, "blip": 7,
             "tap": 8, "swoosh": 9, "tock": 1, "chime": 0, "thump": 9}
 DUCK = 0.65  # most sounds land on a spoken word, so this is the level heard most: subtle, but there
 # the export's pause-and-think card: a tick when it appears, soft tocks for the last seconds, a chime at the answer
@@ -77,6 +85,32 @@ CARD = {"appear": "tick", "count": "tock", "reveal": "chime"}
 def sound_for(action: str, kind: str = "") -> str | None:
     key = f"{action}:{kind}"
     return (MAP[key] or None) if key in MAP else (MAP.get(action) or None)
+
+
+# ---------------------------------------------------------------- key
+# Every pitched sound is in one key, C major pentatonic (C D E G A), equal-tempered: the bells, the
+# chimes and the ring inside each click, so any two sounds that meet sound like they belong together.
+SCALE = (0, 2, 4, 7, 9)  # semitones above C
+NAMES = {"C": 0, "D": 2, "E": 4, "G": 7, "A": 9}
+
+
+def note(name: str) -> float:
+    """A scale note's frequency: "E6" -> 1318.51 Hz (A4 = 440)."""
+    return 440.0 * 2 ** ((NAMES[name[0]] + 12 * (int(name[1:]) + 1) - 69) / 12)
+
+
+def step(f: float, steps: int) -> float:
+    """The scale note `steps` scale degrees above (or below, negative) the scale note nearest f."""
+    midi = round(69 + 12 * math.log2(f / 440))
+    octave, semis = divmod(midi, 12)
+    i = min(range(len(SCALE)), key=lambda k: abs(SCALE[k] - semis))
+    o, k = divmod(i + steps, len(SCALE))
+    return 440.0 * 2 ** ((12 * (octave + o) + SCALE[k] - 69) / 12)
+
+
+def semis(n: float) -> float:
+    """The ratio of an equal-tempered interval of n semitones."""
+    return 2 ** (n / 12)
 
 
 # ---------------------------------------------------------------- synthesis
@@ -141,7 +175,7 @@ def swoosh(rng: random.Random) -> list[float]:
 def passage(rng: random.Random) -> list[float]:
     """A new section: a slow, warm swell of air that settles on one soft low bell."""
     out = _air(rng, 1.0, 180, 760, 0.55)
-    note = _bell(rng, PENTATONIC[0] / 2 * rng.uniform(0.998, 1.002), length=1.8)  # G4, an octave under the motion bells
+    note = _bell(rng, PENTATONIC[0] / 2 * rng.uniform(0.998, 1.002), length=1.8)  # C4, an octave under the motion bells
     start = int(0.5 * RATE)
     out = [0.6 * v for v in out] + [0.0] * max(0, start + len(note) - len(out))
     for k, v in enumerate(note):
@@ -153,7 +187,7 @@ def resolve(rng: random.Random) -> list[float]:
     """Emphasis, the point landing: a soft bell chord, root then its major third and fifth just after."""
     root = rng.choice(PENTATONIC[:3])
     out: list[float] = []
-    for k, ratio in enumerate((1.0, 1.25, 1.5)):
+    for k, ratio in enumerate((1.0, semis(4), semis(7))):  # root, major third, fifth
         note = _bell(rng, root * ratio * rng.uniform(0.998, 1.002), length=1.9)
         start = int(k * 0.045 * RATE)
         out += [0.0] * max(0, start + len(note) - len(out))
@@ -163,35 +197,59 @@ def resolve(rng: random.Random) -> list[float]:
 
 
 # Two kinds of sound, by what's on screen. A step (something landing, a label appearing, an array
-# building box by box, a value flipping) is a combination lock's detent: a hair of bright metal, a
-# small dense body, and a faint second latch click, the click-clack of a wheel dropping into its
-# notch; a run of steps clicks once per step, like a vault dial at each hash mark. Continuous motion
-# (a move, a line drawing, something leaving) is a soft bell: a rising pair of notes for something
-# going up, a falling pair going down, one note when it stays level.
+# building box by box, a value flipping) is a detent, somewhere between a vault dial and a prize
+# wheel's flapper: a soft plastic snap, a short woody "tok" whose pitch drops a hair, a muffled weight
+# under it, and a faint second catch as the pawl settles. Nothing in it hisses; a run of steps clicks
+# once per step, like the wheel passing its pegs. Solid, not heavy: a steel overtone and a
+# little weight make it sound machined rather than a toy, without thudding. Continuous motion (a move, a line drawing,
+# something leaving) is a soft bell: a rising pair of notes for something going up, a falling pair
+# going down, one note when it stays level.
 
 
-def _detent(rng: random.Random, bright: float = 1.0, body: float = 1.0, ring: float = 3600, thock: float = 1100,
-            latch: float = 0.35, length: float = 0.045) -> list[float]:
-    """One detent click."""
+def _lowpass(x: list[float], cutoff: float) -> list[float]:
+    """A gentle one-pole low-pass: rounds off the top so nothing is sharp."""
+    k = 1 - math.exp(-2 * math.pi * cutoff / RATE)
+    y, v = [], 0.0
+    for s in x:
+        v += k * (s - v)
+        y.append(v)
+    return y
+
+
+def _detent(rng: random.Random, snap: float = 0.6, tok: float = 1000, body: float = 1.0, weight: float = 210,
+            catch: float = 0.3, length: float = 0.08, soft: float = 3600) -> list[float]:
+    """One detent click, sturdy rather than plastic: a dull snap, a dense tok with a faint machined
+    overtone, a heavy weight under it, then the pawl's quiet second catch."""
     n = int(RATE * length)
-    ring *= rng.uniform(0.92, 1.08)
-    thock *= rng.uniform(0.94, 1.06)
-    grit = _bandpass(_noise(n, rng), 6500, 0.9)
-    gap = rng.uniform(0.006, 0.011)  # the latch's second click
+    below = step(tok, -1)  # the catch rings one scale note under the tok
+    tok *= rng.uniform(0.994, 1.006)  # takes differ by a hair, never enough to leave the key
+    below *= rng.uniform(0.994, 1.006)
+    weight *= rng.uniform(0.994, 1.006)
+    flap = _bandpass(_noise(n, rng), 1500 * rng.uniform(0.94, 1.06), 2.0)  # dull, close: no rattle, no hiss
+    gap = rng.uniform(0.012, 0.018)
     out = []
     for i in range(n):
         t = i / RATE
-        click = bright * (0.9 * grit[i] * math.exp(-t * 2200) + 0.45 * math.sin(2 * math.pi * ring * t) * math.exp(-t * 420))
-        knock = body * (0.55 * math.sin(2 * math.pi * thock * t) * math.exp(-t * 150) + 0.3 * math.sin(2 * math.pi * thock * 0.21 * t) * math.exp(-t * 110))
-        tl = t - gap
-        clack = latch * bright * 0.7 * math.sin(2 * math.pi * ring * 1.31 * tl) * math.exp(-tl * 650) if tl > 0 else 0.0
-        out.append(click + knock + clack)
-    return out
+        att = min(1.0, t * 2500)  # 0.4 ms: soft-edged, never a spike
+        drop = 1 - 0.1 * min(1.0, t * 50)  # the tok sags a little as it dies, like a peg letting go
+        v = (snap * 0.6 * flap[i] * math.exp(-t * 1300)
+             + 0.6 * math.sin(2 * math.pi * tok * drop * t) * math.exp(-t * 170)
+             + 0.2 * math.sin(2 * math.pi * tok * 2.43 * t) * math.exp(-t * 300)  # steel, not plastic
+             + body * 0.5 * math.sin(2 * math.pi * weight * t) * math.exp(-t * 120)
+             + body * 0.08 * math.sin(2 * math.pi * weight * 0.5 * t) * math.exp(-t * 110))  # a hint of the mass behind it
+        tc = t - gap
+        if tc > 0:
+            v += catch * (0.45 * math.sin(2 * math.pi * below * tc) * math.exp(-tc * 260)
+                          + 0.2 * body * math.sin(2 * math.pi * weight * tc) * math.exp(-tc * 180)
+                          + 0.25 * flap[i] * math.exp(-tc * 1600))
+        out.append(att * v)
+    return _lowpass(out, soft)
 
 
 # Soft bells for continuous motion: notes of a major pentatonic (any two sound calm together), a
-# rounded strike and a long, gentle ring.
-PENTATONIC = [783.99, 880.0, 1046.5, 1174.66, 1318.51]  # G5 A5 C6 D6 E6
+# rounded strike and a long, gentle ring. Pitched in the middle of the voice's range above it, warm
+# rather than glassy.
+PENTATONIC = [note(n) for n in ("C5", "D5", "E5", "G5", "A5")]
 
 
 def _bell(rng: random.Random, freq: float, length: float = 1.6) -> list[float]:
@@ -199,11 +257,11 @@ def _bell(rng: random.Random, freq: float, length: float = 1.6) -> list[float]:
     out = []
     for i in range(n):
         t = i / RATE
-        strike = min(1.0, t * 300)  # a soft mallet, not a click
-        out.append(strike * (math.sin(2 * math.pi * freq * t) * math.exp(-t * 2.6)
-                             + 0.32 * math.sin(2 * math.pi * freq * 2.005 * t) * math.exp(-t * 4.2)
-                             + 0.12 * math.sin(2 * math.pi * freq * 2.76 * t) * math.exp(-t * 7.5)
-                             + 0.04 * math.sin(2 * math.pi * freq * 5.4 * t) * math.exp(-t * 14)))
+        strike = math.sin(0.5 * math.pi * min(1.0, t * 160))  # a felt mallet: 6 ms in, no click
+        out.append(strike * (math.sin(2 * math.pi * freq * t) * math.exp(-t * 2.4)
+                             + 0.28 * math.sin(2 * math.pi * freq * 2.005 * t) * math.exp(-t * 4.5)
+                             + 0.08 * math.sin(2 * math.pi * freq * 3.01 * t) * math.exp(-t * 8)
+                             + 0.12 * math.sin(2 * math.pi * freq * 0.5 * t) * math.exp(-t * 3)))  # a little warmth under it
     return out
 
 
@@ -244,53 +302,115 @@ def bell_down(rng: random.Random) -> list[float]:
 
 
 def tick(rng: random.Random) -> list[float]:
-    """A pointer stepping: one small, crisp detent."""
-    return _norm(_detent(rng, bright=1.0, body=0.35, ring=4200, latch=0.25, length=0.035))
+    """A pointer stepping, a value flipping, a box landing in a run: the wheel passing one peg."""
+    return _norm(_detent(rng, snap=0.75, tok=note("E6"), body=0.6, weight=note("E4"), catch=0.3, length=0.055))
 
 
-def tock(rng: random.Random) -> list[float]:
-    """A countdown second: a lower, rounder detent."""
-    return _norm(_detent(rng, bright=0.5, body=1.0, ring=2400, thock=700, latch=0.2, length=0.07))
+# The step tik (an array box, a tree node): a watch's tick, tuned by ear in the tik tuner
+# (web/tik-tuner.html, which plays this same formula live). A watch tick is not one click but the
+# escapement's few tiny impacts a couple of milliseconds apart (unlock, impulse, lock): that is what
+# makes it precise. Its ring sits on a note of the key and its overtone a few scale steps above;
+# decays are per second, times in ms, jitter the % pitch difference between takes. Every tick in a
+# run is the same note: steady, like a second hand.
+PEG = {"note": "G8", "decay": 1400, "overtone": 0.6, "overtoneSteps": 2, "noise": 0.8, "noiseHz": 8500, "noiseDecay": 4500,
+       "body": 0.0, "bodyNote": "G6", "clicks": 3, "escapeMs": 2.6, "later": 0.55, "attackMs": 1.65, "lowpass": 9000,
+       "lengthMs": 18, "jitter": 0.3}  # a watch's tick, calm: the escapement's three impacts, each eased in, no bite on top
 
 
-def blip(rng: random.Random) -> list[float]:
-    """Something changing into something else: one detent with a brighter ring."""
-    return _norm(_detent(rng, bright=1.0, body=0.45, ring=4400, thock=1300, latch=0.35, length=0.045))
-
-
-def chime(rng: random.Random) -> list[float]:
-    """A revealed answer: a soft major-third bell, a little slow to fade."""
-    n = int(RATE * 1.3)
-    base = 1046.5 * rng.uniform(0.99, 1.01)  # C6
+def _dial(rng: random.Random, p: dict) -> list[float]:
+    """One watch tick from PEG-style parameters: `clicks` impacts `escapeMs` apart, the first full and
+    the later ones at `later` (each a little softer again), each a grain of contact and a short ring
+    with its overtone, and each eased in over `attackMs` (so none of them hits hard); a trace of body
+    under the first."""
+    n = int(round(RATE * p["lengthMs"] / 1000))
+    f = note(p["note"]) * (1 + rng.uniform(-1, 1) * p["jitter"] / 100)
+    over = step(note(p["note"]), int(p["overtoneSteps"])) / note(p["note"])
+    body = note(p["bodyNote"])
+    grain = _bandpass(_noise(n, rng), p["noiseHz"], 1.5)
+    att = p["attackMs"] / 1000
+    hits = [(k * p["escapeMs"] / 1000, 1.0 if k == 0 else p["later"] * 0.8 ** (k - 1)) for k in range(int(p["clicks"]))]
     out = []
     for i in range(n):
         t = i / RATE
-        att = min(1, t * 120)
-        s = (math.sin(2 * math.pi * base * t) * math.exp(-t * 3.2)
-             + 0.6 * math.sin(2 * math.pi * base * 1.26 * t) * math.exp(-t * 3.8) * min(1, max(0, (t - 0.07) * 120))
-             + 0.18 * math.sin(2 * math.pi * base * 2.01 * t) * math.exp(-t * 7))
-        out.append(s * att)
+        v = p["body"] * math.sin(2 * math.pi * body * t) * math.exp(-t * p["decay"] * 0.5)
+        for t0, level in hits:
+            tc = t - t0
+            if tc >= 0:
+                ease = min(1.0, tc / att) if att > 0 else 1.0
+                v += ease * level * (p["noise"] * grain[i] * math.exp(-tc * p["noiseDecay"])
+                              + math.sin(2 * math.pi * f * tc) * math.exp(-tc * p["decay"])
+                              + p["overtone"] * math.sin(2 * math.pi * f * over * tc) * math.exp(-tc * p["decay"] * 1.6))
+        out.append(v)
+    out = _lowpass(out, p["lowpass"])
+    tail = min(n, int(round(RATE * 0.002)))  # a 2 ms fade at the very end: no click from the cut
+    for i in range(tail):
+        out[n - 1 - i] *= i / tail
     return _norm(out)
 
 
+def peg(rng: random.Random) -> list[float]:
+    """One step of a run (an array box, a tree node): a watch's tick (PEG). The pitch varies only a hair
+    between takes, so a run sounds even."""
+    return _dial(rng, PEG)
+
+
+def tock(rng: random.Random) -> list[float]:
+    """A countdown second: a lower, rounder detent, the dial's heavy notch."""
+    return _norm(_detent(rng, snap=0.4, tok=note("G5"), body=0.9, weight=note("A3"), catch=0.35, length=0.08, soft=3000))
+
+
+def blip(rng: random.Random) -> list[float]:
+    """Something changing into something else: a detent with a higher, clearer tok."""
+    return _norm(_detent(rng, snap=0.55, tok=note("A6"), body=0.5, weight=note("E4"), catch=0.25, length=0.055))
+
+
+def chime(rng: random.Random) -> list[float]:
+    """A revealed answer: a soft major third on felt-mallet bells, the third just after the root."""
+    base = PENTATONIC[0] * 2 * rng.uniform(0.998, 1.002)  # C6, an octave over the motion bells
+    first, third = _bell(rng, base, 1.5), _bell(rng, base * semis(4), 1.4)
+    start = int(0.07 * RATE)
+    out = first + [0.0] * max(0, start + len(third) - len(first))
+    for j, v in enumerate(third):
+        out[start + j] += 0.65 * v
+    return _norm(out)
+
+
+def word_chime(rng: random.Random) -> list[float]:
+    """A word appearing as it's said: one very soft bell note (C6), a felt mallet and a short, clean
+    fade. Quieter and simpler than the payoff chord, so a payoff still lands as the bigger moment."""
+    f = note("C6") * rng.uniform(0.999, 1.001)
+    n = int(RATE * 0.9)
+    out = []
+    for i in range(n):
+        t = i / RATE
+        strike = math.sin(0.5 * math.pi * min(1.0, t * 90))  # 11 ms in: no edge at all
+        out.append(strike * (math.sin(2 * math.pi * f * t) * math.exp(-t * 5.0)
+                             + 0.16 * math.sin(2 * math.pi * f * 2.0 * t) * math.exp(-t * 9.0)
+                             + 0.04 * math.sin(2 * math.pi * f * 3.0 * t) * math.exp(-t * 14.0)))
+    tail = int(RATE * 0.05)
+    for i in range(tail):
+        out[n - 1 - i] *= i / tail
+    return _norm(out, 0.8)
+
+
 def knock(rng: random.Random) -> list[float]:
-    """A shape landing: a weightier detent, more body than bright."""
-    return _norm(_detent(rng, bright=0.75, body=1.3, ring=3000, thock=rng.choice([780, 880, 980]), latch=0.3, length=0.06))
+    """A shape landing: a weightier detent, more of the dial's body than the flapper's snap."""
+    return _norm(_detent(rng, snap=0.5, tok=note(rng.choice(["A5", "C6", "D6"])), body=0.9, weight=note("C4"), catch=0.35, length=0.075, soft=3300))
 
 
 def tap(rng: random.Random) -> list[float]:
-    """A label appearing: a light, bright detent."""
-    return _norm(_detent(rng, bright=1.0, body=0.5, ring=3900, thock=1400, latch=0.3, length=0.04))
+    """A label appearing: a light detent, mostly the flapper's snap."""
+    return _norm(_detent(rng, snap=0.75, tok=note("G6"), body=0.5, weight=note("E4"), catch=0.25, length=0.05))
 
 
 def thump(rng: random.Random) -> list[float]:
-    """Attention, quietly: a soft, low detent with no ring to it."""
-    return _norm(_detent(rng, bright=0.25, body=1.0, ring=2000, thock=420, latch=0.1, length=0.08))
+    """Attention, quietly: a soft, low notch with no snap to it."""
+    return _norm(_detent(rng, snap=0.15, tok=note("D5"), body=0.9, weight=note("G3"), catch=0.15, length=0.09, soft=2000))
 
 
 SOUNDS = {"passage": passage, "swoosh": swoosh, "resolve": resolve, "bell": bell, "bell-up": bell_up, "bell-down": bell_down,
-          "knock": knock, "tap": tap, "tick": tick, "tock": tock, "thump": thump, "blip": blip, "chime": chime,
-          "word": lambda r: tap(r)}  # the label tap, quieter (GAIN): text keeping pace with the voice
+          "knock": knock, "tap": tap, "tick": tick, "peg": peg, "tock": tock, "thump": thump, "blip": blip, "chime": chime,
+          "word": word_chime}
 
 
 # ---------------------------------------------------------------- files
@@ -322,7 +442,7 @@ def ensure() -> Path:
 
 def manifest() -> dict:
     """What the player needs: the event map, each sound's gain and takes, and the card cues."""
-    return {"map": MAP, "gain": GAIN, "duck": DUCK, "cooldown": COOLDOWN, "card": CARD, "takes": TAKES, "bells": sorted(BELLS),
+    return {"map": MAP, "gain": GAIN, "duck": DUCK, "cooldown": COOLDOWN, "card": CARD, "takes": TAKES, "bells": sorted(BELLS), "steady": sorted(STEADY),
             "gap": GAP, "priority": PRIORITY,
             # the version in the URL: a browser never mixes takes cached from an older version
             "sounds": {name: [f"/api/sfx/{name}-{k}.wav?v={VERSION}" for k in range(TAKES)] for name in SOUNDS}}

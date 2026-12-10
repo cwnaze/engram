@@ -3,7 +3,7 @@ import { Narrator } from "./narrator.js";
 import { runVideo } from "./video.js";
 import { mathReady } from "./motion.js";
 import { toSpeech } from "./speech.js";
-import { api, waitJob, h, toast, checkLocal, shuffle, rich } from "./util.js";
+import { api, waitJob, h, toast, checkLocal, shuffle, rich, THEMES, applyTheme, themeFonts } from "./util.js";
 
 const narrator = new Narrator();
 const main = document.getElementById("main");
@@ -13,9 +13,10 @@ let cleanup = () => {};
 // The sidebar's width (drag its right edge; double-click resets) and the split of its three
 // sections (drag a divider between two; double-click makes them equal again), remembered here.
 // the video look: "night" (dark, serif, glowing pastels) or "paper" (light, sans); videos only
-function videoTheme() { return safeGet("vtheme") === "paper" ? "paper" : "night"; }
-function setVideoTheme(t) { safeSet("vtheme", t); document.documentElement.dataset.vtheme = t; }
-document.documentElement.dataset.vtheme = safeGet("vtheme") === "paper" ? "paper" : "night";
+// the theme styles the app and the videos together (and the MP4 an export renders)
+function videoTheme() { return THEMES[safeGet("vtheme")] ? safeGet("vtheme") : "night"; }
+function setVideoTheme(t) { safeSet("vtheme", applyTheme(t)); }
+applyTheme(videoTheme());
 
 function setupSidebar() {
   const side = document.querySelector(".sidebar"), root = document.documentElement;
@@ -190,6 +191,9 @@ function renderStatus() {
     s.secretary?.connected ? h("div", { class: "status-row" }, h("span", { class: "dot ok" }), h("span", {}, "Secretary calendar")) : null,
     h("div", { class: "status-row" }, h("span", { class: `dot ${s.llm !== "none" ? "ok" : "bad"}` }), h("span", {}, s.llm === "api" ? `Claude API · ${s.model}` : s.llm === "cli" ? "Claude Code (subscription)" : "No Claude backend")),
     h("label", { class: "status-row voice" }, h("span", {}, "Voice"), select),
+    h("label", { class: "status-row voice" }, h("span", {}, "Theme"),
+      h("select", { "aria-label": "Theme", onchange: (e) => { setVideoTheme(e.target.value); route(); } },
+        Object.entries(THEMES).map(([k, t]) => h("option", { value: k, selected: k === videoTheme() }, t.name)))),
     h("div", { class: "status-row voice" }, h("span", {}, studioVoices() ? "Narrator" : voiceName()), voiceControl(), previewButton()),
   );
 }
@@ -439,6 +443,13 @@ function renderJobs() {
       h("span", { class: "job-top" }, h("span", { class: "truncate" }, j.title), h("span", { class: "muted small" }, j.status === "running" ? `${j.progress}%` : "")),
       j.status === "running" ? progressBar(j.progress, !/paused/.test(j.stage)) : null,
       h("span", { class: "muted small truncate job-stage" }, jobStage(j)),
+      // the usage limit was reset early: stop waiting and carry on from what's saved
+      j.status === "running" && /paused for the usage limit/.test(j.stage) ? h("button", { class: "btn ghost small job-wake", title: "Your usage limit was reset: carry on now", onclick: async (e) => {
+        e.preventDefault(); e.stopPropagation();
+        await api("/api/jobs/wake", { method: "POST" }).catch(() => {});
+        toast("Resuming.");
+        watchJobs();
+      } }, "Resume now") : null,
       j.status === "error" ? h("button", { class: "job-dismiss", "aria-label": "Dismiss", title: "Dismiss", onclick: async (e) => {
         e.preventDefault(); e.stopPropagation();
         await api(`/api/jobs/${j.id}`, { method: "DELETE" }).catch(() => {});
@@ -843,7 +854,7 @@ function exportControls(id, unit, hasVideo) {
     starting = true;
     refresh();
     try {
-      const result = await api(base + (unit ? "/export/youtube" : "/export"), { method: "POST", body: { theme: videoTheme(), sound_effects: safeGet("sfx") !== "0", ...exportVoice() } });
+      const result = await api(base + (unit ? "/export/youtube" : "/export"), { method: "POST", body: { theme: videoTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") !== "0", ...exportVoice() } });
       jobSeen.set(result.job, "running");
       await watchJobs();
     } catch (e) { toast(e.message); }
@@ -1000,9 +1011,11 @@ async function viewStudio(lesson) {
   // the preview: the player in YouTube mode, with the reveals the export will narrate
   if (lesson.video) {
     await mathReady();
+    await themeFonts();
     stage.replaceChildren(h("p", { class: "muted pad" }, "Preparing the quick-check reveals (only slow the first time)…"));
     const reveals = await api(`/api/lessons/${id}/reveals`).catch(() => ({}));
     if (location.hash.split("/")[2] !== id) return;
+    cleanup(); // a render that finished while this one waited left a player running: stop it first
     cleanup = runVideo(lesson, stage, { h, rich, shuffle, stripMd, narrator, speeds, onFinish: () => render.scrollIntoView({ behavior: "smooth" }),
       markDone: () => {}, safeSet, VOICE_NAMES, videoTheme, setVideoTheme, onTheme: route, youtube: { reveals, hold: 10 } });
   } else stage.replaceChildren(h("p", { class: "muted pad" }, "The video isn't made yet."));
@@ -1026,7 +1039,7 @@ async function viewStudio(lesson) {
   // render: the MP4, played here from the file itself before it's downloaded
   const renderBtn = h("button", { class: "btn primary", onclick: async () => {
     renderBtn.disabled = true;
-    try { const r = await api(`/api/lessons/${id}/export`, { method: "POST", body: { theme: videoTheme(), sound_effects: safeGet("sfx") !== "0", ...exportVoice() } }); toast(`Rendering with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
+    try { const r = await api(`/api/lessons/${id}/export`, { method: "POST", body: { theme: videoTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") !== "0", ...exportVoice() } }); toast(`Rendering with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
     catch (e) { toast(e.message, 5000); renderBtn.disabled = false; }
   } }, "Render the MP4");
   let files = await api(`/api/lessons/${id}/exports`).catch(() => []);
@@ -1117,6 +1130,7 @@ async function viewLesson(id, phase, unit = null) {
   else if (noVideo) cleanup = makeVideoPanel(lesson, body, `#/lesson/${id}/guided${tail}`, () => viewLesson(id, "visualize", unit));
   else if (lesson.video) {
     await mathReady(); // equations are drawn by MathJax; build the video once it can typeset
+    await themeFonts(); // and once the theme's fonts are in, or text is measured in the wrong font
     const resume = await api(`/api/lessons/${id}/position`).catch(() => null);
     if (location.hash.split("/")[2] !== id) return; // the learner left while it loaded
     const savePosition = (beat, checks) => api(`/api/lessons/${id}/position`, { method: "PUT", body: { beat, checks } }).catch(() => {});
@@ -1461,7 +1475,10 @@ function runGuided(lesson, root, onFinish) {
           h("strong", {}, correct ? "Yes. " : h("span", {}, "Answer: ", rich(s.answer), ". ")), rich(s.explanation)));
         if (s.visual) stage.show(s.visual);
         if (voiceOn()) narrator.speak(toSpeech(s.explanation));
-        log.append(h("li", { class: correct ? "ok" : "shown" }, h("span", {}, rich(s.question)), h("strong", {}, rich(s.answer))));
+        // a short answer (a number, a vector) sits beside its question; a sentence goes on its own line
+        // below, in the text face (set in mono and kept on one line, it ran off the card)
+        const long = String(s.answer || "").replace(/\$[^$]*\$/g, "xxxx").length > 28;
+        log.append(h("li", { class: `${correct ? "ok" : "shown"}${long ? " long" : ""}` }, h("span", {}, rich(s.question)), h("strong", {}, rich(s.answer))));
         const nextBtn = h("button", { class: "btn primary", onclick: () => { step++; narrator.stop(); renderStep(); } }, step + 1 < exercise.steps.length ? "Next step →" : "Finish problem →");
         feedback.append(h("div", { class: "row" }, nextBtn));
         nextBtn.focus();
@@ -1539,7 +1556,9 @@ async function judge(item, val, feedbackEl) {
 
 function runPractice(root, { lesson = null, cards = null, title = "", onDone = null, doneLabel = "Mark session done" } = {}) {
   let alive = true;
-  let queue, results = { right: 0, wrong: 0 };
+  let queue, results = { right: 0, wrong: 0 }, checking = false;
+  // back into this run's pool for a retry: once, however many times it's missed or rated "again"
+  const requeue = (card) => { if (!queue.some((c) => c.id === card.id)) queue.push(card); };
 
   // full: every question in the lesson (the restart button), not only the ones due
   async function start(full = false) {
@@ -1575,8 +1594,13 @@ function runPractice(root, { lesson = null, cards = null, title = "", onDone = n
     input.focus();
 
     async function submit(val) {
-      if (!String(val).trim() || !rate.hidden) return;
-      const correct = await judge(card, val, feedback);
+      // one answer at a time: grading a typed answer takes a few seconds, and a second submit in that
+      // time (Enter, then a click) graded it twice, so a miss went back into the pool twice and the
+      // card came back again after it was answered right on the retry
+      if (!String(val).trim() || !rate.hidden || checking) return;
+      checking = true;
+      let correct;
+      try { correct = await judge(card, val, feedback); } finally { checking = false; }
       if (correct === null) return;
       input.lock();
       results[correct ? "right" : "wrong"]++;
@@ -1587,7 +1611,7 @@ function runPractice(root, { lesson = null, cards = null, title = "", onDone = n
         // a miss isn't rated like a success: it's recorded as "again" (so review brings it back soon)
         // and goes back into this run's pool, so the count doesn't drop until it's answered right
         api(`/api/review/${encodeURIComponent(card.id)}`, { method: "POST", body: { grade: "again" } }).catch((e) => toast(e.message));
-        queue.push(card);
+        requeue(card);
         const go = h("button", { class: "btn primary", onclick: () => next() }, "Next question");
         rate.replaceChildren(h("span", { class: "muted small" }, "This one goes back into the pool. You'll see it again before you finish."), go);
         go.focus();
@@ -1605,7 +1629,8 @@ function runPractice(root, { lesson = null, cards = null, title = "", onDone = n
       rate.onkeydown = null;
       try { await api(`/api/review/${encodeURIComponent(card.id)}`, { method: "POST", body: { grade: g } }); }
       catch (e) { toast(e.message); }
-      if (g === "again") queue.push(card);
+      if (g === "again") requeue(card);
+      else queue = queue.filter((c) => c.id !== card.id); // answered right: no copy of it is left waiting
       next();
     }
   }

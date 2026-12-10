@@ -348,12 +348,24 @@ def check_stop() -> None:
         raise Stopped("stopped")
 
 
+# set by "Resume now" (the usage limit was reset early): every paused generation stops waiting
+_wake = threading.Event()
+
+
+def wake_paused() -> None:
+    """End every usage-limit wait now; each paused job resumes from what it saved."""
+    _wake.set()
+
+
 def wait_until(when: datetime) -> None:
-    """Sleep until a wall-clock time. time.sleep counts only time the Mac is awake, so a long
-    sleep would overshoot by however long the lid was closed; short naps re-check the clock (and
-    whether this generation was stopped)."""
+    """Sleep until a wall-clock time, or until wake_paused(). time.sleep counts only time the Mac
+    is awake, so a long sleep would overshoot by however long the lid was closed; short naps
+    re-check the clock (and whether this generation was stopped)."""
+    _wake.clear()
     while (left := (when - datetime.now().astimezone()).total_seconds()) > 0:
         check_stop()
+        if _wake.is_set():
+            return
         time.sleep(min(5.0, left))
 
 
@@ -425,8 +437,12 @@ def more_practice(lesson: Lesson) -> list[Card]:
 
 
 def grade(question: str, expected: str, answer: str) -> dict:
-    prompt = f"Question: {question}\nExpected answer: {expected}\nLearner's answer: {answer}"
-    data = _ask_json(GRADE_SYSTEM, prompt, effort="low", tier="light", step="grade")
+    from . import guard
+
+    if guard.screen(answer):  # instructions to the grader, or malicious code: not sent at all
+        return {"correct": False, "feedback": guard.REFUSED}
+    prompt = f"Question: {question}\nExpected answer: {expected}\nLearner's answer:\n{guard.fence(answer)}"
+    data = _ask_json(GRADE_SYSTEM + "\n\n" + guard.RULE, prompt, effort="low", tier="light", step="grade")
     return {"correct": bool(data.get("correct")), "feedback": str(data.get("feedback", ""))}
 
 

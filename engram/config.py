@@ -100,7 +100,7 @@ def load() -> Settings:
         openai_models=_tiers("OPENAI", ""),
         openai_vision=_env("ENGRAM_OPENAI_VISION").lower() in ("1", "true", "yes"),
         video_budget=float(_env("ENGRAM_VIDEO_BUDGET", "1.0")),
-        word_gap=int(_env("ENGRAM_WORD_GAP", "7")),
+        word_gap=int(_env("ENGRAM_WORD_GAP", "9")),
         jobs=int(_env("ENGRAM_JOBS", "3")),
         tts=_env("ENGRAM_TTS", "auto"),
         elevenlabs_key=_env("ELEVENLABS_API_KEY"),

@@ -47,7 +47,8 @@ export function unlockSfx() {
     c.resume().catch(() => {});
   }
 }
-for (const ev of ["pointerdown", "keydown", "touchend"]) document.addEventListener(ev, unlockSfx, { capture: true, passive: true });
+// every kind of press: which of them Safari counts as the gesture that may start audio varies
+for (const ev of ["pointerdown", "mousedown", "pointerup", "click", "keydown", "touchend"]) document.addEventListener(ev, unlockSfx, { capture: true, passive: true });
 
 // Each take loads on its own: one file that fails (mid-regeneration, a dropped request) silences
 // only itself, and a load that got nothing is tried again the next time a video starts.
@@ -91,33 +92,54 @@ async function decodeAll() {
 // `glide` [from, to] bends its pitch over the sound to match the motion: rising for something going
 // up or arriving, falling for something going down or leaving (the engine works it out).
 export function playSound(name, rate = 1, talking = false, glide = null) {
-  if (!sfx.enabled || !ctx || !manifest) return;
+  if (!sfx.enabled || !manifest) return;
   // a bell shows direction with its notes (a rising or falling pair), never by sliding in pitch
   if ((manifest.bells || []).includes(name)) {
     const [a, b] = glide || [1, 1];
     name = b > a * 1.02 ? `${name}-up` : b < a * 0.98 ? `${name}-down` : name;
     glide = null;
   }
+  const urls = manifest.sounds?.[name] || [];
   const takes = buffers.get(name);
-  if (!takes?.length) return;
+  // Web Audio not running (Safari keeps it suspended until it counts a press as the gesture, and
+  // sometimes not even then): play the take through an <audio> element instead, the way the
+  // narration plays, which Safari doesn't hold back. Only the pitch glide is lost.
+  const viaElement = !ctx || ctx.state !== "running" || !takes?.length;
+  if (viaElement ? !urls.length : !takes?.length) return;
   const now = performance.now();
   if (now - (last.get(name) || -1e9) < 1000 * (manifest.cooldown?.[name] ?? 0.06)) return;
-  // two sounds at nearly the same moment blur into noise: only the more important plays
+  // two sounds at nearly the same moment blur into noise: only the more important plays. Coming second,
+  // it cuts the first one off (a chime and a tock together read as one muddle: just the chime)
   const rank = (n) => manifest.priority?.[n] ?? 5;
-  if (lastAny && now - lastAny.at < 1000 * (manifest.gap ?? 0.15) && rank(name) >= rank(lastAny.name)) return;
+  if (lastAny && now - lastAny.at < 1000 * (manifest.gap ?? 0.15)) {
+    if (rank(name) >= rank(lastAny.name)) return;
+    try { lastAny.stop?.(); } catch {}
+  }
   lastAny = { at: now, name };
   last.set(name, now);
-  if (ctx.state !== "running") ctx.resume().catch(() => {}); // only works after a tap; unlockSfx handles that
+  const level = (manifest.gain[name] ?? 0.15) * (talking ? (manifest.duck ?? 0.65) : 1);
+  // a pitched sound on a note of the key stays on it: no random detune, and it doesn't follow the
+  // player's speed (1.15x would pull it sharp, off the key the other sounds are in)
+  const steady = (manifest.steady || []).includes(name);
+  const base = steady ? 1 : Math.min(1.25, Math.max(0.85, rate)) * (0.97 + Math.random() * 0.06);
+  if (viaElement) {
+    ctx?.resume?.().catch(() => {}); // and try to wake Web Audio for the next one
+    const a = new Audio(urls[Math.floor(Math.random() * urls.length)]);
+    a.volume = Math.min(1, level); a.preservesPitch = false; a.playbackRate = base * ((glide || [1, 1])[0]);
+    a.play().catch(() => {});
+    lastAny.stop = () => a.pause();
+    return;
+  }
   const src = ctx.createBufferSource();
   src.buffer = takes[Math.floor(Math.random() * takes.length)];
-  const base = Math.min(1.25, Math.max(0.85, rate)) * (0.97 + Math.random() * 0.06);
   const [from, to] = glide || [1, 1];
   src.playbackRate.setValueAtTime(base * from, ctx.currentTime);
   if (to !== from) src.playbackRate.linearRampToValueAtTime(base * to, ctx.currentTime + src.buffer.duration / (base * (from + to) / 2));
   const gain = ctx.createGain();
-  gain.gain.value = (manifest.gain[name] ?? 0.15) * (talking ? (manifest.duck ?? 0.65) : 1);
+  gain.gain.value = level;
   src.connect(gain).connect(ctx.destination);
   src.start();
+  lastAny.stop = () => src.stop();
 }
 
 // The sound an engine action makes on a kind of object ("add" an arrow -> "draw"), or none.
