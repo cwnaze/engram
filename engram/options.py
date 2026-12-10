@@ -17,12 +17,14 @@ import urllib.request
 from . import config
 
 TTS = ["auto", "elevenlabs", "voicestudio", "qwen", "kokoro", "say", "browser"]
-BACKEND_HELP = "One of api, cli, codex, agy, openai, or several in order (cli,codex): when one hits its usage limit, the next takes over."
+BACKEND_HELP = "Add a fallback to keep going when the first one hits its usage limit."
 
 
-def _f(key, label, kind="text", default="", help="", options=None, restart=False, placeholder=""):
+def _f(key, label, kind="text", default="", help="", options=None, restart=False, placeholder="", builtin=""):
+    """builtin: what engram does when the field is left alone, for an override that's off until
+    switched on (the generation limits)."""
     return {"key": key, "label": label, "kind": kind, "default": default, "help": help,
-            "options": options, "restart": restart, "placeholder": placeholder}
+            "options": options, "restart": restart, "placeholder": placeholder, "builtin": builtin}
 
 
 SECTIONS = [
@@ -63,7 +65,7 @@ SECTIONS = [
     {"id": "llm", "title": "AI models", "intro": "What writes the lessons and videos. "
      "On auto, engram uses the Claude API when it has a key, otherwise Claude Code on your subscription.",
      "fields": [
-         _f("ENGRAM_LLM", "Backend", default="auto", help=BACKEND_HELP, placeholder="auto"),
+         _f("ENGRAM_LLM", "Backend", "backend", "auto", help=BACKEND_HELP),
          _f("ANTHROPIC_API_KEY", "Claude API key", "secret", placeholder="sk-ant-…",
             help="Billed per token. With a key and the backend on auto, engram uses the API instead of your Claude Code subscription."),
          _f("ENGRAM_MODEL", "Claude API model", default="claude-opus-5-5"),
@@ -72,12 +74,12 @@ SECTIONS = [
          _f("ENGRAM_MODEL_LIGHT", "Light model", default="claude-haiku-4-5-20251001", help="Pronunciation, read-throughs, grading."),
          _f("ENGRAM_EFFORT", "Effort", "select", "medium", options=["low", "medium", "high", "max"]),
      ]},
-    {"id": "routes", "title": "Backend per step", "intro": "Send each kind of work to its own backends. Empty uses the main backend (repairs follow the video's).",
+    {"id": "routes", "title": "Backend per step", "intro": "Send each kind of work to its own backend. Only backends set up on this computer are listed; each step uses the main one unless you pick another (repairs follow the video's).",
      "fields": [
-         _f("ENGRAM_LLM_VIDEO", "Video outlines and storyboards", placeholder="same as Backend"),
-         _f("ENGRAM_LLM_REPAIR", "Storyboard repairs", placeholder="same as video"),
-         _f("ENGRAM_LLM_WRITING", "Lesson text and practice", placeholder="same as Backend"),
-         _f("ENGRAM_LLM_CHECKS", "Small checks and grading", placeholder="same as Backend"),
+         _f("ENGRAM_LLM_VIDEO", "Video outlines and storyboards", "backend", placeholder="Same as Backend"),
+         _f("ENGRAM_LLM_REPAIR", "Storyboard repairs", "backend", placeholder="Same as video"),
+         _f("ENGRAM_LLM_WRITING", "Lesson text and practice", "backend", placeholder="Same as Backend"),
+         _f("ENGRAM_LLM_CHECKS", "Small checks and grading", "backend", placeholder="Same as Backend"),
      ]},
     {"id": "openai", "title": "OpenAI-compatible server", "intro": "A local llama.cpp, LM Studio or Ollama, OpenRouter, or Gemini's API. Use it as the openai backend.",
      "fields": [
@@ -97,12 +99,14 @@ SECTIONS = [
          _f("ENGRAM_AGY_MODEL_BULK", "Antigravity bulk model", default="gemini-4-neon-medium"),
          _f("ENGRAM_AGY_MODEL_LIGHT", "Antigravity light model", default="gemini-4-hydrogen-medium"),
      ]},
-    {"id": "generation", "title": "Generation", "fields": [
-        _f("ENGRAM_JOBS", "Lessons made at once", "int", "3"),
-        _f("ENGRAM_VIDEO_BUDGET", "Video budget (dollars)", "number", "1.0",
+    {"id": "generation", "title": "Generation", "intro": "engram's own values are the ones lessons have been made with. Switch one on only to override it.",
+     "fields": [
+        _f("ENGRAM_JOBS", "Lessons made at once", "int", "3", builtin="3 at a time"),
+        _f("ENGRAM_VIDEO_BUDGET", "Video budget (dollars)", "number", "1.0", builtin="$1.00 per video",
            help="API-equivalent spend per video before optional review and repair are skipped."),
-        _f("ENGRAM_WORD_GAP", "Word gap", "int", "9", help="Most spoken words without something new on screen. Higher means fewer repairs."),
-        _f("ENGRAM_VIDEO_SPEED", "Exported video speed", "number", "1.07", restart=True),
+        _f("ENGRAM_WORD_GAP", "Word gap", "int", "9", builtin="9 words",
+           help="Most spoken words without something new on screen. Higher means fewer repairs."),
+        _f("ENGRAM_VIDEO_SPEED", "Exported video speed", "number", "1.07", restart=True, builtin="1.07×"),
     ]},
     {"id": "server", "title": "Server and files", "intro": "These take effect when engram restarts.", "fields": [
         _f("ENGRAM_HOST", "Host", default="127.0.0.1", restart=True, help="127.0.0.1 keeps engram on this computer only."),

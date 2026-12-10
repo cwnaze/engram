@@ -805,6 +805,7 @@ function pattern(src, onChange, examples) {
 
 // Everything engram reads from .env, editable here: voices and their keys, model backends, generation.
 // Saved to .env; most changes apply at once, the rest (marked) when engram restarts.
+const BACKEND_NAMES = { cli: "Claude Code", api: "Claude API", codex: "Codex", agy: "Antigravity", openai: "OpenAI-compatible server" };
 const PLAY_ICON = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5.2v9.6a.6.6 0 0 0 .9.5l7.4-4.8a.6.6 0 0 0 0-1L7.9 4.7a.6.6 0 0 0-.9.5z"/></svg>';
 
 async function viewSettings() {
@@ -813,6 +814,13 @@ async function viewSettings() {
   const here = location.hash;
   let elVoices = null; // the ElevenLabs account's voices, once loaded
   const panels = new Map(); // section id -> its panel, redrawn alone after a save
+  const overriding = new Set(); // generation limits switched on here but not given a value yet
+  function redraw(key, saved) {
+    const sec = info.sections.find((x) => x.fields.some((y) => y.key === key));
+    const fresh = section(sec, saved);
+    panels.get(sec.id).replaceWith(fresh); panels.set(sec.id, fresh);
+    return fresh;
+  }
 
   // Each field saves on its own when it changes (a typed value once you leave it or press Enter);
   // only the section it's in redraws, with the field marked saved.
@@ -832,9 +840,8 @@ async function viewSettings() {
       renderStatus();
       if (r.restart?.length) toast(`Saved. Restart engram to apply ${r.restart.join(", ")}.`, 6000);
       if (location.hash !== here) return;
-      const sec = info.sections.find((x) => x.fields.some((y) => y.key === f.key));
-      const old = panels.get(sec.id), fresh = section(sec, f.key);
-      old.replaceWith(fresh); panels.set(sec.id, fresh);
+      if (!value) overriding.delete(f.key);
+      redraw(f.key, f.key);
       if (focus) document.getElementById(focus)?.focus();
     } catch (err) {
       toast(err.message, 6000);
@@ -900,10 +907,49 @@ async function viewSettings() {
         onclick: (e) => play(elVoices.find((v) => v.id === pick.value)?.preview, e.currentTarget) });
       return h("div", { class: "row gap tight" }, pick, hear);
     }
-    return h("input", { id, class: "input", type: "text",
+    if (f.kind === "backend") return backendChain(f, id, locked);
+    const input = (value) => h("input", { id, class: "input", type: "text",
       inputmode: f.kind === "int" ? "numeric" : f.kind === "number" ? "decimal" : null, spellcheck: "false", disabled: locked,
-      placeholder: f.placeholder || f.default, value: current, onchange: (e) => set(f, e.target.value.trim()),
+      placeholder: f.placeholder || f.default, value, onchange: (e) => set(f, e.target.value.trim()),
       onkeydown: (e) => { if (e.key === "Enter") e.target.blur(); } });
+    if (f.builtin) {
+      // a limit that's off until switched on: off, engram uses its own value (said beside the switch)
+      const on = !!f.value || overriding.has(f.key);
+      const sw = h("label", { class: "override" },
+        h("input", { type: "checkbox", checked: on, disabled: locked, "aria-label": `Set my own ${f.label.toLowerCase()}`, onchange: (e) => {
+          if (e.target.checked) { overriding.add(f.key); redraw(f.key); document.getElementById(id)?.focus(); }
+          else { overriding.delete(f.key); f.value ? set(f, "") : redraw(f.key); }
+        } }),
+        h("span", {}, on ? "My own value" : h("span", {}, "engram's own: ", h("strong", {}, f.builtin))));
+      return on ? h("div", { class: "override-on" }, sw, input(current || f.default)) : sw;
+    }
+    return input(current);
+  }
+
+  // the model backend (or a step's): a menu of the backends set up here, and after one is picked, a
+  // "then" menu for the one that takes over when it hits its usage limit
+  function backendChain(f, id, locked) {
+    const avail = info.available.llm;
+    const chain = (f.value || "").split(",").map((x) => x.trim()).filter((x) => x && x !== "auto");
+    const select = (i) => {
+      const before = chain.slice(0, i);
+      const opts = Object.keys(BACKEND_NAMES).filter((b) => (avail[b] || chain[i] === b) && !before.includes(b));
+      const none = i ? "No fallback" : f.key === "ENGRAM_LLM" ? "Auto: the Claude API with a key, else Claude Code" : f.placeholder;
+      return h("select", { id: i ? `${id}-${i}` : id, class: "input", disabled: locked, "aria-label": i ? `${f.label}: fallback ${i}` : f.label,
+        onchange: (e) => {
+          const b = e.target.value;
+          set(f, (b ? [...before, b, ...chain.slice(i + 1).filter((x) => x !== b)] : before).join(","));
+        } },
+        h("option", { value: "", selected: !chain[i] }, none),
+        opts.map((b) => h("option", { value: b, selected: chain[i] === b }, BACKEND_NAMES[b] + (avail[b] ? "" : " (not set up)"))));
+    };
+    const parts = [select(0)];
+    for (let i = 1; i <= chain.length && i < 4; i++) {
+      const left = Object.keys(BACKEND_NAMES).filter((b) => avail[b] && !chain.slice(0, i).includes(b));
+      if (i === chain.length && !left.length) break;
+      parts.push(h("span", { class: "chain-then muted small" }, "then"), select(i));
+    }
+    return h("div", { class: "backend-chain" }, parts);
   }
 
   function field(f, saved) {

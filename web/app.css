@@ -1015,3 +1015,11 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 input[type="checkbox"]:disabled { opacity: .45; cursor: default; }
 @media (prefers-reduced-motion: reduce) { input[type="checkbox"], input[type="checkbox"]::after { transition: none; } }
 .error-text.flush { margin-left: 0; }
+
+/* settings: a backend and its fallbacks; a limit that's engram's own until switched on */
+.backend-chain { display: flex; flex-direction: column; gap: 6px; }
+.chain-then { padding-left: 2px; }
+.override { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 14px; color: var(--ink-2); cursor: pointer; }
+.override strong { color: var(--ink); font-weight: 650; }
+.override-on { display: flex; flex-direction: column; gap: 8px; }
+.override-on .override { min-height: 0; }
