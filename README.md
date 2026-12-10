@@ -19,6 +19,11 @@ cd ~/Desktop/engram
 ```
 
 Requires [uv](https://docs.astral.sh/uv/) (it installs Python 3.12 and the dependencies on first run).
+The first screen sets up your vault: pick it, and engram works out how it's organized from its structure
+(folders, frontmatter, headings, links; never what the notes say). Turn off any course, project or folder you
+don't want in engram, adjust how groups, hubs, units and lectures are found (the counts and example headings
+update as you go), then pick a narrator voice and a model in Settings. Reopen it any time from the vault name
+in the sidebar.
 Pick a note in the sidebar, choose the whole note or one section, and press **Make lesson**.
 A built-in demo lesson on heap insertion is ready to play right away.
 
@@ -230,10 +235,10 @@ Or copy `.env.example` to `.env` and edit it. The main settings:
 - `ENGRAM_LLM`: `auto` | `api` | `cli` | `codex` | `agy` | `openai`, or several in order (see Models)
 - `ENGRAM_TTS`: default voice provider
 - `KOKORO_VOICE_FEMALE` / `KOKORO_VOICE_MALE` (and the same pair for `SAY_`, `ELEVENLABS_` and `VOICESTUDIO_`): which
-  voice the female/male toggle uses for each provider
+  female and male voice each provider offers in the sidebar's narrator menu
 
-The vault is read-only to engram: it never writes to your notes. `Daily/`, `Attachments/`, and
-`Templates/` are skipped.
+The vault is read-only to engram: it never writes to your notes. Folders and groups turned off in vault setup
+(saved to `data/vault.json`) are skipped.
 
 ## Keyboard
 

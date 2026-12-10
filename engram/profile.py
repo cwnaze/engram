@@ -37,6 +37,8 @@ class Profile(BaseModel):
     # fallback, which is another frontmatter key or "folder" (the note's top-level folder)
     group_keys: list[str] = ["course", "certification", "topic", "project", "client"]
     group_fallback: str = "area"
+    # groups (by key) left out of engram: not in the sidebar, not offered for lessons
+    hidden_groups: list[str] = []
     # ## headings inside a note that each hold one lecture (a note with two or more is a unit)
     lecture_heading: str = LECTURE
     # headings in a hub that each start a unit (the notes linked under one make up the unit)

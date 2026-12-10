@@ -189,31 +189,60 @@ def infer(root: Path, use_claude: bool = True) -> tuple[Profile, dict]:
         return guess, s
 
 
-def preview(p: Profile, max_groups: int = 40) -> dict:
-    """What engram would show with this profile: groups, hubs, units, lecture splits."""
+def preview(p: Profile, max_groups: int = 200) -> dict:
+    """What engram would show with this profile (groups, hubs, units, lecture splits), every group
+    included or not, and what the setup screen's controls offer: the vault's top-level folders, its
+    frontmatter keys and note types, and headings the unit and lecture patterns match."""
     v = Vault(profile=p)
-    tree = v.tree()
+    hidden = set(p.hidden_groups)
+    tree = v.tree(include_hidden=True)
     groups = []
-    units_total = 0
     for g in tree[:max_groups]:
-        entry = {"label": g["label"], "hub": g["hub"], "notes": len(g["notes"]), "units": []}
+        entry = {"key": g["key"], "label": g["label"], "hub": g["hub"], "notes": len(g["notes"]) + (1 if g["hub"] else 0),
+                 "hidden": g["key"] in hidden, "units": []}
         if g["hub"]:
             note = v.read(g["hub"])
             for u in hub_units(v, note["body"], g["hub"]):
                 entry["units"].append({"title": u["title"], "lessons": len(u["lessons"])})
-            units_total += len(entry["units"])
         groups.append(entry)
+    shown = [g for g in groups if not g["hidden"]]
+    keys: Counter = Counter()
+    types: Counter = Counter()
+    lecture_ex: list[str] = []
+    unit_ex: list[str] = []
     split = 0
+    lecture_rx, unit_rx = p.lecture_re(), p.unit_re()
     for n in v.notes():
-        _, body = split_frontmatter(n.path.read_text(errors="replace", encoding="utf-8"))
+        meta, body = split_frontmatter(n.path.read_text(errors="replace", encoding="utf-8"))
+        keys.update(k for k in meta if isinstance(k, str))
+        if p.type_key and isinstance(meta.get(p.type_key), str):
+            types[meta[p.type_key]] += 1
+        if n.group in hidden:
+            continue
         split += bool(lectures(body, p))
+        for m in ANY_HEADING.finditer(body):
+            title = m.group(2).strip()
+            if len(m.group(1)) == 2 and len(lecture_ex) < 6 and lecture_rx.match(title) and title not in lecture_ex:
+                lecture_ex.append(title[:48])
+            if n.is_hub and len(unit_ex) < 6 and unit_rx.match(title) and title not in unit_ex:
+                unit_ex.append(title[:48])
+    folders: Counter = Counter()
+    for path in p.root.rglob("*.md"):
+        rel = path.relative_to(p.root)
+        if len(rel.parts) > 1 and not rel.parts[0].startswith("."):
+            folders[rel.parts[0]] += 1
     return {
-        "notes": sum(len(g["notes"]) + (1 if g["hub"] else 0) for g in tree),
-        "groups": len(tree),
-        "hubs": sum(1 for g in tree if g["hub"]),
-        "units": units_total,
+        "notes": sum(g["notes"] for g in shown),
+        "groups": len(shown),
+        "hubs": sum(1 for g in shown if g["hub"]),
+        "units": sum(len(g["units"]) for g in shown),
         "lecture_notes": split,
         "list": sorted(groups, key=lambda g: (g["hub"] is None, natural_key(g["label"]))),
+        "folders": [{"name": f, "notes": c} for f, c in sorted(folders.items(), key=lambda x: natural_key(x[0]))],
+        "keys": [{"key": k, "notes": c} for k, c in keys.most_common(30)],
+        "types": [{"value": t, "notes": c} for t, c in types.most_common(30)],
+        "lecture_examples": lecture_ex,
+        "unit_examples": unit_ex,
     }
 
 

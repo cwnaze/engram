@@ -129,7 +129,8 @@ def status():
         "vault": str(vault_profile.vault_path() or ""),
         "vault_ok": bool(vault_profile.vault_path() and vault_profile.vault_path().is_dir()),
         "vault_name": vault_profile.vault_path().name if vault_profile.vault_path() else "",
-        "setup": vault_profile.current() is None,
+        # first run: nothing saved yet, so setup (pick the vault, what to include) comes first
+        "setup": vault_profile.current() is None or not vault_profile.PATH.exists(),
         "profile_source": (vault_profile.current().source if vault_profile.current() else ""),
         "llm": llm.backend_name(),
         "model": llm.model_label(),

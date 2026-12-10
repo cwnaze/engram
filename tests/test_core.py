@@ -54,6 +54,19 @@ def test_vault_tree(tmp_path):
     assert note["links"] == ["COP3530"]
 
 
+
+def test_hidden_groups_leave_the_tree_but_setup_still_sees_them(tmp_path):
+    from engram.analyze import preview
+    from engram.profile import Profile
+
+    (tmp_path / "COP3530.md").write_text("---\ntype: hub\ncourse: cop3530\n---\n# Hub\n", encoding="utf-8")
+    (tmp_path / "Recipes.md").write_text("---\ncourse: recipes\n---\n# Pie\n", encoding="utf-8")
+    p = Profile(vault=str(tmp_path), hidden_groups=["recipes"])
+    assert [g["key"] for g in Vault(profile=p).tree()] == ["cop3530"]
+    pv = preview(p)
+    assert pv["groups"] == 1 and {g["key"]: g["hidden"] for g in pv["list"]} == {"cop3530": False, "recipes": True}
+
+
 def test_schedule():
     ease, interval, reps = schedule(2.5, 0, 0, 2)
     assert (interval, reps) == (1, 1)
