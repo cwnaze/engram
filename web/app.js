@@ -207,10 +207,11 @@ function renderStatus() {
 }
 
 // the theme's light / dark switch: shows the mode it switches to
-const GEAR = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.8l1.3 1.9 2.2-.6.6 2.2 2.1.9-.6 2.2 1.6 1.6-1.6 1.6.6 2.2-2.1.9-.6 2.2-2.2-.6L10 17.2l-1.3-1.9-2.2.6-.6-2.2-2.1-.9.6-2.2L2.8 9l1.6-1.6-.6-2.2 2.1-.9.6-2.2 2.2.6z"/></svg>';
-const STOP_ICON = '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5.5" y="5.5" width="9" height="9" rx="1.5"/></svg>';
-const SUN = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.6v1.8M10 15.6v1.8M2.6 10h1.8M15.6 10h1.8M4.8 4.8l1.3 1.3M13.9 13.9l1.3 1.3M4.8 15.2l1.3-1.3M13.9 6.1l1.3-1.3"/></svg>';
-const MOON = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.6 12.4A6.2 6.2 0 0 1 7.6 4.4a6.2 6.2 0 1 0 8 8z"/></svg>';
+// the footer's icons: one family on a 24-unit grid with a 2-unit round stroke
+const GEAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>';
+const STOP_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect class="solid" x="6" y="6" width="12" height="12" rx="2"/></svg>';
+const SUN = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+const MOON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z"/></svg>';
 function modeButton() {
   const dark = themeMode() === "dark";
   return h("button", { class: "ctl foot-icon mode-switch", type: "button", title: dark ? "Light mode" : "Dark mode",
@@ -806,9 +807,17 @@ function pattern(src, onChange, examples) {
 // Everything engram reads from .env, editable here: voices and their keys, model backends, generation.
 // Saved to .env; most changes apply at once, the rest (marked) when engram restarts.
 const BACKEND_NAMES = { cli: "Claude Code", api: "Claude API", codex: "Codex", agy: "Antigravity", openai: "OpenAI-compatible server" };
-const PLAY_ICON = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5.2v9.6a.6.6 0 0 0 .9.5l7.4-4.8a.6.6 0 0 0 0-1L7.9 4.7a.6.6 0 0 0-.9.5z"/></svg>';
+const PLAY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path class="solid" d="M8 5.6v12.8a1 1 0 0 0 1.53.85l10.2-6.4a1 1 0 0 0 0-1.7L9.53 4.75A1 1 0 0 0 8 5.6z"/></svg>';
 
-async function viewSettings() {
+// Settings in four pages; a provider that isn't set up folds away with its status
+const SETTING_GROUPS = [
+  { id: "voice", title: "Voice", sections: ["voice", "elevenlabs", "voicestudio", "local"] },
+  { id: "models", title: "Models", sections: ["llm", "routes", "openai", "other-models"] },
+  { id: "generation", title: "Generation", sections: ["generation"] },
+  { id: "advanced", title: "Advanced", sections: ["server"] },
+];
+
+async function viewSettings(tab) {
   let info;
   try { info = await api("/api/settings"); } catch (e) { return setMain(h("p", { class: "error" }, e.message)); }
   const here = location.hash;
@@ -934,7 +943,7 @@ async function viewSettings() {
     const select = (i) => {
       const before = chain.slice(0, i);
       const opts = Object.keys(BACKEND_NAMES).filter((b) => (avail[b] || chain[i] === b) && !before.includes(b));
-      const none = i ? "No fallback" : f.key === "ENGRAM_LLM" ? "Auto: the Claude API with a key, else Claude Code" : f.placeholder;
+      const none = i ? "No fallback" : f.key === "ENGRAM_LLM" ? "Auto" : f.placeholder;
       return h("select", { id: i ? `${id}-${i}` : id, class: "input", disabled: locked, "aria-label": i ? `${f.label}: fallback ${i}` : f.label,
         onchange: (e) => {
           const b = e.target.value;
@@ -953,55 +962,72 @@ async function viewSettings() {
   }
 
   function field(f, saved) {
-    return h("div", { class: `setting${f.kind === "bool" ? " inline" : ""}` },
-      h("label", { class: "setting-label", for: `set-${f.key}` }, f.label,
-        saved === f.key ? h("span", { class: "setting-saved", role: "status" }, "Saved") : null,
-        f.restart ? h("span", { class: "setting-tag" }, "restart") : null,
-        f.source === "shell" ? h("span", { class: "setting-tag" }, "set in shell") : null),
-      control(f),
-      f.help ? h("p", { class: "muted small setting-help" }, f.help) : null);
+    return h("div", { class: "set-row" },
+      h("div", { class: "set-label" },
+        h("label", { for: `set-${f.key}` }, f.label,
+          f.restart ? h("span", { class: "setting-tag" }, "restart") : null,
+          f.source === "shell" ? h("span", { class: "setting-tag" }, "set in shell") : null,
+          saved === f.key ? h("span", { class: "setting-saved", role: "status" }, "Saved") : null),
+        f.help ? h("p", {}, f.help) : null),
+      h("div", { class: "set-control" }, control(f)));
   }
 
+  // what a section reports about itself: a line under the voice and model choices, and for a
+  // provider, whether it's set up (it folds away when it isn't)
   function extras(s) {
     const a = info.available;
-    if (s.id === "voice") {
-      return h("div", { class: "row gap wrap tight" }, h("span", { class: "muted small" }, "Ready here:"),
-        a.tts.map((p) => h("span", { class: `chip static${p === a.tts_default ? " active" : ""}` }, VOICE_NAMES[p]?.split(" (")[0] || p)));
-    }
-    if (s.id === "llm") {
-      return h("div", { class: "row gap wrap tight" }, h("span", { class: "muted small" }, "Installed or configured:"),
-        Object.entries(a.llm).map(([b, ok]) => h("span", { class: `chip static${b === a.llm_now ? " active" : ""}${ok ? "" : " off"}`,
-          title: ok ? (b === a.llm_now ? "In use now" : "Available") : "Not set up" }, b)));
-    }
+    const names = (list) => list.join(", ");
+    if (s.id === "voice") return h("p", { class: "set-note" }, "Ready on this computer: ", h("strong", {}, names(a.tts.map((p) => VOICE_NAMES[p]?.split(" (")[0] || p))));
+    if (s.id === "llm") return h("p", { class: "set-note" }, "Set up here: ", h("strong", {}, names(Object.keys(BACKEND_NAMES).filter((b) => a.llm[b]).map((b) => BACKEND_NAMES[b])) || "none"));
     if (s.id === "elevenlabs") {
-      const out = h("span", { class: "status-row small" });
-      if (elVoices) return h("div", { class: "row gap tight" }, h("span", { class: "status-row small" }, h("span", { class: "dot ok" }), h("span", {}, `Connected · ${elVoices.length} voices`)));
+      const out = h("span", { class: "set-note" });
+      if (elVoices) return h("p", { class: "set-note" }, h("span", { class: "dot ok" }), `Connected · ${elVoices.length} voices on your account`);
       const btn = h("button", { class: "btn small", onclick: () => loadVoices(btn, out) }, "Check key and load voices");
       return h("div", { class: "row gap tight" }, btn, out);
     }
     return null;
   }
+  function status(s) {
+    const a = info.available;
+    const keySet = s.fields.find((f) => f.kind === "secret")?.set;
+    if (s.id === "elevenlabs") return keySet ? ["ok", a.tts.includes("elevenlabs") ? "Connected" : "Key saved"] : ["off", "Not set up"];
+    if (s.id === "voicestudio") return a.tts.includes("voicestudio") ? ["ok", "Running"] : ["off", "Not running"];
+    if (s.id === "local") { const on = ["qwen", "kokoro", "say"].filter((p) => a.tts.includes(p)); return on.length ? ["ok", on.map((p) => VOICE_NAMES[p].split(" (")[0].replace(/ voice$/, "")).join(", ")] : ["off", "None installed"]; }
+    if (s.id === "openai") return a.llm.openai ? ["ok", "Set up"] : ["off", "Not set up"];
+    if (s.id === "other-models") { const on = ["codex", "agy"].filter((b) => a.llm[b]); return on.length ? ["ok", on.map((b) => BACKEND_NAMES[b]).join(", ")] : ["off", "Not installed"]; }
+    return null;
+  }
+  const opened = new Set(); // provider sections opened (or set up) on this visit
 
   function section(s, saved) {
-    return h("div", { class: "panel settings-section", id: `sec-${s.id}` },
-      h("div", { class: "settings-head" }, h("h3", {}, s.title),
-        s.link ? h("a", { class: "small", href: s.link, target: "_blank", rel: "noopener" }, s.id === "elevenlabs" ? "Get an API key" : "Website") : null),
-      s.intro ? h("p", { class: "muted small" }, s.intro) : null,
-      extras(s),
-      h("div", { class: "settings-grid" }, s.fields.map((f) => field(f, saved))));
+    const st = status(s);
+    const head = h("div", { class: "set-head" },
+      h("h2", {}, s.title),
+      st ? h("span", { class: `set-status ${st[0]}` }, st[1]) : null,
+      s.link ? h("a", { class: "set-link", href: s.link, target: "_blank", rel: "noopener" }, s.id === "elevenlabs" ? "Get an API key" : "Website") : null);
+    const body = [s.intro ? h("p", { class: "set-intro" }, s.intro) : null, extras(s), h("div", { class: "set-rows" }, s.fields.map((f) => field(f, saved)))];
+    if (!st) return h("section", { class: "set-section", id: `sec-${s.id}` }, head, ...body);
+    if (st[0] === "ok") opened.add(s.id);
+    const d = h("details", { class: "set-section fold", id: `sec-${s.id}`, ontoggle: (e) => { e.target.open ? opened.add(s.id) : opened.delete(s.id); } },
+      h("summary", {}, head, h("span", { class: "fold-chevron", "aria-hidden": "true" })), ...body);
+    d.open = opened.has(s.id) || saved && s.fields.some((f) => f.key === saved);
+    return d;
   }
 
   function draw() {
     panels.clear();
-    const list = info.sections.map((s) => { const el = section(s); panels.set(s.id, el); return el; });
-    setMain(h("section", { class: "lesson settings-view" },
-      h("header", { class: "lesson-head" }, h("div", {},
-        h("h1", { class: "display sm" }, "Settings"),
-        h("p", { class: "muted" }, "Voices, AI models and everything else engram can be set up with. Each change saves as you make it, to ", h("code", {}, info.env_file), "."))),
-      h("nav", { class: "settings-toc row gap wrap" }, info.sections.map((s) => h("a", { class: "chip", href: `#/settings`, onclick: (e) => {
-        e.preventDefault(); document.getElementById(`sec-${s.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
-      } }, s.title)), h("a", { class: "chip", href: "#/setup" }, "Vault")),
-      list));
+    const group = SETTING_GROUPS.find((g) => g.id === tab) || SETTING_GROUPS[0];
+    const list = group.sections.map((id) => info.sections.find((x) => x.id === id)).filter(Boolean)
+      .map((s) => { const el = section(s); panels.set(s.id, el); return el; });
+    setMain(h("section", { class: "settings-view" },
+      h("header", { class: "settings-top" }, h("h1", { class: "display sm" }, "Settings"),
+        h("p", { class: "muted" }, "Changes save as you make them.")),
+      h("div", { class: "settings-layout" },
+        h("nav", { class: "settings-nav", "aria-label": "Settings pages" },
+          SETTING_GROUPS.map((g) => h("a", { href: `#/settings/${g.id}`, class: g === group ? "active" : "", "aria-current": g === group ? "page" : null }, g.title)),
+          h("a", { href: "#/setup", class: "nav-out" }, "Vault setup")),
+        h("div", { class: "settings-pane" }, list,
+          group.id === "advanced" ? h("p", { class: "set-note env-file" }, "Saved to ", h("code", {}, info.env_file)) : null))));
   }
   draw();
   cleanup = () => { if (preview) preview.pause(); };
@@ -1020,7 +1046,7 @@ function route() {
   if (parts[0] === "note" && parts[1]) return viewNote(parts.slice(1).join("/"));
   if (parts[0] === "lesson" && parts[1]) return viewLesson(parts[1], parts[2] || "", parts[3] === "in" ? { planId: parts[4], sid: parts[5] } : null);
   if (parts[0] === "review") return viewReview();
-  if (parts[0] === "settings") return viewSettings();
+  if (parts[0] === "settings") return viewSettings(parts[1]);
   if (parts[0] === "setup" || state.status?.setup) return viewSetup();
   if (parts[0] === "plan" && parts[1]) return viewPlan(parts[1]);
   if (parts[0] === "session" && parts[1] && parts[2]) return viewSession(parts[1], parts[2]);
