@@ -11,7 +11,9 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_VAULT = Path.home() / "Library/Mobile Documents/iCloud~md~obsidian/Documents/Notes"
 
 
-ENV_FILE = ROOT / ".env"
+# ENGRAM_ENV_FILE points engram at another settings file (a test run, a second profile), so the
+# settings page can't write over the real one
+ENV_FILE = Path(os.environ.get("ENGRAM_ENV_FILE") or ROOT / ".env").expanduser()
 # set in the shell that started engram: these win over .env, so the settings page can't change them
 SHELL_KEYS = frozenset(os.environ)
 

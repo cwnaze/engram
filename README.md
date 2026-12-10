@@ -228,7 +228,8 @@ and runs on the CPU. If a voice fails mid-lesson, the player falls back to the b
 
 ## Configuration
 
-Open **Settings** in the sidebar to set everything below in the app: voice providers and their keys (ElevenLabs can check a key and list your account's voices to pick from), model backends, per-step routing and generation limits. It saves to `.env` and applies most changes at once; the few marked *restart* take effect when engram restarts. A key set in the shell that starts engram wins over `.env` and shows as locked. The page only answers requests from the computer engram runs on.
+Open **Settings** in the sidebar to set everything below in the app: voice providers and their keys (ElevenLabs can check a key and list your account's voices to pick from), model backends, per-step routing and generation limits. It saves to `.env` and applies most changes at once; the few marked *restart* take effect when engram restarts. A key set in the shell that starts engram wins over `.env` and shows as locked. `ENGRAM_ENV_FILE` points engram at a different settings file (a test run, or a second
+profile), so the page writes there instead of `.env`. The page only answers requests from the computer engram runs on.
 
 Or copy `.env.example` to `.env` and edit it. The main settings:
 

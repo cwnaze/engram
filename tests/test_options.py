@@ -65,3 +65,20 @@ def test_endpoint_is_loopback_only(env_file):
     remote = TestClient(app, client=("192.168.1.20", 5000))
     assert remote.get("/api/settings").status_code == 403
     assert remote.post("/api/settings", json={"values": {"ENGRAM_JOBS": "9"}}).status_code == 403
+
+
+def test_env_file_can_point_elsewhere(tmp_path):
+    """A test run or second profile reads and writes its own settings file, never the real .env."""
+    import subprocess
+    import sys
+
+    alt = tmp_path / "alt.env"
+    alt.write_text("ENGRAM_JOBS=7\n", encoding="utf-8")
+    code = ("from engram import config, options; print(config.ENV_FILE, config.settings.jobs); "
+            "options.save({'ENGRAM_JOBS': '8'})")
+    env = {k: v for k, v in os.environ.items() if k != "ENGRAM_JOBS"}
+    out = subprocess.run([sys.executable, "-c", code], env={**env, "ENGRAM_ENV_FILE": str(alt)},
+                         capture_output=True, text=True, cwd=config.ROOT, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split() == [str(alt), "7"]
+    assert alt.read_text() == "ENGRAM_JOBS=8\n"
