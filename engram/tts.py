@@ -510,12 +510,17 @@ def _respell_verbs(text: str) -> str:
 # out "i reflects", "i times x". "Eigh" it says as the letter, at the start of a sentence and inside
 # one (tested against a transcription of its audio; "Ey" and "Ae" still came out "i" or "it").
 ELEVENLABS_A = re.compile(r"\b(A|a)y\b")
+# letter names that are words in another language: Multilingual v2 now and then read the variable
+# "en" as French or Dutch ("een", a held "nnnn"), and "el" is Spanish. A capital letter is no word
+# in any language, so it's said as the letter.
+ELEVENLABS_LETTERS = re.compile(r"\b([Ee]n|[Ee]l)\b(?=$|[^-\w]|-(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\b)")
 
 
 def speakable(text: str, provider: str) -> str:
     """The text as this provider's engine needs it spelled to pronounce it right."""
     if provider == "elevenlabs":
-        return ELEVENLABS_A.sub(lambda m: "Eigh" if m.group(1) == "A" else "eigh", text)
+        text = ELEVENLABS_A.sub(lambda m: "Eigh" if m.group(1) == "A" else "eigh", text)
+        return ELEVENLABS_LETTERS.sub(lambda m: m.group(1)[1].upper(), text)
     if provider == "kokoro":
         for rx, sub in KOKORO_SPELLING:
             text = rx.sub(sub, text)

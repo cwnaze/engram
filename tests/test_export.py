@@ -234,3 +234,13 @@ def test_elevenlabs_videos_play_at_their_own_pace():
 
     assert export.speed_for("elevenlabs") == export.ELEVENLABS_SPEED == 1.0
     assert export.speed_for("kokoro") == export.speed_for("qwen") == export.SPEED
+
+
+def test_elevenlabs_says_letter_names_that_are_foreign_words_as_capitals():
+    """Multilingual v2 read the variable "en" as French or Dutch now and then ("een", "nnnn")."""
+    from engram.tts import speakable
+
+    assert speakable("boxes en. Here, en is eight, and T of en", "elevenlabs") == "boxes N. Here, N is eight, and T of N"
+    assert speakable("en-one plus el-two", "elevenlabs") == "N-one plus L-two"
+    assert speakable("en-route, the Enlightenment, Elm", "elevenlabs") == "en-route, the Enlightenment, Elm"
+    assert speakable("boxes en", "kokoro") == "boxes en"
