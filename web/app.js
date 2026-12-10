@@ -278,15 +278,45 @@ function narratorMenu() {
     const preset = s.voices?.[narrator.provider]?.[narrator.gender];
     narrator.voice = list.some((v) => v.id === preset) ? preset : list[0].id;
   }
-  const current = list ? `${narrator.provider}|v|${narrator.voice}` : `${narrator.provider}|g|${narrator.gender}`;
   return h("select", { class: "foot-select", "aria-label": "Narrator voice", title: `${voiceName()} · ${VOICE_NAMES[narrator.provider] || narrator.provider}`,
-    onchange: (e) => pickVoice(e.target.value) },
-    s.tts.map((p) => {
-      const voices = s.voice_options?.[p]?.length ? s.voice_options[p].map((v) => [`${p}|v|${v.id}`, v.name])
-        : ["female", "male"].map((g) => [`${p}|g|${g}`, genderName(p, g)]);
-      return h("optgroup", { label: VOICE_NAMES[p] || p },
-        voices.map(([value, name]) => h("option", { value, selected: value === current }, `${name} · ${SHORT[p] || p}`)));
-    }));
+    onchange: (e) => pickVoice(e.target.value) }, voiceOptions(currentVoiceValue()));
+}
+
+// the sidebar's voice as a menu value: provider|v|voice-id or provider|g|gender
+function currentVoiceValue() {
+  return studioVoices() ? `${narrator.provider}|v|${narrator.voice}` : `${narrator.provider}|g|${narrator.gender}`;
+}
+// every voice set up here, grouped by provider (the browser's own can't be recorded: `recordable`)
+function voiceOptions(current, { recordable = false } = {}) {
+  const s = state.status;
+  return s.tts.filter((p) => !recordable || p !== "browser").map((p) => {
+    const voices = s.voice_options?.[p]?.length ? s.voice_options[p].map((v) => [`${p}|v|${v.id}`, v.name])
+      : ["female", "male"].map((g) => [`${p}|g|${g}`, genderName(p, g)]);
+    return h("optgroup", { label: VOICE_NAMES[p] || p },
+      voices.map(([value, name]) => h("option", { value, selected: value === current }, `${name} · ${SHORT[p] || p}`)));
+  });
+}
+
+// An exported MP4's voice, changed in place: pick any voice set up here and only the audio is redone
+// (the picture is copied as it is). Starts on the sidebar's voice.
+function revoiceRow(base, file, onStarted = () => {}) {
+  if (!file.revoice) return h("p", { class: "muted small revoice-row" }, "This video was rendered before its voice could be changed. Render it once more, and after that its voice can be swapped without rendering the picture again.");
+  const current = currentVoiceValue();
+  const pick = h("select", { class: "input revoice-pick", "aria-label": "New voice for this video" },
+    voiceOptions(current.startsWith("browser|") ? "" : current, { recordable: true }));
+  const go = h("button", { class: "btn small", onclick: async () => {
+    const [p, kind, ...rest] = pick.value.split("|"), id = rest.join("|");
+    go.disabled = true;
+    try {
+      const body = { voice: p, gender: kind === "g" ? id : "female", voicestudio_voice: kind === "v" ? id : "" };
+      const r = await api(`${base}/exports/${encodeURIComponent(file.name)}/revoice`, { method: "POST", body });
+      jobSeen.set(r.job, "running");
+      toast(`Changing the voice to ${pick.selectedOptions[0]?.textContent || p}. Only the audio is redone.`, 4200);
+      await watchJobs();
+      onStarted();
+    } catch (err) { toast(err.message, 5000); go.disabled = false; }
+  } }, "Change voice");
+  return h("div", { class: "revoice-row" }, h("label", { class: "revoice-label" }, "Voice"), pick, go);
 }
 
 function pickVoice(value) {
@@ -1360,20 +1390,11 @@ function exportControls(id, unit, hasVideo) {
   const downloads = h("div", { class: "export-files muted small" });
   const renderStatus = h("div", { class: "export-progress", hidden: true });
   let starting = false;
-  // a video exported with its timing plan can take the sidebar's voice without rendering the picture again
-  const revoiceBtn = (file) => h("button", { type: "button", class: "link-btn", title: "Swap in the voice picked in the sidebar; only the audio is redone",
-    onclick: async (e) => {
-      e.target.disabled = true;
-      try {
-        const r = await api(`${base}/exports/${encodeURIComponent(file.name)}/revoice`, { method: "POST", body: exportVoice() });
-        jobSeen.set(r.job, "running");
-        toast(`Putting the ${VOICE_NAMES[r.voice]?.split(" (")[0] || r.voice}${voiceName() ? ` · ${voiceName()}` : ""} voice on the video. Only the audio is redone.`, 4200);
-        await watchJobs();
-      } catch (err) { toast(err.message); e.target.disabled = false; }
-    } }, `New voice: ${voiceName() || VOICE_NAMES[narrator.provider]?.split(" (")[0] || "sidebar voice"}`);
-  const paint = (files) => downloads.replaceChildren(...files.flatMap((file, index) =>
-    [index ? " · " : "", h("a", { href: file.url, download: file.name }, file.label),
-      !unit && file.revoice && narrator.provider !== "browser" ? [" (", revoiceBtn(file), ")"] : ""]));
+  const paint = (files) => {
+    const mp4 = !unit && files.find((f) => f.name.endsWith(".mp4"));
+    downloads.replaceChildren(...files.flatMap((file, index) => [index ? " · " : "", h("a", { href: file.url, download: file.name }, file.label)]),
+      ...(mp4 ? [revoiceRow(base, mp4)] : []));
+  };
   const youtube = h("button", { type: "button", disabled: !hasVideo, onclick: async () => {
     menu.open = false;
     starting = true;
@@ -1579,7 +1600,7 @@ async function viewStudio(lesson) {
     else { send.disabled = false; changes.replaceChildren(changeForm); }
     const mp4 = files.find((f) => f.name.endsWith(".mp4"));
     const kids = [];
-    if (rendering) kids.push(h("div", { class: "gen-progress" }, h("strong", {}, `Rendering… ${j.progress}%`), progressBar(j.progress), h("span", { class: "muted" }, jobStage(j))));
+    if (rendering) kids.push(h("div", { class: "gen-progress" }, h("strong", {}, `${/^New voice/.test(j.title) ? "Changing the voice" : "Rendering"}… ${j.progress}%`), progressBar(j.progress), h("span", { class: "muted" }, jobStage(j))));
     else {
       renderBtn.disabled = changing;
       kids.push(h("div", { class: "row gap", style: "margin-top: 0" }, renderBtn,
@@ -1589,7 +1610,8 @@ async function viewStudio(lesson) {
       const player = mp4.url === shownMp4 ? render.querySelector("video") : h("video", { class: "studio-mp4", controls: true, preload: "metadata", src: `${mp4.url}?v=${mp4.bytes}` });
       shownMp4 = mp4.url;
       kids.push(h("p", { class: "muted small" }, "This is the rendered file. Watch it before you download."), player,
-        h("div", { class: "export-files" }, "Download: ", ...files.flatMap((f, i) => [i ? " · " : "", h("a", { href: f.url, download: f.name }, f.label)])));
+        h("div", { class: "export-files" }, "Download: ", ...files.flatMap((f, i) => [i ? " · " : "", h("a", { href: f.url, download: f.name }, f.label)])),
+        revoiceRow(`/api/lessons/${id}`, mp4, paint));
     } else if (!rendering) kids.push(h("p", { class: "muted small" }, "Renders a 1080p MP4 with narration, plus captions (.srt) and a description with chapter timestamps."));
     render.replaceChildren(...kids);
   }

@@ -1070,3 +1070,9 @@ input[type="checkbox"]:disabled { opacity: .45; cursor: default; }
 .misread-word:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .misread-status { margin: 0; font-size: 13px; color: var(--ink-2); }
 .misread-actions { display: flex; gap: 8px; }
+
+/* an exported video's voice, changed in place */
+.revoice-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.revoice-label { font-size: 13.5px; font-weight: 600; color: var(--ink-2); }
+.revoice-pick { width: auto; min-width: 0; max-width: 320px; padding: 6px 10px; font-size: 13.5px; }
+p.revoice-row { display: block; }
