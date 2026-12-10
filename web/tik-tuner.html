@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tik Tuner</title>
+<style>
+  :root { --bg: #0f1115; --panel: #171a21; --ink: #e8e9ee; --muted: #8b90a0; --line: #262a34; --accent: #7c93ff; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Inter", sans-serif; }
+  main { max-width: 880px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.lead { color: var(--muted); margin: 0 0 20px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  button { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; padding: 9px 14px; font: inherit; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: #0b0d12; border-color: var(--accent); font-weight: 600; }
+  button.on { border-color: var(--accent); color: var(--accent); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px 22px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+  .group { grid-column: 1 / -1; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; margin-top: 6px; }
+  label { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center; }
+  label span.v { color: var(--accent); font-variant-numeric: tabular-nums; }
+  label small { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }
+  input[type=range] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); }
+  textarea { width: 100%; height: 90px; margin-top: 16px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; padding: 10px; font: 12px ui-monospace, Menlo, monospace; }
+  canvas { width: 100%; height: 90px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 16px; display: block; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Tik tuner</h1>
+  <p class="lead">The step sound engram plays when an array or tree builds. Change a slider and it plays a run of identical ticks the way the videos do, every pitch a note of the key all of engram's sounds share. When it's right, press <b>Copy settings</b> and paste them to Claude.</p>
+  <div class="bar">
+    <button class="primary" id="run">▶ Run of 8</button>
+    <button id="one">One tik</button>
+    <button id="long">Run of 16</button>
+    <button id="loop">Loop</button>
+    <button id="copy">Copy settings</button>
+    <button id="beep">Test beep</button>
+  </div>
+  <div class="bar" style="align-items:center;gap:14px">
+    <span id="status" style="color:var(--muted)">Audio: off until you click something</span>
+    <label style="display:flex;gap:8px;align-items:center;min-width:260px">Listening boost
+      <input id="boost" type="range" min="1" max="6" step="0.5" value="3" style="flex:1"> <span class="v" id="boostv">3×</span></label>
+  </div>
+  <div class="bar" id="presets"></div>
+  <canvas id="wave" width="1600" height="180"></canvas>
+  <div class="grid" id="grid"></div>
+  <textarea id="out" readonly></textarea>
+</main>
+<script>
+const RATE = 48000;
+// The key every engram sound is in: C major pentatonic, equal-tempered (engram/sfx.py note/step).
+// Pitches here are chosen as notes of it, so whatever you pick stays in tune with the rest.
+const SCALE = [0, 2, 4, 7, 9], LETTERS = ["C", "D", "E", "G", "A"];
+const NOTES = []; for (let o = 3; o <= 9; o++) LETTERS.forEach((l) => NOTES.push(`${l}${o}`));
+const noteHz = (name) => 440 * 2 ** ((SCALE[LETTERS.indexOf(name[0])] + 12 * (Number(name.slice(1)) + 1) - 69) / 12);
+const stepHz = (name, steps) => { const i = NOTES.indexOf(name) + steps; return noteHz(NOTES[Math.max(0, Math.min(NOTES.length - 1, i))]); };
+// the same parameters engram/sfx.py reads (PEG there); "note" sliders pick notes of the key
+const SPEC = [
+  ["The tick", null],
+  ["note", "Note", "G6", "C9", "note", "the ring: higher is lighter and glassier"],
+  ["decay", "Ring decay", 300, 4000, 10, "higher dies faster: shorter, drier"],
+  ["overtone", "Overtone", 0, 1, 0.01, "a second ring above: metallic sparkle"],
+  ["overtoneSteps", "Overtone (scale steps up)", 1, 7, 1, "which note of the key it rings on"],
+  ["Contact", null],
+  ["noise", "Grain", 0, 2, 0.01, "the dry tk of metal on metal"],
+  ["noiseHz", "Grain center (Hz)", 2000, 12000, 50, "darker or brighter grain"],
+  ["noiseDecay", "Grain decay", 1000, 10000, 50, "higher is a sharper, shorter tick"],
+  ["body", "Body", 0, 0.6, 0.01, "weight under it: 0 for a watch"],
+  ["bodyNote", "Body note", "C4", "C7", "note", ""],
+  ["The escapement (a watch's tick is a few tiny impacts)", null],
+  ["clicks", "Impacts", 1, 4, 1, "1 is a plain click; 3 is a watch"],
+  ["escapeMs", "Gap between impacts (ms)", 0.5, 8, 0.1, "how tight the tick is"],
+  ["later", "Later impacts' level", 0, 1, 0.01, "each one after that a little softer again"],
+  ["Shape and level", null],
+  ["attackMs", "Attack (ms)", 0, 4, 0.05, "eases each impact in: higher is calmer, less aggressive"],
+  ["lowpass", "Top cutoff (Hz)", 3000, 18000, 100, "lower is gentler, higher is crisper"],
+  ["lengthMs", "Length (ms)", 6, 60, 1, ""],
+  ["gain", "Volume in the video", 0.05, 1, 0.01, "next to the other sounds; the boost above is only for listening"],
+  ["A run (an array building)", null],
+  ["spacing", "Spacing (ms)", 80, 400, 5, "the videos use 200"],
+  ["jitter", "Pitch variation (%)", 0, 2, 0.1, "difference between takes"],
+];
+const PRESETS = {
+  "Calm watch": { note: "G8", decay: 1400, overtone: 0.6, overtoneSteps: 2, noise: 0.8, noiseHz: 8500, noiseDecay: 4500, body: 0, bodyNote: "G6",
+             clicks: 3, escapeMs: 2.6, later: 0.55, attackMs: 1.65, lowpass: 9000, lengthMs: 18, gain: 0.51, spacing: 200, jitter: 0.3 },
+  "Calm plastic": { note: "D8", decay: 1600, overtone: 0.2, overtoneSteps: 2, noise: 0.45, noiseHz: 5500, noiseDecay: 7000, body: 0.15, bodyNote: "G6",
+             clicks: 2, escapeMs: 1.2, later: 0.3, attackMs: 0.6, lowpass: 7000, lengthMs: 18, gain: 0.57, spacing: 200, jitter: 0.3 },
+  "Watch": { note: "G8", decay: 1400, overtone: 0.6, overtoneSteps: 2, noise: 1.2, noiseHz: 8500, noiseDecay: 4500, body: 0, bodyNote: "G6",
+             clicks: 3, escapeMs: 2.6, later: 0.55, attackMs: 0.05, lowpass: 15000, lengthMs: 18, gain: 0.97, spacing: 200, jitter: 0.3 },
+  "Your last": { note: "G8", decay: 900, overtone: 1, overtoneSteps: 1, noise: 1.5, noiseHz: 9000, noiseDecay: 3000, body: 0, bodyNote: "G6",
+             clicks: 1, escapeMs: 2.6, later: 0.35, attackMs: 0.15, lowpass: 16000, lengthMs: 25, gain: 0.97, spacing: 200, jitter: 1 },
+};
+let P = { ...PRESETS["Calm watch"] };
+const saved = (() => { try { return JSON.parse(localStorage.getItem("tik-calm3") || "null"); } catch { return null; } })();
+if (saved) P = { ...P, ...saved };
+
+// ---- synthesis: mirrors _dial() in engram/sfx.py sample for sample
+function bandpass(x, center, q) {
+  const y = new Float32Array(x.length); let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  const w = 2 * Math.PI * Math.min(center, RATE * 0.45) / RATE, alpha = Math.sin(w) / (2 * q);
+  const b0 = alpha, b2 = -alpha, a0 = 1 + alpha, a1 = -2 * Math.cos(w), a2 = 1 - alpha;
+  for (let i = 0; i < x.length; i++) { const v = (b0 * x[i] + b2 * x2 - a1 * y1 - a2 * y2) / a0; x2 = x1; x1 = x[i]; y2 = y1; y1 = v; y[i] = v; }
+  return y;
+}
+function lowpass(x, cutoff) {
+  const k = 1 - Math.exp(-2 * Math.PI * cutoff / RATE); let v = 0;
+  for (let i = 0; i < x.length; i++) { v += k * (x[i] - v); x[i] = v; }
+  return x;
+}
+function tik(p) {
+  const n = Math.round(RATE * p.lengthMs / 1000);
+  const f = noteHz(p.note) * (1 + (Math.random() * 2 - 1) * p.jitter / 100);
+  const over = stepHz(p.note, p.overtoneSteps) / noteHz(p.note), body = noteHz(p.bodyNote);
+  const noise = new Float32Array(n).map(() => Math.random() * 2 - 1);
+  const grain = bandpass(noise, p.noiseHz, 1.5);
+  const att = p.attackMs / 1000;
+  const hits = Array.from({ length: p.clicks }, (_, k) => [k * p.escapeMs / 1000, k === 0 ? 1 : p.later * 0.8 ** (k - 1)]);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = i / RATE;
+    let v = p.body * Math.sin(2 * Math.PI * body * t) * Math.exp(-t * p.decay * 0.5);
+    for (const [t0, level] of hits) {
+      const tc = t - t0;
+      if (tc >= 0) v += (att > 0 ? Math.min(1, tc / att) : 1) * level * (p.noise * grain[i] * Math.exp(-tc * p.noiseDecay)
+        + Math.sin(2 * Math.PI * f * tc) * Math.exp(-tc * p.decay)
+        + p.overtone * Math.sin(2 * Math.PI * f * over * tc) * Math.exp(-tc * p.decay * 1.6));
+    }
+    out[i] = v; // each impact eases in on its own (above), so none of them hits hard
+  }
+  lowpass(out, p.lowpass);
+  const tail = Math.min(n, Math.round(RATE * 0.002)); // a 2 ms fade at the very end: no click from the cut
+  for (let i = 0; i < tail; i++) out[n - 1 - i] *= i / tail;
+  let peak = 0; for (const s of out) peak = Math.max(peak, Math.abs(s));
+  const k = 0.9 / (peak || 1); for (let i = 0; i < n; i++) out[i] *= k;
+  return out;
+}
+
+// Audio only starts inside a click or key (Safari is strict): the first press anywhere makes the
+// context and plays a one-sample silent sound, which is what Safari needs to let it make noise.
+let ctx = null;
+const status = document.getElementById("status");
+function audio() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!ctx && AC) {
+    ctx = new AC();
+    ctx.onstatechange = () => { status.textContent = `Audio: ${ctx.state === "running" ? "on" : ctx.state}`; };
+  }
+  return ctx;
+}
+// Bluetooth headphones (AirPods) let the link doze in silence and swallow the first fraction of a
+// second when sound returns: a 25 ms tik vanishes whole. A faint hum (about -80 dB, inaudible)
+// keeps the link awake while the page is open.
+let awake = null;
+function keepAwake(c) {
+  if (awake) return;
+  const n = c.createBuffer(1, c.sampleRate, c.sampleRate), d = n.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * 1e-4;
+  awake = c.createBufferSource(); awake.buffer = n; awake.loop = true;
+  awake.connect(c.destination); awake.start();
+}
+function unlock() {
+  const c = audio(); if (!c) return;
+  keepAwake(c);
+  if (c.state !== "running") {
+    const s = c.createBufferSource(); s.buffer = c.createBuffer(1, 1, 22050); s.connect(c.destination); s.start(0);
+    c.resume().catch(() => {});
+  }
+  status.textContent = `Audio: ${c.state === "running" ? "on" : c.state}`;
+}
+for (const ev of ["pointerdown", "mousedown", "click", "keydown", "touchend"]) document.addEventListener(ev, unlock, { capture: true });
+const boost = () => Number(document.getElementById("boost").value);
+let loopTimer = null;
+async function play(count) {
+  const c = audio(); if (!c) { status.textContent = "Audio: this browser has no Web Audio"; return 0; }
+  if (c.state !== "running") { try { await c.resume(); } catch {} }
+  if (c.state !== "running") { status.textContent = "Audio: blocked — click the page once, then try again"; return 0; }
+  keepAwake(c);
+  const start = c.currentTime + 0.05;
+  let last = null;
+  for (let k = 0; k < count; k++) {
+    const r = 1; // every tick in a run the same
+    const data = tik(P); last = data;
+    const buf = c.createBuffer(1, data.length, RATE); buf.copyToChannel(data, 0);
+    const src = c.createBufferSource(); src.buffer = buf; src.playbackRate.value = r;
+    const g = c.createGain(); g.gain.value = Math.min(1.5, P.gain * boost()); // the boost is for listening only, not saved
+    src.connect(g).connect(c.destination); src.start(start + k * P.spacing / 1000);
+  }
+  draw(last);
+  return count * P.spacing;
+}
+function draw(data) {
+  const cv = document.getElementById("wave"), g = cv.getContext("2d");
+  g.clearRect(0, 0, cv.width, cv.height);
+  g.strokeStyle = "#7c93ff"; g.lineWidth = 2; g.beginPath();
+  for (let x = 0; x < cv.width; x++) {
+    const i = Math.floor(x / cv.width * data.length), y = cv.height / 2 - data[i] * P.gain * cv.height * 0.9;
+    x ? g.lineTo(x, y) : g.moveTo(x, y);
+  }
+  g.stroke();
+}
+
+// ---- controls
+const grid = document.getElementById("grid"), out = document.getElementById("out");
+const inputs = {};
+function fmt(v, step) {
+  if (step === "note") return `${v} · ${Math.round(noteHz(v))} Hz`;
+  return step >= 1 ? String(Math.round(v)) : String(+v.toFixed(step >= 0.1 ? 1 : 2));
+}
+const toSlider = (v, step) => step === "note" ? NOTES.indexOf(v) : v;
+for (const [key, name, min, max, step, hint] of SPEC) {
+  if (name === null) { const d = document.createElement("div"); d.className = "group"; d.textContent = key; grid.append(d); continue; }
+  const l = document.createElement("label");
+  const lo = step === "note" ? NOTES.indexOf(min) : min, hi = step === "note" ? NOTES.indexOf(max) : max;
+  l.innerHTML = `<span>${name}</span><span class="v"></span><input type="range" min="${lo}" max="${hi}" step="${step === "note" ? 1 : step}">${hint ? `<small>${hint}</small>` : ""}`;
+  const input = l.querySelector("input"), val = l.querySelector(".v");
+  input.value = toSlider(P[key], step); val.textContent = fmt(P[key], step);
+  let t = null;
+  input.addEventListener("input", () => {
+    P[key] = step === "note" ? NOTES[Number(input.value)] : Number(input.value); val.textContent = fmt(P[key], step); sync();
+    clearTimeout(t); t = setTimeout(() => play(8), 180); // hear it as you drag, without a pile-up
+  });
+  inputs[key] = { input, val, step };
+  grid.append(l);
+}
+function sync() {
+  out.value = JSON.stringify(P);
+  try { localStorage.setItem("tik-calm3", JSON.stringify(P)); } catch {}
+}
+function load(preset) {
+  P = { ...preset };
+  for (const [k, { input, val, step }] of Object.entries(inputs)) { input.value = toSlider(P[k], step); val.textContent = fmt(P[k], step); }
+  sync(); play(8);
+}
+const presets = document.getElementById("presets");
+for (const [name, preset] of Object.entries(PRESETS)) {
+  const b = document.createElement("button"); b.textContent = name; b.onclick = () => load(preset); presets.append(b);
+}
+document.getElementById("boost").oninput = (e) => { document.getElementById("boostv").textContent = `${e.target.value}×`; };
+document.getElementById("beep").onclick = async () => {
+  const c = audio(); if (c.state !== "running") { try { await c.resume(); } catch {} }
+  const o = c.createOscillator(), g = c.createGain(); o.frequency.value = 660;
+  g.gain.setValueAtTime(0.0001, c.currentTime); g.gain.exponentialRampToValueAtTime(0.25, c.currentTime + 0.02);
+  g.gain.exponentialRampToValueAtTime(0.0001, c.currentTime + 0.35);
+  o.connect(g).connect(c.destination); o.start(); o.stop(c.currentTime + 0.4);
+};
+document.getElementById("run").onclick = () => play(8);
+document.getElementById("one").onclick = () => play(1);
+document.getElementById("long").onclick = () => play(16);
+document.getElementById("loop").onclick = (e) => {
+  if (loopTimer) { clearInterval(loopTimer); loopTimer = null; e.target.classList.remove("on"); return; }
+  e.target.classList.add("on");
+  const go = () => play(8); loopTimer = setInterval(go, 8 * P.spacing + 900); go();
+};
+document.getElementById("copy").onclick = async (e) => {
+  sync();
+  try { await navigator.clipboard.writeText(out.value); e.target.textContent = "Copied ✓"; }
+  catch { out.select(); e.target.textContent = "Select ⌘C"; }
+  setTimeout(() => (e.target.textContent = "Copy settings"), 1500);
+};
+sync();
+draw(tik(P));
+</script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { texFix } from "../web/util.js";
+
+// KaTeX can't parse a prime right after a spacing command (LaTeX can): the quick check showed
+// "\int_a^b\vec F\cdot\vec r\,'(t)\,dt" as red source. texFix puts the prime on an empty group.
+test("a prime after a spacing command gets an empty group to sit on", () => {
+  assert.equal(texFix("\\vec r\\,'(t)"), "\\vec r\\,{}'(t)");
+  assert.equal(texFix("|\\vec r\\,'|"), "|\\vec r\\,{}'|");
+  assert.equal(texFix("\\vec{r}\\;'"), "\\vec{r}\\;{}'");
+});
+
+test("everything else is left alone", () => {
+  for (const tex of ["f'(x)", "\\vec r'(t)", "x\\,dx", "\\int_a^b f(x)\\,dx", "y''"]) assert.equal(texFix(tex), tex);
+});

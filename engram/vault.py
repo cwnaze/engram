@@ -15,6 +15,13 @@ from . import profile as profile_mod
 from .profile import Profile
 
 WIKILINK = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]")
+
+
+def link_name(target: str) -> str:
+    """The note a wikilink target names: Obsidian also links by path ("Course/Notes/Lesson 01" or
+    "...Lesson 01.md"), and notes are known here by file name."""
+    name = target.strip().replace("\\", "/").rsplit("/", 1)[-1]
+    return name[:-3] if name.lower().endswith(".md") else name
 HEADING = re.compile(r"^(#{2,3})\s+(.+?)\s*$", re.M)
 
 
@@ -120,8 +127,9 @@ class Vault:
                 return self._note(path, meta)
         return None
 
-    def tree(self) -> list[dict]:
-        """Notes grouped under their hub, hubs first, study notes in module order."""
+    def tree(self, include_hidden: bool = False) -> list[dict]:
+        """Notes grouped under their hub, hubs first, study notes in module order. Groups the profile
+        hides are left out unless include_hidden (setup shows them, to switch back on)."""
         groups: dict[str, dict] = {}
         for note in self.notes():
             if note.type and note.type in self.profile.hidden_types:
@@ -136,7 +144,9 @@ class Vault:
                 g["notes"].append(entry)
         for g in groups.values():
             g["notes"].sort(key=lambda n: (n["type"] != "note", natural_key(n["name"])))
-        return sorted(groups.values(), key=lambda g: (g["hub"] is None, natural_key(g["label"])))
+        hidden = set(self.profile.hidden_groups)
+        shown = [g for g in groups.values() if include_hidden or g["key"] not in hidden]
+        return sorted(shown, key=lambda g: (g["hub"] is None, natural_key(g["label"])))
 
     def read(self, name: str) -> dict | None:
         note = self.find(name)
@@ -209,7 +219,8 @@ def hub_units(vault: Vault, body: str, hub: str = "") -> list[dict]:
         return out
 
     def linked(text: str) -> list[str]:
-        return [n for n in dict.fromkeys(l.strip() for l in WIKILINK.findall(text)) if n in files]
+        # Obsidian links a note by name or by its path ("Course/Notes/Lesson 01"); both name the same note
+        return [n for n in dict.fromkeys(link_name(l) for l in WIKILINK.findall(text)) if n in files]
 
     heads = list(ANY_HEADING.finditer(body))
     units = []

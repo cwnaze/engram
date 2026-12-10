@@ -1,13 +1,18 @@
 // Build a whole lesson video on one GSAP timeline. Used by the filmstrip renderer (frame-exact
 // seeking for verification) and by the player to fast-forward to a beat.
 /* global gsap */
-import { Motion, estimateWords, actionTimes, mathReady, POST_REVEAL, SCENE_GAP } from "./motion.js";
+import { Motion, estimateWords, actionTimes, spokenStarts, mathReady, POST_REVEAL, SCENE_GAP } from "./motion.js";
 import { layoutFindings } from "./layout.js";
+import { applyTheme, themeFonts } from "./util.js";
+
+const ASK_DELAY = 0.4; // the card settles before the question is read
+const ASK_BREATH = 0.4; // between the question and the countdown
 
 // timings: optional { "si.bi": {starts, duration} } from the voice; otherwise ~150 wpm estimates.
-// checks (an export): { si: {hold, reveal_dur} } puts a pause-and-think window after each of those
-// scenes: the card is up for `hold` seconds, then the answer for `reveal_dur`. Each gets its
-// window's {start, reveal_at, end} filled in.
+// checks (an export): { si: {hold, ask_dur, reveal_dur} } puts a pause-and-think window after each
+// of those scenes: the card comes up and the question is read (`ask_dur`), then the countdown runs
+// for `hold` seconds, then the answer for `reveal_dur`. Each gets its window's {start, ask_at,
+// timer_at, reveal_at, end} filled in.
 export function buildFilm(motion, video, timings = {}, { until = null, checks = null } = {}) {
   const tl = gsap.timeline({ paused: true });
   let t = 0, n = 0;
@@ -18,8 +23,10 @@ export function buildFilm(motion, video, timings = {}, { until = null, checks = 
     for (const [bi, beat] of scene.beats.entries()) {
       if (until && si === until.scene && bi >= until.beat) return { tl, beats, duration: t };
       const timing = timings[`${si}.${bi}`] || estimateWords(beat.narration);
-      const times = actionTimes(beat, timing.starts);
-      const { payoff, end } = motion.addActions(tl, beat, times, n, t);
+      // the voice's word timings, or an estimate over the clip when it gave none (Qwen)
+      const starts = spokenStarts(beat.narration, timing);
+      const times = actionTimes(beat, starts);
+      const { payoff, end } = motion.addActions(tl, beat, times, n, t, starts);
       const stop = Math.max(t + timing.duration, end) + (payoff ? POST_REVEAL : 0.12);
       beats.push({ n: n++, scene: si, beat: bi, start: t, speech_end: t + timing.duration, end: stop, payoff,
         teach: beat.teach || "", narration: beat.narration, kind: scene.kind || "concept",
@@ -28,7 +35,10 @@ export function buildFilm(motion, video, timings = {}, { until = null, checks = 
     }
     const ck = checks?.[si];
     if (ck) {
-      ck.start = t; ck.reveal_at = t + ck.hold; ck.end = ck.reveal_at + ck.reveal_dur;
+      // the countdown starts once the question has been read: started with the card, it ran while
+      // the narrator was still asking, and a long question ran on into the answer
+      ck.start = t; ck.ask_at = t + ASK_DELAY; ck.timer_at = ck.ask_at + (ck.ask_dur || 0) + ASK_BREATH;
+      ck.reveal_at = ck.timer_at + ck.hold; ck.end = ck.reveal_at + ck.reveal_dur;
       t = ck.end;
     }
     t += SCENE_GAP;
@@ -42,11 +52,12 @@ export async function mountFilm() {
   const id = decodeURIComponent(location.hash.slice(1));
   const url = id.startsWith("draft-") ? `/api/drafts/${encodeURIComponent(id.slice(6))}` : `/api/lessons/${encodeURIComponent(id)}`;
   const lesson = await (await fetch(url)).json();
-  document.documentElement.dataset.vtheme = lesson.theme === "paper" ? "paper" : "night";
+  applyTheme(lesson.theme);
   await document.fonts.ready;
   await mathReady();
   for (let i = 0; i < 50 && !window.katex && !window.MathJax?.tex2svg; i++) await new Promise((r) => setTimeout(r, 50));
   const host = document.getElementById("film");
+  await themeFonts(); // text is measured as the video builds: in its own font, not a fallback
   const motion = new Motion(host, lesson.video);
   gsap.ticker.remove(motion._tick); // frames are driven by seek(), not the clock
   const ex = lesson.export;
@@ -55,6 +66,7 @@ export async function mountFilm() {
   const card = ex ? checkOverlay(host, ex.checks || {}) : null;
   window.__film = {
     duration: film.duration, beats: film.beats, events: motion.events, checks: ex?.checks || null,
+    warnings: motion.warnings, // storyboard actions the engine couldn't show (the export lists them)
     texts: [...motion.objs.values()].filter((o) => o.words).map((o) => ({ id: o.id, text: o.words.map((w) => w.textContent).join(" "), scene: o.scene })),
     seek(time) { film.tl.seek(time, false); motion.sync(); card?.at(time); },
     layout: () => layoutFindings(motion),
@@ -115,6 +127,19 @@ export function checkOverlay(host, checks) {
     shown = { si, c, right, card: root.firstElementChild, bar: root.querySelector(".x-bar i"), num: root.querySelector(".x-timer b"),
       timer: root.querySelector(".x-timer"), items: [...root.querySelectorAll(".x-choice")] };
   }
+  // A long question with long choices ran off the bottom of the frame, more so once the reveal added a
+  // reason under each wrong choice. The card is measured at its tallest (every reason showing) and
+  // zoomed to fit the frame, once, so it doesn't change size at the reveal. (Zoom, not a scale
+  // transform: a transform shrinks only the picture, and the full-size box overflowed and sat low.)
+  function fit(card) {
+    root.classList.add("x-measure");
+    const h = card.offsetHeight, w = card.offsetWidth;
+    root.classList.remove("x-measure");
+    const cs = getComputedStyle(root);
+    const roomH = 1080 - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    const roomW = 1920 - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    return Math.min(1, roomH / (h || 1), roomW / (w || 1));
+  }
   return {
     remove() { root.remove(); },
     at(t) {
@@ -123,15 +148,18 @@ export function checkOverlay(host, checks) {
       const [si, c] = hit;
       if (shown?.si !== si) build(si, c);
       root.style.display = "";
+      if (shown.fit == null) { shown.fit = fit(shown.card); shown.card.style.zoom = String(shown.fit); }
       root.style.setProperty("--x-scale", String(host.clientWidth / 1920 || 1));
       const k = ease((t - c.start) / 0.45), out = ease((c.end - t) / 0.35);
       root.style.opacity = String(Math.min(k, out));
       shown.card.style.transform = `translateY(${(1 - k) * 40}px)`;
-      const left = Math.max(0, c.reveal_at - t);
+      // the timer waits, full, while the question is read, and fades in as the countdown starts
+      const timerAt = c.timer_at ?? c.start;
+      const left = Math.max(0, Math.min(c.hold, c.reveal_at - t));
       const revealed = t >= c.reveal_at;
       shown.bar.style.transform = `scaleX(${left / c.hold})`;
       shown.num.textContent = revealed ? "" : String(Math.ceil(left));
-      shown.timer.style.opacity = revealed ? "0" : "1";
+      shown.timer.style.opacity = revealed ? "0" : String(ease((t - timerAt + 0.3) / 0.3));
       const r = ease((t - c.reveal_at) / 0.3);
       shown.items.forEach((el, i) => {
         el.classList.toggle("right", revealed && i === shown.right);

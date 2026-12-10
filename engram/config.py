@@ -11,18 +11,41 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_VAULT = Path.home() / "Library/Mobile Documents/iCloud~md~obsidian/Documents/Notes"
 
 
-def _load_dotenv(path: Path) -> None:
+ENV_FILE = ROOT / ".env"
+# set in the shell that started engram: these win over .env, so the settings page can't change them
+SHELL_KEYS = frozenset(os.environ)
+
+
+def read_dotenv(path: Path | None = None) -> dict[str, str]:
+    path = path or ENV_FILE
+    out: dict[str, str] = {}
     if not path.exists():
-        return
+        return out
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
-        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+        out[key.strip()] = value.strip().strip('"').strip("'")
+    return out
 
 
-_load_dotenv(ROOT / ".env")
+_from_file: dict[str, str] = {}
+
+
+def _apply_dotenv() -> None:
+    """Put .env into the environment (under anything the shell set), dropping keys it no longer has."""
+    global _from_file
+    fresh = read_dotenv()
+    for key in set(_from_file) - set(fresh) - SHELL_KEYS:
+        os.environ.pop(key, None)
+    for key, value in fresh.items():
+        if key not in SHELL_KEYS:
+            os.environ[key] = value
+    _from_file = fresh
+
+
+_apply_dotenv()
 
 
 def _env(key: str, default: str = "") -> str:
@@ -35,7 +58,12 @@ class Settings:
     host: str
     port: int
     # LLM
-    llm: str  # auto | api | cli
+    # auto | api | cli | codex | agy | openai, or several in order ("cli,codex,agy"): when one hits
+    # its usage limit, engram carries on with the next instead of waiting (engram/llm.py)
+    llm: str
+    # per step group ({"video", "repair", "writing", "checks"}): its own backend list, "" = use the
+    # parent group's (repair -> video), then llm
+    routes: dict
     model: str
     effort: str
     cli_model: str
@@ -44,7 +72,16 @@ class Settings:
     # (pronunciation, read-throughs, grading) use these
     model_bulk: str
     model_light: str
+    # the other backends' models per tier ({"plan", "bulk", "light"}; "" = the tool's own default)
+    codex_models: dict
+    agy_models: dict
+    # any OpenAI-compatible server: a local llama.cpp / LM Studio / Ollama, OpenRouter, Gemini's API
+    openai_url: str
+    openai_key: str
+    openai_models: dict
+    openai_vision: bool  # the model takes images (the video's visual review)
     video_budget: float  # API-equivalent dollars a video may spend before optional review and repair are skipped
+    word_gap: int  # most spoken words a storyboard may go without something new on screen (each gap past it is a repair)
     jobs: int  # lessons generated at once when a plan is generated
     # TTS
     tts: str  # auto | elevenlabs | voicestudio | kokoro | say | browser
@@ -59,6 +96,13 @@ class Settings:
     voices: dict
 
 
+def _tiers(name: str, plan: str, bulk: str | None = None, light: str | None = None) -> dict:
+    """ENGRAM_<NAME>_MODEL, _MODEL_BULK and _MODEL_LIGHT; bulk and light default to the plan model."""
+    top = _env(f"ENGRAM_{name}_MODEL", plan)
+    return {"plan": top, "bulk": _env(f"ENGRAM_{name}_MODEL_BULK", top if bulk is None else bulk),
+            "light": _env(f"ENGRAM_{name}_MODEL_LIGHT", top if light is None else light)}
+
+
 def load() -> Settings:
     data = Path(_env("ENGRAM_DATA") or ROOT / "data").expanduser()
     return Settings(
@@ -66,12 +110,20 @@ def load() -> Settings:
         host=_env("ENGRAM_HOST", "127.0.0.1"),
         port=int(_env("ENGRAM_PORT", "8765")),
         llm=_env("ENGRAM_LLM", "auto"),
+        routes={g: _env(f"ENGRAM_LLM_{g.upper()}") for g in ("video", "repair", "writing", "checks")},
         model=_env("ENGRAM_MODEL", "claude-opus-5-5"),
         effort=_env("ENGRAM_EFFORT", "medium"),
         cli_model=_env("ENGRAM_CLI_MODEL", "claude-opus-5-5"),
         model_bulk=_env("ENGRAM_MODEL_BULK", "claude-sonnet-5-5"),
         model_light=_env("ENGRAM_MODEL_LIGHT", "claude-haiku-4-5-20251001"),
+        codex_models=_tiers("CODEX", ""),
+        agy_models=_tiers("AGY", "gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-hydrogen-medium"),
+        openai_url=_env("ENGRAM_OPENAI_URL").rstrip("/"),
+        openai_key=_env("ENGRAM_OPENAI_KEY"),
+        openai_models=_tiers("OPENAI", ""),
+        openai_vision=_env("ENGRAM_OPENAI_VISION").lower() in ("1", "true", "yes"),
         video_budget=float(_env("ENGRAM_VIDEO_BUDGET", "1.0")),
+        word_gap=int(_env("ENGRAM_WORD_GAP", "9")),
         jobs=int(_env("ENGRAM_JOBS", "3")),
         tts=_env("ENGRAM_TTS", "auto"),
         elevenlabs_key=_env("ELEVENLABS_API_KEY"),
@@ -88,6 +140,9 @@ def load() -> Settings:
             # "default" is the active engine's own voice; any voice-profile id or name from VoiceStudio works.
             "voicestudio": {"female": _env("VOICESTUDIO_VOICE_FEMALE", "default"),
                             "male": _env("VOICESTUDIO_VOICE_MALE", "default")},
+            # Qwen3-TTS preset speakers (Ryan and Aiden are its native English ones), or "clone:<name>" for
+            # a voice cloned from data/voices/<name>.wav (see tts.qwen_voices)
+            "qwen": {"female": _env("QWEN_VOICE_FEMALE", "serena"), "male": _env("QWEN_VOICE_MALE", "ryan")},
             # Kokoro's top-graded American voices (see VOICES.md in hexgrad/Kokoro-82M).
             "kokoro": {"female": _env("KOKORO_VOICE_FEMALE") or _env("KOKORO_VOICE", "af_heart"),
                        "male": _env("KOKORO_VOICE_MALE", "am_michael")},
@@ -98,3 +153,12 @@ def load() -> Settings:
 
 
 settings = load()
+
+
+def reload() -> None:
+    """Re-read .env and update `settings` in place, so every module that imported it sees the change.
+    Paths, host and port are read into module constants at import, so those still need a restart."""
+    _apply_dotenv()
+    fresh = load()
+    for name in fresh.__dataclass_fields__:
+        object.__setattr__(settings, name, getattr(fresh, name))

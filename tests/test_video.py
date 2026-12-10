@@ -48,6 +48,22 @@ def test_verify_finds_dead_air_and_static_frames():
     assert table.startswith("| Time | What is being taught | What moves | Synced word |")
 
 
+def test_static_check_places_objects_on_axes_from_the_same_add():
+    sb = Video.model_validate(GOOD).model_dump()
+    beat = sb["scenes"][1]["beats"][0]
+    beat["actions"].append({"do": "add", "at": "Here is", "objs": [
+        {"type": "axes", "id": "ax", "x": 960, "y": 540, "unit": 90},
+        {"type": "node", "id": "p", "on": "ax", "x": -3, "y": -2, "label": "P"},  # plane coords: pixel (690, 720)
+        {"type": "node", "id": "far", "on": "ax", "x": 12, "y": 0, "label": "F"},  # pixel 2040: off screen
+        {"type": "node", "id": "early", "on": "ax2", "x": 0, "y": 0, "label": "E"},  # ax2 comes after it
+        {"type": "axes", "id": "ax2", "x": 960, "y": 540},
+    ]})
+    fails = "\n".join(static_check(Video.model_validate(sb)))
+    assert "'p' is placed on" not in fails and "p x=-3" not in fails and "p y=-2" not in fails
+    assert "far x=12 (pixel 2040) is outside the safe area" in fails
+    assert "'early' is placed on 'ax2', which isn't an axes object added before it" in fails
+
+
 def test_static_check_flags_color_on_everything():
     busy = Video.model_validate(GOOD).model_dump()
     beat = busy["scenes"][1]["beats"][0]

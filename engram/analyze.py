@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import llm
 from .profile import LECTURE, UNIT, Profile
-from .vault import ANY_HEADING, WIKILINK, Vault, hub_units, lectures, natural_key, split_frontmatter
+from .vault import ANY_HEADING, WIKILINK, Vault, hub_units, lectures, link_name, natural_key, split_frontmatter
 
 NOISE_DIRS = {"attachments", "attachment", "assets", "templates", "template", "daily", "journal",
               "daily notes", "excalidraw", "archive", "_archive", "trash", "media", "images", "files"}
@@ -91,13 +91,13 @@ def scan(root: Path) -> dict:
                 level2.append(m.group(2))
         if sum(1 for t in level2 if lecture_rx.match(t)) >= 2:
             lecture_notes += 1
-        links = [l.strip() for l in WIKILINK.findall(body)]
+        links = [link_name(l) for l in WIKILINK.findall(body)]
         resolved = [l for l in dict.fromkeys(links) if l in stems]
         if len(resolved) >= 4:
             outline = []
             for m in ANY_HEADING.finditer(body):
                 seg_end = next((n.start() for n in ANY_HEADING.finditer(body, m.end())), len(body))
-                n_links = len([l for l in WIKILINK.findall(body[m.end():seg_end]) if l.strip() in stems])
+                n_links = len([l for l in WIKILINK.findall(body[m.end():seg_end]) if link_name(l) in stems])
                 outline.append(f"{'#' * len(m.group(1))} {m.group(2)[:60]}" + (f"  [{n_links} links]" if n_links else ""))
             hubs.append({"name": path.stem, "folder": "/".join(rel.parts[:-1]) or "(root)", "links": len(resolved),
                          "frontmatter": {k: _short(v) for k, v in list(meta.items())[:8]}, "outline": outline[:40]})
@@ -178,7 +178,7 @@ def infer(root: Path, use_claude: bool = True) -> tuple[Profile, dict]:
     prompt = ("Vault scan:\n" + json.dumps(s, ensure_ascii=False) +
               "\n\nHeuristic guess:\n" + guess.model_dump_json(exclude={"vault", "source", "explanation"}))
     try:
-        data = _ask_json(PROFILE_SYSTEM, prompt, effort="medium", tier="light")
+        data = _ask_json(PROFILE_SYSTEM, prompt, effort="medium", tier="light", step="profile")
         p = Profile.model_validate({**guess.model_dump(), **{k: v for k, v in data.items() if k in Profile.model_fields},
                                     "vault": str(root), "source": "claude"})
         return p, s
@@ -189,31 +189,60 @@ def infer(root: Path, use_claude: bool = True) -> tuple[Profile, dict]:
         return guess, s
 
 
-def preview(p: Profile, max_groups: int = 40) -> dict:
-    """What engram would show with this profile: groups, hubs, units, lecture splits."""
+def preview(p: Profile, max_groups: int = 200) -> dict:
+    """What engram would show with this profile (groups, hubs, units, lecture splits), every group
+    included or not, and what the setup screen's controls offer: the vault's top-level folders, its
+    frontmatter keys and note types, and headings the unit and lecture patterns match."""
     v = Vault(profile=p)
-    tree = v.tree()
+    hidden = set(p.hidden_groups)
+    tree = v.tree(include_hidden=True)
     groups = []
-    units_total = 0
     for g in tree[:max_groups]:
-        entry = {"label": g["label"], "hub": g["hub"], "notes": len(g["notes"]), "units": []}
+        entry = {"key": g["key"], "label": g["label"], "hub": g["hub"], "notes": len(g["notes"]) + (1 if g["hub"] else 0),
+                 "hidden": g["key"] in hidden, "units": []}
         if g["hub"]:
             note = v.read(g["hub"])
             for u in hub_units(v, note["body"], g["hub"]):
                 entry["units"].append({"title": u["title"], "lessons": len(u["lessons"])})
-            units_total += len(entry["units"])
         groups.append(entry)
+    shown = [g for g in groups if not g["hidden"]]
+    keys: Counter = Counter()
+    types: Counter = Counter()
+    lecture_ex: list[str] = []
+    unit_ex: list[str] = []
     split = 0
+    lecture_rx, unit_rx = p.lecture_re(), p.unit_re()
     for n in v.notes():
-        _, body = split_frontmatter(n.path.read_text(errors="replace", encoding="utf-8"))
+        meta, body = split_frontmatter(n.path.read_text(errors="replace", encoding="utf-8"))
+        keys.update(k for k in meta if isinstance(k, str))
+        if p.type_key and isinstance(meta.get(p.type_key), str):
+            types[meta[p.type_key]] += 1
+        if n.group in hidden:
+            continue
         split += bool(lectures(body, p))
+        for m in ANY_HEADING.finditer(body):
+            title = m.group(2).strip()
+            if len(m.group(1)) == 2 and len(lecture_ex) < 6 and lecture_rx.match(title) and title not in lecture_ex:
+                lecture_ex.append(title[:48])
+            if n.is_hub and len(unit_ex) < 6 and unit_rx.match(title) and title not in unit_ex:
+                unit_ex.append(title[:48])
+    folders: Counter = Counter()
+    for path in p.root.rglob("*.md"):
+        rel = path.relative_to(p.root)
+        if len(rel.parts) > 1 and not rel.parts[0].startswith("."):
+            folders[rel.parts[0]] += 1
     return {
-        "notes": sum(len(g["notes"]) + (1 if g["hub"] else 0) for g in tree),
-        "groups": len(tree),
-        "hubs": sum(1 for g in tree if g["hub"]),
-        "units": units_total,
+        "notes": sum(g["notes"] for g in shown),
+        "groups": len(shown),
+        "hubs": sum(1 for g in shown if g["hub"]),
+        "units": sum(len(g["units"]) for g in shown),
         "lecture_notes": split,
         "list": sorted(groups, key=lambda g: (g["hub"] is None, natural_key(g["label"]))),
+        "folders": [{"name": f, "notes": c} for f, c in sorted(folders.items(), key=lambda x: natural_key(x[0]))],
+        "keys": [{"key": k, "notes": c} for k, c in keys.most_common(30)],
+        "types": [{"value": t, "notes": c} for t, c in types.most_common(30)],
+        "lecture_examples": lecture_ex,
+        "unit_examples": unit_ex,
     }
 
 

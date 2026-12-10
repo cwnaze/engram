@@ -3,7 +3,7 @@ import { Narrator } from "./narrator.js";
 import { runVideo } from "./video.js";
 import { mathReady } from "./motion.js";
 import { toSpeech } from "./speech.js";
-import { api, waitJob, h, toast, checkLocal, shuffle, rich } from "./util.js";
+import { api, waitJob, h, toast, checkLocal, shuffle, rich, THEMES, applyTheme, themeFonts } from "./util.js";
 
 const narrator = new Narrator();
 const main = document.getElementById("main");
@@ -13,9 +13,10 @@ let cleanup = () => {};
 // The sidebar's width (drag its right edge; double-click resets) and the split of its three
 // sections (drag a divider between two; double-click makes them equal again), remembered here.
 // the video look: "night" (dark, serif, glowing pastels) or "paper" (light, sans); videos only
-function videoTheme() { return safeGet("vtheme") === "paper" ? "paper" : "night"; }
-function setVideoTheme(t) { safeSet("vtheme", t); document.documentElement.dataset.vtheme = t; }
-document.documentElement.dataset.vtheme = safeGet("vtheme") === "paper" ? "paper" : "night";
+// the theme styles the app and the videos together (and the MP4 an export renders)
+function videoTheme() { return THEMES[safeGet("vtheme")] ? safeGet("vtheme") : "night"; }
+function setVideoTheme(t) { safeSet("vtheme", applyTheme(t)); }
+applyTheme(videoTheme());
 
 function setupSidebar() {
   const side = document.querySelector(".sidebar"), root = document.documentElement;
@@ -101,7 +102,18 @@ async function boot() {
   // "voice.provider" (not the old "voice" key) so the better default is picked up once Kokoro is installed
   narrator.provider = state.status.tts.includes(safeGet("voice.provider")) ? safeGet("voice.provider") : state.status.tts_default;
   narrator.gender = safeGet("voice.gender") === "male" ? "male" : "female";
-  narrator.rate = Number(safeGet("rate")) || 1;
+  for (const p of ["voicestudio", "qwen"]) narrator.voices[p] = safeGet(`voice.${p}`) || "";
+  // what reads a line VoiceStudio hasn't rendered yet: the quickest good local voice
+  narrator.fast = ["qwen", "kokoro"].find((p) => state.status.tts.includes(p)) || "browser";
+  warmVoice();
+  let missedAt = 0;
+  narrator.onMissing = () => {
+    if (Date.now() - missedAt < 60000) return;
+    missedAt = Date.now();
+    toast(`Some lines aren't rendered in ${voiceName() || "this voice"} yet, so ${VOICE_NAMES[narrator.fast].split(" (")[0]} reads them for now.`, 3600);
+  };
+  // unless a speed was picked, the player matches the exported video's (a touch faster than 1×)
+  narrator.rate = Number(safeGet("rate")) || state.status.video_speed || 1;
   renderStatus();
   setupSidebar();
   await Promise.all([loadTree(), loadLessons(), loadPlans()]);
@@ -168,45 +180,184 @@ async function importLessons(files) {
   toast(messages.join(" "), errors.length ? 7500 : 4200);
 }
 
+// The sidebar's foot: the narrator (one menu of every voice, grouped by provider) with its sample
+// button, the theme beside settings, then one quiet line of what's connected.
 function renderStatus() {
   const s = state.status;
-  const el = document.getElementById("status");
-  const select = h("select", { id: "voice", "aria-label": "Narration voice", onchange: (e) => { narrator.provider = e.target.value; safeSet("voice.provider", e.target.value); renderStatus(); } },
-    s.tts.map((p) => h("option", { value: p, selected: p === narrator.provider }, VOICE_NAMES[p] || p)));
-  el.replaceChildren(
-    h("a", { class: "status-row", href: "#/setup", title: `${s.vault || "No vault yet"} · change how engram reads it` },
-      h("span", { class: `dot ${s.vault_ok ? "ok" : "bad"}` }), h("span", { class: "truncate" }, s.setup ? "Set up your vault" : s.vault_ok ? s.vault_name : "Vault not found")),
-    s.secretary?.connected ? h("div", { class: "status-row" }, h("span", { class: "dot ok" }), h("span", {}, "Secretary calendar")) : null,
-    h("div", { class: "status-row" }, h("span", { class: `dot ${s.llm !== "none" ? "ok" : "bad"}` }), h("span", {}, s.llm === "api" ? `Claude API · ${s.model}` : s.llm === "cli" ? "Claude Code (subscription)" : "No Claude backend")),
-    h("label", { class: "status-row voice" }, h("span", {}, "Voice"), select),
-    h("div", { class: "status-row voice" }, h("span", {}, voiceName()), genderToggle()),
+  const llm = s.llm === "api" ? "Claude API" : s.llm === "cli" ? "Claude Code" : s.llm === "none" ? "No model" : s.llm;
+  document.getElementById("status").replaceChildren(
+    h("div", { class: "side-label" }, "Narrator"),
+    h("div", { class: "foot-row" }, narratorMenu(), previewButton()),
+    h("div", { class: "foot-row" },
+      h("select", { class: "foot-select", "aria-label": "Theme", title: "Theme", onchange: (e) => { setVideoTheme(e.target.value); route(); } },
+        Object.entries(THEMES).map(([k, t]) => h("option", { value: k, selected: k === videoTheme() }, `${t.name} theme`))),
+      h("a", { class: "ctl foot-icon", href: "#/settings", title: "Settings", "aria-label": "Settings" }, "⚙")),
+    h("div", { class: "foot-status" },
+      footDot("#/setup", s.vault_ok && !s.setup, s.setup ? "Set up vault" : s.vault_ok ? s.vault_name : "Vault missing", `${s.vault || "No vault yet"} · change how engram reads it`),
+      s.secretary?.connected ? footDot(null, true, "Calendar", "Secretary calendar connected") : null,
+      footDot("#/settings", s.llm !== "none", llm, s.llm === "none" ? "Set up a model in Settings" : `${llm}${s.model ? ` · ${s.model}` : ""} · change in Settings`)),
   );
 }
 
+function footDot(href, ok, label, title) {
+  return h(href ? "a" : "span", { class: "foot-dot", href, title }, h("span", { class: `dot ${ok ? "ok" : "bad"}` }), h("span", { class: "truncate" }, label));
+}
+
+// a provider's female or male voice by name where its id is one (Kokoro's af_heart, macOS's Samantha)
+function genderName(provider, g) {
+  const v = state.status.voices?.[provider]?.[g];
+  if (!v || !["kokoro", "say"].includes(provider)) return g === "male" ? "Male" : "Female";
+  return v.replace(/^(af|am|bf|bm)_/, "").replace(/\s*\(.*\)$/, "").replace(/^\w/, (c) => c.toUpperCase());
+}
+
 function voiceName() {
-  const v = state.status.voices?.[narrator.provider]?.[narrator.gender];
-  return v ? v.replace(/^(af|am|bf|bm)_/, "").replace(/\s*\(.*\)$/, "").replace(/^\w/, (c) => c.toUpperCase()) : "";
+  if (studioVoices()) return studioVoices().find((v) => v.id === narrator.voice)?.name || "";
+  return genderName(narrator.provider, narrator.gender);
 }
 
-// Female / male narrator, shared by the sidebar and the lesson player.
-function genderToggle() {
-  const make = (g, label) => h("button", {
-    class: `seg${narrator.gender === g ? " on" : ""}`, "aria-pressed": String(narrator.gender === g),
-    onclick: () => setGender(g),
-  }, label);
-  return h("div", { class: "segmented gender-toggle", role: "group", "aria-label": "Narrator voice" }, make("female", "Female"), make("male", "Male"));
+// The voice menu of the current provider, for one with more than a female and a male voice:
+// VoiceStudio (its own voice, your profiles, each engine's presets) or Qwen (presets, cloned voices).
+function studioVoices() {
+  const list = state.status.voice_options?.[narrator.provider];
+  return list?.length ? list : null;
 }
 
-function setGender(g) {
-  if (narrator.gender === g) return;
-  narrator.gender = g;
-  safeSet("voice.gender", g);
+// Qwen3-TTS loads its model on first use (a few seconds): start that as soon as it's picked.
+function warmVoice() {
+  if (narrator.provider === "qwen") api("/api/tts/qwen/warm", { method: "POST", body: { voice: narrator.voice } }).catch(() => {});
+}
+
+// Hear the chosen voice: a sample line, made on the spot (VoiceStudio's take is slow, and cached after).
+const PREVIEW_LINE = "Here's how I sound. Same question, same data: one method takes thirty-one years, the other takes thirty-one seconds.";
+function previewButton() {
+  const btn = h("button", { class: "ctl small voice-preview", title: "Hear this voice", "aria-label": "Hear this voice", onclick: async () => {
+    if (btn.classList.contains("playing")) { narrator.stop(); return; }
+    // a spinning ring while the sample is made, a stop square while it plays
+    btn.classList.add("playing", "loading"); btn.replaceChildren(h("i", { class: "preview-spin", "aria-hidden": "true" }));
+    btn.setAttribute("aria-label", "Loading the voice sample, press to cancel");
+    if (narrator.provider === "voicestudio") toast("VoiceStudio takes up to a minute to make the sample the first time.", 3600);
+    try {
+      await narrator.preview(PREVIEW_LINE, () => {
+        btn.classList.remove("loading"); btn.textContent = "■"; btn.setAttribute("aria-label", "Stop the voice sample");
+      });
+    } catch (e) { toast(`Couldn't play that voice: ${e.message}`); }
+    finally { btn.classList.remove("playing", "loading"); btn.textContent = "▶"; btn.setAttribute("aria-label", "Hear this voice"); }
+  } }, "▶");
+  return btn;
+}
+
+// The narrator, in the sidebar (the one place it's picked): every voice of every provider set up here,
+// grouped by provider. A provider with a menu of voices (VoiceStudio, Qwen) lists them; the rest a
+// female and a male one. An option's value is provider|v|voice-id or provider|g|gender.
+const SHORT = { elevenlabs: "ElevenLabs", voicestudio: "VoiceStudio", qwen: "Qwen", kokoro: "Kokoro", say: "macOS", browser: "Browser" };
+function narratorMenu() {
+  const s = state.status;
+  const list = studioVoices();
+  if (list && !list.some((v) => v.id === narrator.voice)) {
+    // nothing picked yet (or it's gone): the configured default narrator, else the first voice
+    const preset = s.voices?.[narrator.provider]?.[narrator.gender];
+    narrator.voice = list.some((v) => v.id === preset) ? preset : list[0].id;
+  }
+  const current = list ? `${narrator.provider}|v|${narrator.voice}` : `${narrator.provider}|g|${narrator.gender}`;
+  return h("select", { class: "foot-select", "aria-label": "Narrator voice", title: `${voiceName()} · ${VOICE_NAMES[narrator.provider] || narrator.provider}`,
+    onchange: (e) => pickVoice(e.target.value) },
+    s.tts.map((p) => {
+      const voices = s.voice_options?.[p]?.length ? s.voice_options[p].map((v) => [`${p}|v|${v.id}`, v.name])
+        : ["female", "male"].map((g) => [`${p}|g|${g}`, genderName(p, g)]);
+      return h("optgroup", { label: VOICE_NAMES[p] || p },
+        voices.map(([value, name]) => h("option", { value, selected: value === current }, `${name} · ${SHORT[p] || p}`)));
+    }));
+}
+
+function pickVoice(value) {
+  const [p, kind, ...rest] = value.split("|");
+  const id = rest.join("|");
+  narrator.provider = p;
+  safeSet("voice.provider", p);
+  if (kind === "v") { narrator.voice = id; safeSet(`voice.${p}`, id); }
+  else { narrator.gender = id === "male" ? "male" : "female"; safeSet("voice.gender", narrator.gender); }
+  warmVoice();
   renderStatus();
-  document.querySelectorAll(".gender-toggle").forEach((el) => el.replaceWith(genderToggle()));
-  toast(`Narrator: ${g === "male" ? "male" : "female"} voice${voiceName() ? ` (${voiceName()})` : ""}. The next line uses it.`, 2400);
+  document.dispatchEvent(new CustomEvent("narratorchange"));
+  toast(p === "voicestudio" ? `Narrator: ${voiceName()}. Lines already rendered in it play right away; the rest render in the background.`
+    : `Narrator: ${voiceName()} (${SHORT[p] || p}). The next line uses it.`, 2800);
 }
 
-const VOICE_NAMES = { elevenlabs: "ElevenLabs", voicestudio: "VoiceStudio (free, local)", kokoro: "Kokoro (free, open source)", say: "macOS voice (free)", browser: "Browser voice (free)" };
+// The lines the player rewrites for speech, which the server can't name: quick-check questions and
+// answers, and the guided walkthrough. Rendered with the lesson's own narration.
+function narrationLines(lesson) {
+  const out = [];
+  const checks = [...(lesson.video?.scenes || []), ...(lesson.visualize || [])].map((sc) => sc.check).filter(Boolean);
+  for (const c of checks) {
+    const why = c.explanation || "";
+    out.push(toSpeech(c.question), toSpeech(`Right. ${why}`), toSpeech(`Not quite. ${why}`));
+  }
+  for (const ex of lesson.guided || []) {
+    out.push(toSpeech(ex.setup));
+    for (const st of ex.steps || []) out.push(toSpeech(st.instruction), toSpeech(st.explanation));
+  }
+  return out.filter((t) => t && t.trim());
+}
+
+// Under a lesson's title while VoiceStudio narrates: how far the chosen voice has rendered it.
+// Opening the lesson (or picking a voice) queues whatever isn't rendered yet.
+function narrationBadge(lesson) {
+  const el = h("div", { class: "narration-badge" });
+  const text = h("p", { class: "muted small" }), bar = progressBar(0, true);
+  let asked = "";
+  const tick = async () => {
+    if (!el.isConnected && asked) return;
+    const voice = narrator.provider === "voicestudio" ? narrator.voice : "";
+    if (!voice) { el.replaceChildren(); return; }
+    let st = {};
+    try {
+      st = (await api(`/api/lessons/${lesson.id}/narration`))[voice] || {};
+      const busy = ["queued", "speaking", "timing"].includes(st.status);
+      if (!busy && asked !== voice) {
+        asked = voice;
+        st = (await api(`/api/lessons/${lesson.id}/narration`, { method: "POST", body: { voice, lines: narrationLines(lesson) } }))[voice] || {};
+      }
+    } catch (e) { el.replaceChildren(h("p", { class: "muted small" }, `Narration: ${e.message}`)); return; }
+    const name = voiceName() || voice;
+    const fast = VOICE_NAMES[narrator.fast].split(" (")[0];
+    // speech is most of the work; timing the words is the quick last stretch
+    const total = st.total || 0;
+    const pct = !total ? 0 : st.status === "timing" ? 85 + Math.round(15 * (st.timed || 0) / total)
+      : st.status === "speaking" ? Math.round(85 * (st.spoken || 0) / total) : 0;
+    const label = st.status === "ready" ? `Narrated by ${name}`
+      : st.status === "failed" ? `Rendering ${name} stopped: ${st.error || "unknown error"}. ${fast} reads the lesson meanwhile.`
+      : st.status === "timing" ? `Rendering ${name}: timing the words, ${st.timed || 0} of ${st.total || "?"}`
+      : st.status === "speaking" ? `Rendering ${name}: ${st.spoken || 0} of ${st.total || "?"} lines. ${fast} reads the rest until they're done.`
+      : st.status === "queued" ? `${name} is queued to render. ${fast} reads the lesson meanwhile.` : "";
+    const busy = ["queued", "speaking", "timing"].includes(st.status);
+    // the bar stays the same element between polls, so its width glides instead of jumping
+    text.textContent = busy ? `${label} · ${pct}%` : label;
+    bar.hidden = !busy;
+    bar.setAttribute("aria-valuenow", pct);
+    bar.firstChild.style.width = `${Math.max(3, pct)}%`;
+    if (!el.contains(text)) el.replaceChildren(text, bar);
+    if (busy) setTimeout(tick, 4000);
+  };
+  const again = () => {
+    if (el.isConnected) return tick();
+    document.removeEventListener("narratorchange", again);
+    document.removeEventListener("voicechange", again);
+  };
+  document.addEventListener("narratorchange", again);
+  document.addEventListener("voicechange", again);
+  setTimeout(tick, 0);
+  return el;
+}
+
+// The sidebar's voice, for an export (the browser's own voice can't be recorded: the server picks then).
+function exportVoice() {
+  return narrator.provider === "browser" ? { voicestudio_voice: narrator.voices.voicestudio || "" } : { voice: narrator.provider, voicestudio_voice: narrator.voice };
+}
+
+// the player's speeds, with the exported video's own among them
+function speeds() { return [...new Set([0.8, 1, state.status.video_speed || 1, 1.15, 1.3, 1.5])].sort((a, b) => a - b); }
+
+const VOICE_NAMES = { elevenlabs: "ElevenLabs", voicestudio: "VoiceStudio (free, local)", qwen: "Qwen3-TTS (free, local)", kokoro: "Kokoro (free, open source)", say: "macOS voice (free)", browser: "Browser voice (free)" };
 
 function renderTree() {
   const el = document.getElementById("tree");
@@ -299,6 +450,13 @@ function renderJobs() {
       h("span", { class: "job-top" }, h("span", { class: "truncate" }, j.title), h("span", { class: "muted small" }, j.status === "running" ? `${j.progress}%` : "")),
       j.status === "running" ? progressBar(j.progress, !/paused/.test(j.stage)) : null,
       h("span", { class: "muted small truncate job-stage" }, jobStage(j)),
+      // the usage limit was reset early: stop waiting and carry on from what's saved
+      j.status === "running" && /paused for the usage limit/.test(j.stage) ? h("button", { class: "btn ghost small job-wake", title: "Your usage limit was reset: carry on now", onclick: async (e) => {
+        e.preventDefault(); e.stopPropagation();
+        await api("/api/jobs/wake", { method: "POST" }).catch(() => {});
+        toast("Resuming.");
+        watchJobs();
+      } }, "Resume now") : null,
       j.status === "error" ? h("button", { class: "job-dismiss", "aria-label": "Dismiss", title: "Dismiss", onclick: async (e) => {
         e.preventDefault(); e.stopPropagation();
         await api(`/api/jobs/${j.id}`, { method: "DELETE" }).catch(() => {});
@@ -308,71 +466,418 @@ function renderJobs() {
 
 // ---------------------------------------------------------------- vault setup
 
-// First run (and "change vault"): point engram at a vault, let it work out how the vault is
-// organized from its structure, check the preview, save. Nothing about the notes' text is sent.
+// The first thing a new install shows (and "Vault" after): pick the vault, let engram work out how
+// it's organized from its structure (folders, frontmatter, headings, links; never what the notes
+// say), choose what to include, adjust how it reads the vault, save. Every change previews live.
 async function viewSetup() {
   let info;
   try { info = await api("/api/setup"); } catch (e) { return setMain(h("p", { class: "error" }, e.message)); }
-  const path = h("input", { class: "input", type: "text", placeholder: "/Users/you/Documents/My Vault", value: info.profile?.vault || info.known[0] || "", "aria-label": "Vault folder" });
-  const known = info.known.length ? h("div", { class: "row gap wrap" }, h("span", { class: "muted small" }, "Obsidian vaults on this Mac:"),
-    info.known.map((k) => h("button", { class: "btn small ghost", onclick: () => { path.value = k; } }, k.split("/").pop()))) : null;
-  const out = h("div", { class: "setup-result" });
-  const go = h("button", { class: "btn primary", onclick: analyze }, info.saved ? "Analyze again" : "Analyze my vault");
+  const first = !info.saved;
+  const here = location.hash;
+  let profile = info.profile ? structuredClone(info.profile) : null;
+  let pv = null; // what `profile` makes of the vault
+  let dirty = false;
+
+  const path = h("input", { class: "input", type: "text", placeholder: "/Users/you/Documents/My Vault", spellcheck: "false",
+    value: profile?.vault || info.known[0] || "", "aria-label": "Vault folder", onkeydown: (e) => { if (e.key === "Enter") analyze(); } });
+  const go = h("button", { class: "btn primary", onclick: analyze }, profile ? "Analyze again" : "Analyze my vault");
+  const working = h("div", { class: "setup-working" });
+  const includeEl = h("div", { class: "panel setup-step", id: "setup-include" });
+  const rulesEl = h("div", { class: "panel setup-step", id: "setup-rules" });
+  const bar = h("div", { class: "settings-bar setup-bar", hidden: true });
+  const live = { lecture: h("div", { class: "pattern-examples" }), unit: h("div", { class: "pattern-examples" }) };
+
+  // ---- step 1: the vault
+  const vaults = info.known.length ? h("div", { class: "vault-cards" }, info.known.map((k) => h("button", {
+    class: `vault-card${path.value === k ? " on" : ""}`, type: "button", title: k,
+    onclick: (e) => { path.value = k; e.currentTarget.parentElement.querySelectorAll(".vault-card").forEach((c) => c.classList.toggle("on", c.title === k)); },
+  }, h("span", { class: "vault-icon", "aria-hidden": "true" }), h("span", { class: "vault-text" }, h("strong", {}, k.split("/").pop()), h("span", { class: "muted small truncate" }, k.replace(/^\/Users\/[^/]+/, "~")))))) : null;
 
   async function analyze() {
+    if (!path.value.trim()) return toast("Pick or type your vault's folder first.");
     go.disabled = true;
-    out.replaceChildren(h("div", { class: "gen-progress" },
+    working.replaceChildren(h("div", { class: "gen-progress" },
       h("div", { class: "orbit", "aria-hidden": "true" }, h("i"), h("i"), h("i")),
       h("strong", {}, "Reading how your vault is organized…"),
       h("span", { class: "muted elapsed" }, "engram looks at folders, frontmatter, headings and links, not what your notes say.")));
     try {
       const { job } = await api("/api/setup/analyze", { method: "POST", body: { path: path.value } });
-      const r = await waitJob(job, (t) => { const e = out.querySelector(".elapsed"); if (e) e.textContent = `${t}s. engram looks at folders, frontmatter, headings and links, not what your notes say.`; });
-      showResult(r.profile, r.preview);
-    } catch (e) { out.replaceChildren(h("p", { class: "error" }, e.message)); }
+      const r = await waitJob(job, (t) => { const e = working.querySelector(".elapsed"); if (e) e.textContent = `${t}s · engram looks at folders, frontmatter, headings and links, not what your notes say.`; });
+      if (location.hash !== here) return;
+      profile = r.profile; pv = r.preview; dirty = true;
+      working.replaceChildren();
+      drawAll();
+      includeEl.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (e) { working.replaceChildren(h("p", { class: "error" }, e.message)); }
     go.disabled = false;
   }
 
-  function showResult(profile, pv) {
-    const rules = h("textarea", { class: "input mono", rows: 18, spellcheck: "false", "aria-label": "Vault rules (JSON)" });
-    rules.value = JSON.stringify(Object.fromEntries(Object.entries(profile).filter(([k]) => !["explanation", "source"].includes(k))), null, 2);
-    const read = () => ({ ...JSON.parse(rules.value), source: profile.source, explanation: profile.explanation });
-    const again = h("button", { class: "btn small", onclick: async () => {
-      try { const r = await api("/api/setup/preview", { method: "POST", body: { profile: read() } }); showResult(r.profile, r.preview); }
-      catch (e) { toast(e.message); }
-    } }, "Preview again");
-    const save = h("button", { class: "btn primary", onclick: async () => {
-      save.disabled = true;
+  // ---- live preview: every change re-reads the vault with the new rules (debounced)
+  let timer = 0, seq = 0;
+  function changed() {
+    dirty = true; drawBar();
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const n = ++seq;
       try {
-        await api("/api/setup/save", { method: "POST", body: { profile: read() } });
-        state.status = await api("/api/status"); renderStatus();
-        await loadTree();
-        toast("Vault set up.");
-        location.hash = "#/";
-      } catch (e) { toast(e.message); save.disabled = false; }
-    } }, "Use this vault");
-    out.replaceChildren(
-      profile.explanation ? h("p", { class: "setup-explain" }, profile.explanation) : null,
-      h("div", { class: "stats" }, stat(pv.notes, "notes"), stat(pv.groups, "groups"), stat(pv.hubs, "hubs"), stat(pv.units, "units"),
-        pv.lecture_notes != null ? stat(pv.lecture_notes, "notes split by lecture") : null),
-      h("div", { class: "setup-groups" }, pv.list.map((g) => h("details", { class: "setup-group" },
-        h("summary", {}, h("strong", {}, g.label), h("span", { class: "muted small" }, ` · ${g.notes} notes${g.hub ? ` · hub: ${g.hub}` : ""}${g.units.length ? ` · ${g.units.length} units` : ""}`)),
-        g.units.length ? h("ul", {}, g.units.map((u) => h("li", {}, `${u.title}: ${u.lessons} lesson${u.lessons === 1 ? "" : "s"}`)))
-          : h("p", { class: "muted small" }, g.hub ? "The hub doesn't list units engram recognizes." : "No hub note: lessons are made note by note.")))),
-      h("details", { class: "setup-rules" }, h("summary", {}, "Rules engram will use (editable)"), rules, h("div", { class: "row gap" }, again)),
-      h("div", { class: "row gap" }, save, h("span", { class: "muted small" }, profile.source === "claude" ? "Worked out by Claude from your vault's structure." : "Worked out from your vault's structure.")));
+        const r = await api("/api/setup/preview", { method: "POST", body: { profile } });
+        if (n !== seq || location.hash !== here) return;
+        pv = r.preview; drawInclude(); drawExamples();
+      } catch (e) { toast(e.message); }
+    }, 250);
   }
+
+  // ---- step 2: what to include
+  function drawInclude() {
+    if (!pv) { includeEl.hidden = true; return; }
+    includeEl.hidden = false;
+    const hidden = new Set(profile.hidden_groups || []);
+    const skip = new Set(profile.skip_dirs || []);
+    const setGroups = (keys) => { profile.hidden_groups = keys; changed(); drawInclude(); };
+    const row = (g) => h("li", { class: `include-row${hidden.has(g.key) ? " off" : ""}` },
+      h("label", { class: "include-main" },
+        h("input", { type: "checkbox", class: "toggle", checked: !hidden.has(g.key), "aria-label": `Include ${g.label}`, onchange: (e) => {
+          const next = new Set(hidden); e.target.checked ? next.delete(g.key) : next.add(g.key); setGroups([...next]);
+        } }),
+        h("span", { class: "include-text" }, h("strong", { class: "truncate" }, g.label),
+          h("span", { class: "muted small" }, [`${g.notes} note${g.notes === 1 ? "" : "s"}`, g.hub ? "hub" : "no hub", g.units.length ? `${g.units.length} unit${g.units.length === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ")))),
+      g.units.length ? h("details", { class: "include-units" }, h("summary", {}, "Units"),
+        h("ul", {}, g.units.map((u) => h("li", {}, h("span", { class: "truncate" }, u.title), h("span", { class: "muted small" }, `${u.lessons} lesson${u.lessons === 1 ? "" : "s"}`))))) : null);
+    includeEl.replaceChildren(...[
+      stepHead(2, "Choose what to include", "Turn off anything you don't want in engram. Its notes stay in your vault; engram just won't show them or make lessons from them."),
+      h("div", { class: "stats" }, stat(pv.groups, pv.groups === 1 ? "group" : "groups"), stat(pv.notes, "notes"), stat(pv.units, "units"), stat(pv.lecture_notes, "split by lecture")),
+      h("div", { class: "include-head" }, h("h4", {}, "Courses and projects"),
+        h("div", { class: "row gap tight" },
+          h("button", { class: "btn ghost small", onclick: () => setGroups([]) }, "All"),
+          h("button", { class: "btn ghost small", onclick: () => setGroups(pv.list.map((g) => g.key)) }, "None"))),
+      h("ul", { class: "include-list" }, pv.list.map(row)),
+      pv.folders.length ? h("div", {},
+        h("div", { class: "include-head" }, h("h4", {}, "Folders")),
+        h("p", { class: "muted small" }, "Folders engram reads. Turn off attachments, templates, daily notes and anything else that isn't material."),
+        h("div", { class: "folder-grid" }, pv.folders.map((f) => h("label", { class: `folder-chip${skip.has(f.name) ? " off" : ""}` },
+          h("input", { type: "checkbox", class: "toggle", checked: !skip.has(f.name), onchange: (e) => {
+            const next = new Set(skip); e.target.checked ? next.delete(f.name) : next.add(f.name);
+            profile.skip_dirs = [...next]; changed(); drawInclude();
+          } }),
+          h("span", { class: "truncate" }, f.name), h("span", { class: "muted small" }, f.notes))))) : null].filter(Boolean));
+  }
+
+  // ---- step 3: how the vault is organized, as controls rather than rules to type
+  function drawRules() {
+    if (!pv) { rulesEl.hidden = true; return; }
+    rulesEl.hidden = false;
+    const keys = pv.keys.map((k) => k.key);
+    const types = pv.types.map((t) => t.value);
+    const set = (k) => (v) => { profile[k] = v; changed(); };
+    rulesEl.replaceChildren(
+      stepHead(3, "How your notes are organized", profile.explanation || "engram worked these out from your vault. Change anything that's off; the counts above update as you go."),
+      ruleGroup("Grouping", "What makes a course or project.",
+        rule("Group notes by", "The first of these frontmatter fields a note has names its group. Order matters: an earlier field wins.",
+          chips(profile.group_keys, set("group_keys"), keys, "Add a field")),
+        rule("Otherwise, group by", "For notes without any of those fields.",
+          h("select", { class: "input", onchange: (e) => set("group_fallback")(e.target.value) },
+            [["folder", "Their top-level folder"], ...keys.filter((k) => k !== "folder").map((k) => [k, `The “${k}” field`])]
+              .map(([v, l]) => h("option", { value: v, selected: v === profile.group_fallback }, l))))),
+      ruleGroup("Hubs", "A hub is a note that lists a course's units, like a table of contents.",
+        rule("Note type field", "The frontmatter field that says what kind of note it is.",
+          h("select", { class: "input", onchange: (e) => { set("type_key")(e.target.value); } },
+            h("option", { value: "", selected: !profile.type_key }, "None"),
+            [...new Set([profile.type_key, ...keys].filter(Boolean))].map((k) => h("option", { value: k, selected: k === profile.type_key }, k)))),
+        rule("Hub notes have type", "", chips(profile.hub_types, set("hub_types"), types, "Add a type")),
+        toggleRule("A note named like its folder is that folder's hub", profile.folder_hubs, set("folder_hubs"))),
+      ruleGroup("Units and lectures", "How a course breaks into units, and a note into lectures.",
+        rule("Unit headings in a hub start with", "Each such heading starts a unit; the notes linked under it are its lessons.",
+          pattern(profile.unit_heading, set("unit_heading"), live.unit)),
+        toggleRule("No unit headings? Use the hub folder's sub-folders as units", profile.unit_folders, set("unit_folders")),
+        rule("Lecture headings in a note start with", "A note with two or more of these ## headings is split into one lesson per lecture.",
+          pattern(profile.lecture_heading, set("lecture_heading"), live.lecture))),
+      ruleGroup("Leave out", "What engram never shows or sends to the model.",
+        rule("Notes of type", "", chips(profile.hidden_types, set("hidden_types"), types, "Add a type")),
+        rule("Headings that aren't material", "Left out of a note's sections.", chips(profile.ignore_sections, set("ignore_sections"), ["related", "references", "attachment", "formulas", "see also"], "Add a heading")),
+        rule("Cut from what the model reads", "This ## heading and everything after it.", chips(profile.strip_sections, set("strip_sections"), ["Attachment", "Related", "References"], "Add a heading"))));
+    drawExamples();
+  }
+
+  function drawExamples() {
+    if (!pv) return;
+    const show = (el, list, none) => el.replaceChildren(...(list.length
+      ? [h("span", { class: "muted small" }, "Matches in your vault:"), ...list.map((t) => h("span", { class: "example" }, t))]
+      : [h("span", { class: "muted small" }, none)]));
+    show(live.unit, pv.unit_examples, "No hub headings match yet.");
+    show(live.lecture, pv.lecture_examples, "No note headings match yet.");
+  }
+
+  function drawBar() {
+    bar.hidden = !profile || !pv;
+    bar.replaceChildren(...[
+      h("span", {}, first ? "Next: pick a narrator voice and check the model" : dirty ? "Unsaved changes" : "Saved"),
+      !first && dirty ? h("button", { class: "btn ghost small", onclick: () => viewSetup() }, "Discard") : null,
+      h("button", { class: "btn primary small", disabled: !first && !dirty, onclick: save }, first ? "Use this vault →" : "Save")].filter(Boolean));
+  }
+
+  async function save(e) {
+    e.target.disabled = true;
+    try {
+      await api("/api/setup/save", { method: "POST", body: { profile } });
+      state.status = await api("/api/status"); renderStatus();
+      await loadTree(); await loadLessons();
+      dirty = false;
+      if (first) { toast("Vault set up. Now pick a narrator voice and check the model.", 4200); location.hash = "#/settings"; }
+      else { toast("Saved."); drawBar(); }
+    } catch (err) { toast(err.message); e.target.disabled = false; }
+  }
+
+  function drawAll() { drawInclude(); drawRules(); drawBar(); }
 
   setMain(h("section", { class: "lesson setup-view" },
     h("header", { class: "lesson-head" }, h("div", {},
-      h("div", { class: "eyebrow" }, info.saved ? "Vault" : "Welcome to engram"),
-      h("h1", { class: "display sm" }, info.saved ? "Your vault" : "Set up your vault"),
-      h("p", { class: "muted" }, "engram reads your Obsidian vault the way you organized it: your courses or projects, the hub notes that list their units, and the lectures inside them. Point it at your vault and check what it found."))),
-    h("div", { class: "panel" }, h("label", { class: "field-label" }, "Vault folder"), path, known, h("div", { class: "row" }, go)),
-    out));
-  if (info.saved && info.profile) {
-    try { const r = await api("/api/setup/preview", { method: "POST", body: { profile: info.profile } }); showResult(r.profile, r.preview); } catch {}
+      h("div", { class: "eyebrow" }, first ? "Welcome to engram" : "Vault"),
+      h("h1", { class: "display sm" }, first ? "Set up your vault" : "Your vault"),
+      h("p", { class: "muted" }, "engram turns your Obsidian notes into lessons, organized the way you already organize them: your courses or projects, the hub notes that list their units, and the lectures inside them."))),
+    h("div", { class: "panel setup-step" },
+      stepHead(1, "Choose your vault", info.known.length ? "These are the vaults Obsidian has opened on this computer." : "The folder your Obsidian vault lives in."),
+      vaults, h("div", { class: "row gap vault-path" }, path, go), working),
+    includeEl, rulesEl, bar));
+  if (profile) {
+    try { const r = await api("/api/setup/preview", { method: "POST", body: { profile } }); pv = r.preview; profile = r.profile; } catch {}
   }
+  drawAll();
+}
+
+function stepHead(n, title, text) {
+  return h("div", { class: "step-head" }, h("span", { class: "step-num", "aria-hidden": "true" }, n),
+    h("div", {}, h("h3", {}, title), text ? h("p", { class: "muted small" }, text) : null));
+}
+function ruleGroup(title, text, ...rules) {
+  return h("fieldset", { class: "rule-group" }, h("legend", {}, title), text ? h("p", { class: "muted small rule-intro" }, text) : null, ...rules);
+}
+function rule(label, help, control) {
+  return h("div", { class: "rule" }, h("div", { class: "rule-label" }, h("span", {}, label), help ? h("span", { class: "muted small" }, help) : null), control);
+}
+function toggleRule(label, on, onChange) {
+  return h("label", { class: "rule rule-toggle" }, h("input", { type: "checkbox", class: "toggle", checked: !!on, onchange: (e) => onChange(e.target.checked) }), h("span", {}, label));
+}
+
+// An editable list of chips: remove with ×, add by typing (Enter or comma) or from the suggestions
+// the vault offers.
+function chips(values, onChange, suggestions = [], placeholder = "Add") {
+  let list = [...(values || [])];
+  const el = h("div", { class: "chips-edit" });
+  const commit = () => { onChange([...list]); draw(); };
+  function draw() {
+    const input = h("input", { class: "chip-input", type: "text", placeholder, spellcheck: "false", "aria-label": placeholder,
+      onkeydown: (e) => {
+        const v = e.target.value.trim().replace(/,$/, "");
+        if ((e.key === "Enter" || e.key === ",") && v) { e.preventDefault(); if (!list.includes(v)) { list.push(v); commit(); el.querySelector(".chip-input")?.focus(); } }
+        else if (e.key === "Backspace" && !e.target.value && list.length) { list.pop(); commit(); el.querySelector(".chip-input")?.focus(); }
+      } });
+    const extra = suggestions.filter((s) => !list.includes(s)).slice(0, 8);
+    el.replaceChildren(
+      h("div", { class: "chips-box", onclick: (e) => { if (e.target === e.currentTarget) input.focus(); } },
+        list.map((v, i) => h("span", { class: "chip-tag" }, v, h("button", { type: "button", "aria-label": `Remove ${v}`, onclick: () => { list.splice(i, 1); commit(); } }, "×"))),
+        input),
+      ...(extra.length ? [h("div", { class: "chip-suggest" }, extra.map((s) => h("button", { type: "button", class: "chip-add", onclick: () => { list.push(s); commit(); } }, `+ ${s}`)))] : []));
+  }
+  draw();
+  return el;
+}
+
+// A heading pattern as words: "Unit, Module, Week" then a number, and optionally numbered headings
+// ("1. Limits"). A pattern that isn't of that shape is edited as a regular expression.
+function parsePattern(src) {
+  const plain = (w) => w.split("|").every((x) => /^[A-Za-z][A-Za-z ]*$/.test(x));
+  let m = src.match(/^\^\(\?:\(\?:([^()]*)\)\\s\*\\d\+(?:\\b)?\|\\d\+\\\.\\s\)$/);
+  if (m && plain(m[1])) return { words: m[1].split("|"), numbered: true };
+  m = src.match(/^\^\(\?:([^()]*)\)\\s\*\\d\+(?:\\b)?$/);
+  if (m && plain(m[1])) return { words: m[1].split("|"), numbered: false };
+  if (src === "^\\d+\\.\\s") return { words: [], numbered: true };
+  return null;
+}
+function buildPattern(words, numbered) {
+  const w = words.join("|");
+  if (w && numbered) return `^(?:(?:${w})\\s*\\d+\\b|\\d+\\.\\s)`;
+  if (w) return `^(?:${w})\\s*\\d+\\b`;
+  return numbered ? "^\\d+\\.\\s" : "^(?!)";
+}
+function pattern(src, onChange, examples) {
+  const el = h("div", { class: "pattern" });
+  let parsed = parsePattern(src), raw = src;
+  function draw() {
+    if (!parsed) {
+      const input = h("input", { class: "input mono", type: "text", value: raw, spellcheck: "false", "aria-label": "Pattern (regular expression)",
+        oninput: (e) => { raw = e.target.value; try { new RegExp(raw.replace(/\(\?i\)/g, "")); e.target.classList.remove("bad"); onChange(raw); } catch { e.target.classList.add("bad"); } } });
+      el.replaceChildren(input, h("p", { class: "muted small" }, "A custom pattern (a regular expression matched at the start of the heading)."), examples);
+      return;
+    }
+    el.replaceChildren(
+      chips(parsed.words, (words) => { parsed.words = words; raw = buildPattern(parsed.words, parsed.numbered); onChange(raw); }, [], "Add a word"),
+      h("label", { class: "rule-toggle small" }, h("input", { type: "checkbox", class: "toggle", checked: parsed.numbered,
+        onchange: (e) => { parsed.numbered = e.target.checked; raw = buildPattern(parsed.words, parsed.numbered); onChange(raw); } }),
+        h("span", {}, "Also count numbered headings like “1. Limits”")),
+      examples,
+      h("button", { type: "button", class: "linkish small", onclick: () => { parsed = null; draw(); } }, "Edit as a regular expression"));
+  }
+  draw();
+  return el;
+}
+
+// ---------------------------------------------------------------- settings
+
+// Everything engram reads from .env, editable here: voices and their keys, model backends, generation.
+// Saved to .env; most changes apply at once, the rest (marked) when engram restarts.
+async function viewSettings() {
+  let info;
+  try { info = await api("/api/settings"); } catch (e) { return setMain(h("p", { class: "error" }, e.message)); }
+  const here = location.hash;
+  const changes = new Map(); // key -> new value ("" removes it, so the default applies)
+  let elVoices = null; // the ElevenLabs account's voices, once loaded
+  const bar = h("div", { class: "settings-bar", hidden: true });
+
+  const original = (f) => f.kind === "secret" ? null : f.value;
+  function set(f, value) {
+    if (f.kind !== "secret" && value === original(f)) changes.delete(f.key); else changes.set(f.key, value);
+    drawBar();
+  }
+  function drawBar() {
+    bar.hidden = !changes.size;
+    bar.replaceChildren(
+      h("span", {}, `${changes.size} unsaved change${changes.size === 1 ? "" : "s"}`),
+      h("button", { class: "btn ghost small", onclick: () => draw() }, "Discard"),
+      h("button", { class: "btn primary small", onclick: save }, "Save"));
+  }
+
+  async function save(e) {
+    e.target.disabled = true;
+    const before = state.status.tts_default;
+    try {
+      const r = await api("/api/settings", { method: "POST", body: { values: Object.fromEntries(changes) } });
+      info = r;
+      state.status = await api("/api/status");
+      // a new key or a new default provider: switch the narrator to it, else the browser's old pick sticks
+      if (state.status.tts_default !== before || !state.status.tts.includes(narrator.provider)) {
+        narrator.provider = state.status.tts_default; safeSet("voice.provider", narrator.provider);
+        document.dispatchEvent(new CustomEvent("narratorchange"));
+      }
+      renderStatus();
+      toast(r.restart?.length ? `Saved. Restart engram to apply: ${r.restart.join(", ")}.` : "Saved.", r.restart?.length ? 6500 : 2500);
+      draw();
+    } catch (err) { toast(err.message, 6000); e.target.disabled = false; }
+  }
+
+  async function loadVoices(btn, out) {
+    btn.disabled = true; btn.textContent = "Checking…";
+    try {
+      elVoices = (await api("/api/settings/elevenlabs/voices", { method: "POST", body: { key: changes.get("ELEVENLABS_API_KEY") || "" } })).voices;
+      out.replaceChildren(h("span", { class: "dot ok" }), h("span", {}, `Connected · ${elVoices.length} voices`));
+      if (location.hash === here) draw(true); // keep what's typed, a new key included
+    } catch (err) {
+      out.replaceChildren(h("span", { class: "dot bad" }), h("span", {}, err.message));
+      btn.disabled = false; btn.textContent = "Check key and load voices";
+    }
+  }
+
+  let preview = null;
+  function play(url, btn) {
+    if (preview) { preview.pause(); preview = null; }
+    if (!url) return;
+    preview = new Audio(url); preview.play().catch(() => toast("Couldn't play that sample"));
+    btn?.blur();
+  }
+
+  function control(f) {
+    const locked = f.source === "shell";
+    const current = changes.has(f.key) ? changes.get(f.key) : f.value;
+    const id = `set-${f.key}`;
+    if (f.kind === "secret") {
+      const input = h("input", { id, class: "input mono", type: "password", autocomplete: "off", spellcheck: "false", disabled: locked,
+        placeholder: f.set ? `Saved (${f.hint}). Type to replace` : f.placeholder || "Not set",
+        value: changes.get(f.key) || "", oninput: (e) => e.target.value ? set(f, e.target.value) : (changes.delete(f.key), drawBar()) });
+      return h("div", { class: "row gap tight" }, input, f.set && !locked
+        ? h("button", { class: "btn ghost small", title: "Remove this key", onclick: () => { set(f, ""); input.value = ""; input.placeholder = "Will be removed when you save"; } }, "Remove") : null);
+    }
+    if (f.kind === "select") {
+      return h("select", { id, class: "input", disabled: locked, onchange: (e) => set(f, e.target.value === f.default && !f.value ? "" : e.target.value) },
+        f.options.map((o) => h("option", { value: o, selected: o === (current || f.default) }, o + (o === f.default ? " (default)" : ""))));
+    }
+    if (f.kind === "bool") {
+      const on = (current || f.default) === "true";
+      return h("input", { id, type: "checkbox", class: "toggle", checked: on, disabled: locked, onchange: (e) => set(f, e.target.checked ? "true" : "") });
+    }
+    if (f.kind === "elevenlabs-voice") {
+      const input = h("input", { id, class: "input mono", type: "text", spellcheck: "false", disabled: locked, placeholder: f.default,
+        value: current, oninput: (e) => set(f, e.target.value.trim()) });
+      if (!elVoices) return input;
+      const chosen = current || f.default;
+      const pick = h("select", { class: "input", disabled: locked, "aria-label": `${f.label} from your account`, onchange: (e) => {
+        input.value = e.target.value === f.default ? "" : e.target.value; set(f, input.value);
+        play(elVoices.find((v) => v.id === e.target.value)?.preview);
+      } },
+        elVoices.some((v) => v.id === chosen) ? null : h("option", { value: chosen, selected: true }, chosen),
+        ["cloned", "generated", "professional", "premade"].concat([...new Set(elVoices.map((v) => v.category))])
+          .filter((c, i, a) => a.indexOf(c) === i && elVoices.some((v) => v.category === c))
+          .map((c) => h("optgroup", { label: c === "premade" ? "ElevenLabs voices" : c[0].toUpperCase() + c.slice(1) },
+            elVoices.filter((v) => v.category === c).map((v) => h("option", { value: v.id, selected: v.id === chosen },
+              [v.name, v.labels.accent, v.labels.description || v.labels.descriptive].filter(Boolean).join(" · "))))));
+      const hear = h("button", { class: "ctl small", title: "Hear a sample", "aria-label": "Hear a sample",
+        onclick: (e) => play(elVoices.find((v) => v.id === pick.value)?.preview, e.currentTarget) }, "▶");
+      return h("div", { class: "row gap tight" }, pick, hear);
+    }
+    return h("input", { id, class: "input", type: "text",
+      inputmode: f.kind === "int" ? "numeric" : f.kind === "number" ? "decimal" : null, spellcheck: "false", disabled: locked,
+      placeholder: f.placeholder || f.default, value: current, oninput: (e) => set(f, e.target.value.trim()) });
+  }
+
+  function field(f) {
+    return h("div", { class: `setting${f.kind === "bool" ? " inline" : ""}` },
+      h("label", { class: "setting-label", for: `set-${f.key}` }, f.label,
+        f.restart ? h("span", { class: "setting-tag" }, "restart") : null,
+        f.source === "shell" ? h("span", { class: "setting-tag" }, "set in shell") : null),
+      control(f),
+      f.help ? h("p", { class: "muted small setting-help" }, f.help) : null);
+  }
+
+  function extras(s) {
+    const a = info.available;
+    if (s.id === "voice") {
+      return h("div", { class: "row gap wrap tight" }, h("span", { class: "muted small" }, "Ready here:"),
+        a.tts.map((p) => h("span", { class: `chip static${p === a.tts_default ? " active" : ""}` }, VOICE_NAMES[p]?.split(" (")[0] || p)));
+    }
+    if (s.id === "llm") {
+      return h("div", { class: "row gap wrap tight" }, h("span", { class: "muted small" }, "Installed or configured:"),
+        Object.entries(a.llm).map(([b, ok]) => h("span", { class: `chip static${b === a.llm_now ? " active" : ""}${ok ? "" : " off"}`,
+          title: ok ? (b === a.llm_now ? "In use now" : "Available") : "Not set up" }, b)));
+    }
+    if (s.id === "elevenlabs") {
+      const out = h("span", { class: "status-row small" });
+      if (elVoices) return h("div", { class: "row gap tight" }, h("span", { class: "status-row small" }, h("span", { class: "dot ok" }), h("span", {}, `Connected · ${elVoices.length} voices`)));
+      const btn = h("button", { class: "btn small", onclick: () => loadVoices(btn, out) }, "Check key and load voices");
+      return h("div", { class: "row gap tight" }, btn, out);
+    }
+    return null;
+  }
+
+  function draw(keep = false) {
+    if (!keep) changes.clear();
+    setMain(h("section", { class: "lesson settings-view" },
+      h("header", { class: "lesson-head" }, h("div", {},
+        h("div", { class: "eyebrow" }, "engram"),
+        h("h1", { class: "display sm" }, "Settings"),
+        h("p", { class: "muted" }, "Voices, AI models and everything else engram can be set up with. Saved to ", h("code", {}, info.env_file),
+          "; most changes apply right away."))),
+      h("nav", { class: "settings-toc row gap wrap" }, info.sections.map((s) => h("a", { class: "chip", href: `#/settings`, onclick: (e) => {
+        e.preventDefault(); document.getElementById(`sec-${s.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      } }, s.title)), h("a", { class: "chip", href: "#/setup" }, "Vault ↗")),
+      info.sections.map((s) => h("div", { class: "panel settings-section", id: `sec-${s.id}` },
+        h("div", { class: "settings-head" }, h("h3", {}, s.title),
+          s.link ? h("a", { class: "small", href: s.link, target: "_blank", rel: "noopener" }, s.id === "elevenlabs" ? "Get an API key ↗" : "Website ↗") : null),
+        s.intro ? h("p", { class: "muted small" }, s.intro) : null,
+        extras(s),
+        h("div", { class: "settings-grid" }, s.fields.map(field)))),
+      bar));
+    drawBar();
+  }
+  draw();
+  cleanup = () => { if (preview) preview.pause(); };
 }
 
 // ---------------------------------------------------------------- routing
@@ -385,6 +890,7 @@ function route() {
   if (parts[0] === "note" && parts[1]) return viewNote(parts.slice(1).join("/"));
   if (parts[0] === "lesson" && parts[1]) return viewLesson(parts[1], parts[2] || "", parts[3] === "in" ? { planId: parts[4], sid: parts[5] } : null);
   if (parts[0] === "review") return viewReview();
+  if (parts[0] === "settings") return viewSettings();
   if (parts[0] === "setup" || state.status?.setup) return viewSetup();
   if (parts[0] === "plan" && parts[1]) return viewPlan(parts[1]);
   if (parts[0] === "session" && parts[1] && parts[2]) return viewSession(parts[1], parts[2]);
@@ -443,6 +949,7 @@ async function viewNote(name) {
   const focus = h("input", { type: "text", placeholder: "Optional: anything to focus on, e.g. \"sift-up with duplicates\"", class: "input" });
   // what to make: a full lesson, its questions only, or just a video to publish on YouTube
   const make = makeSelect(() => label());
+  const narr = narratorSelect();
   const label = () => {
     go.textContent = section === UNIT ? "Make unit" : make.value === "youtube" ? "Make video" : "Make lesson";
   };
@@ -460,7 +967,7 @@ async function viewNote(name) {
     go.disabled = true;
     if (section === UNIT) {
       try {
-        const { plan } = await api("/api/units", { method: "POST", body: { note: name, focus: focus.value, make: make.value, video: make.value !== "questions", generate: false } });
+        const { plan } = await api("/api/units", { method: "POST", body: { note: name, focus: focus.value, make: make.value, video: make.value !== "questions", generate: false, narrator: narr?.value || "" } });
         await loadPlans(); watchJobs();
         location.hash = `#/plan/${plan}`;
       } catch (e) { toast(e.message); go.disabled = false; }
@@ -468,8 +975,8 @@ async function viewNote(name) {
     }
     try {
       const { job } = make.value === "youtube"
-        ? await api("/api/youtube", { method: "POST", body: { note: name, section, focus: focus.value } })
-        : await api("/api/lessons", { method: "POST", body: { note: name, section, focus: focus.value, video: make.value !== "questions" } });
+        ? await api("/api/youtube", { method: "POST", body: { note: name, section, focus: focus.value, narrator: narr?.value || "" } })
+        : await api("/api/lessons", { method: "POST", body: { note: name, section, focus: focus.value, video: make.value !== "questions", narrator: narr?.value || "" } });
       jobSeen.set(job, "running");
       await watchJobs();
       showJob(job);
@@ -480,7 +987,7 @@ async function viewNote(name) {
   label();
 
   const panel = note.units ? hubPanel(name, note.units) : h("div", { class: "panel" },
-    h("h3", {}, "What should this lesson cover?"), sectionList, focus, h("div", { class: "row gap" }, go, make));
+    h("h3", {}, "What should this lesson cover?"), sectionList, focus, h("div", { class: "row gap" }, go, make, narr));
 
   // A lesson from this note that's generating: follow it here (it keeps going if you leave).
   const here = location.hash;
@@ -537,6 +1044,7 @@ function hubPanel(hub, units) {
     const picked = new Set(); // "unit index:lesson index"
     const boxes = []; // every lesson box, with its unit
     const make = makeSelect();
+    const narr = narratorSelect();
     const go = h("button", { class: "btn primary", onclick: () => submit() });
     const groups = units.map((u, ui) => {
       const plan = plans[ui];
@@ -597,7 +1105,7 @@ function hubPanel(hub, units) {
           const { plan: id } = await api("/api/units", { method: "POST", body: { note: hub, unit: u.title, make: make.value, video: make.value !== "questions", generate: false } });
           const plan = await api(`/api/plans/${id}`);
           const keys = plan.lessons.filter((l) => want.some((w) => w.note === l.note && w.section === l.section)).map((l) => l.key);
-          await api(`/api/plans/${id}/make`, { method: "POST", body: { keys, make: make.value } });
+          await api(`/api/plans/${id}/make`, { method: "POST", body: { keys, make: make.value, narrator: narr?.value || "" } });
           ids.push(id);
         }
         await loadPlans(); watchJobs();
@@ -617,10 +1125,28 @@ function hubPanel(hub, units) {
           groups.forEach((g) => g.setOpen(open)); e.target.textContent = open ? "Collapse all" : "Expand all";
         } }, "Collapse all")) : null,
       flat ? h("div", { class: "sections" }, groups[0].rows) : h("div", { class: "unit-groups" }, groups.map((g) => g.el)),
-      boxes.length ? h("div", { class: "row gap" }, go, make) : h("p", { class: "muted small" }, "Every lesson here is made."),
+      boxes.length ? h("div", { class: "row gap" }, go, make, narr) : h("p", { class: "muted small" }, "Every lesson here is made."),
     ].filter(Boolean));
   });
   return panel;
+}
+
+// The VoiceStudio voice to render a new lesson's narration in (narration.py renders every line once
+// in the background; VoiceStudio is far too slow to speak live). Null when VoiceStudio isn't running.
+function narratorSelect() {
+  const list = state.status.voice_options?.voicestudio;
+  // only while VoiceStudio is the voice: the others speak live and need nothing rendered
+  if (!list?.length || narrator.provider !== "voicestudio") return null;
+  const saved = safeGet("narrator.render");
+  const sel = h("select", { class: "make-what narrator-pick", "aria-label": "Narrator to render", title: "VoiceStudio voices are rendered once when the lesson is made, then play instantly. Kokoro and the browser voice need no rendering.",
+    onchange: () => safeSet("narrator.render", sel.value) },
+    h("option", { value: "" }, "No VoiceStudio narration"),
+    [...new Set(list.map((v) => v.group))].map((g) => h("optgroup", { label: g },
+      list.filter((v) => v.group === g).map((v) => h("option", { value: v.id }, `Render: ${v.name}`)))));
+  sel.value = saved !== null && (saved === "" || list.some((v) => v.id === saved)) ? saved
+    : list.some((v) => v.id === narrator.voices.voicestudio) && narrator.provider === "voicestudio" ? narrator.voices.voicestudio
+    : list.some((v) => v.id === state.status.voices?.voicestudio?.male) ? state.status.voices.voicestudio.male : "";
+  return sel;
 }
 
 // "Include the video": off makes the guided problems and practice only (minutes instead of most
@@ -664,14 +1190,26 @@ function exportControls(id, unit, hasVideo) {
   const downloads = h("div", { class: "export-files muted small" });
   const renderStatus = h("div", { class: "export-progress", hidden: true });
   let starting = false;
+  // a video exported with its timing plan can take the sidebar's voice without rendering the picture again
+  const revoiceBtn = (file) => h("button", { type: "button", class: "link-btn", title: "Swap in the voice picked in the sidebar; only the audio is redone",
+    onclick: async (e) => {
+      e.target.disabled = true;
+      try {
+        const r = await api(`${base}/exports/${encodeURIComponent(file.name)}/revoice`, { method: "POST", body: exportVoice() });
+        jobSeen.set(r.job, "running");
+        toast(`Putting the ${VOICE_NAMES[r.voice]?.split(" (")[0] || r.voice}${voiceName() ? ` · ${voiceName()}` : ""} voice on the video. Only the audio is redone.`, 4200);
+        await watchJobs();
+      } catch (err) { toast(err.message); e.target.disabled = false; }
+    } }, `New voice: ${voiceName() || VOICE_NAMES[narrator.provider]?.split(" (")[0] || "sidebar voice"}`);
   const paint = (files) => downloads.replaceChildren(...files.flatMap((file, index) =>
-    [index ? " · " : "", h("a", { href: file.url, download: file.name }, file.label)]));
+    [index ? " · " : "", h("a", { href: file.url, download: file.name }, file.label),
+      !unit && file.revoice && narrator.provider !== "browser" ? [" (", revoiceBtn(file), ")"] : ""]));
   const youtube = h("button", { type: "button", disabled: !hasVideo, onclick: async () => {
     menu.open = false;
     starting = true;
     refresh();
     try {
-      const result = await api(base + (unit ? "/export/youtube" : "/export"), { method: "POST", body: { theme: videoTheme(), sound_effects: safeGet("sfx") !== "0" } });
+      const result = await api(base + (unit ? "/export/youtube" : "/export"), { method: "POST", body: { theme: videoTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") !== "0", ...exportVoice() } });
       jobSeen.set(result.job, "running");
       await watchJobs();
     } catch (e) { toast(e.message); }
@@ -817,10 +1355,10 @@ async function viewStudio(lesson) {
       h("div", {},
         h("div", { class: "eyebrow" }, "YouTube video", lesson.source_note ? ` · ${lesson.source_note}${lesson.source_section ? ` › ${lesson.source_section}` : ""}` : ""),
         h("h1", { class: "display sm" }, lesson.title),
-        h("p", { class: "muted" }, lesson.summary)),
+        h("p", { class: "muted" }, lesson.summary), narrationBadge(lesson)),
       del),
     h("h2", { class: "sub" }, "1 · Preview"),
-    h("p", { class: "muted small" }, "This plays exactly as the exported video will: each quick check holds for 10 seconds, then the answer is revealed."),
+    h("p", { class: "muted small" }, "This plays exactly as the exported video will: each quick check is read out, counts down 10 seconds, then the answer is revealed."),
     stage,
     h("h2", { class: "sub" }, "2 · Request changes"), changes,
     h("h2", { class: "sub" }, "3 · Render and download"), render));
@@ -828,11 +1366,13 @@ async function viewStudio(lesson) {
   // the preview: the player in YouTube mode, with the reveals the export will narrate
   if (lesson.video) {
     await mathReady();
+    await themeFonts();
     stage.replaceChildren(h("p", { class: "muted pad" }, "Preparing the quick-check reveals (only slow the first time)…"));
     const reveals = await api(`/api/lessons/${id}/reveals`).catch(() => ({}));
     if (location.hash.split("/")[2] !== id) return;
-    cleanup = runVideo(lesson, stage, { h, rich, shuffle, stripMd, narrator, onFinish: () => render.scrollIntoView({ behavior: "smooth" }),
-      markDone: () => {}, genderToggle, safeSet, VOICE_NAMES, videoTheme, setVideoTheme, onTheme: route, youtube: { reveals, hold: 10 } });
+    cleanup(); // a render that finished while this one waited left a player running: stop it first
+    cleanup = runVideo(lesson, stage, { h, rich, shuffle, stripMd, narrator, speeds, onFinish: () => render.scrollIntoView({ behavior: "smooth" }),
+      markDone: () => {}, safeSet, VOICE_NAMES, videoTheme, setVideoTheme, onTheme: route, youtube: { reveals, hold: 10 } });
   } else stage.replaceChildren(h("p", { class: "muted pad" }, "The video isn't made yet."));
 
   // changes: plain notes, for the whole video or one scene; the storyboard is rewritten, then
@@ -854,7 +1394,7 @@ async function viewStudio(lesson) {
   // render: the MP4, played here from the file itself before it's downloaded
   const renderBtn = h("button", { class: "btn primary", onclick: async () => {
     renderBtn.disabled = true;
-    try { const r = await api(`/api/lessons/${id}/export`, { method: "POST", body: { theme: videoTheme(), sound_effects: safeGet("sfx") !== "0" } }); toast(`Rendering with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
+    try { const r = await api(`/api/lessons/${id}/export`, { method: "POST", body: { theme: videoTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") !== "0", ...exportVoice() } }); toast(`Rendering with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
     catch (e) { toast(e.message, 5000); renderBtn.disabled = false; }
   } }, "Render the MP4");
   let files = await api(`/api/lessons/${id}/exports`).catch(() => []);
@@ -929,7 +1469,7 @@ async function viewLesson(id, phase, unit = null) {
       h("div", {},
         h("div", { class: "eyebrow" }, unit ? h("a", { href: `#/plan/${unit.planId}` }, "Back to the unit") : lesson.source_note ? h("a", { href: `#/note/${encodeURIComponent(lesson.source_note)}` }, lesson.source_note + (lesson.source_section ? ` › ${lesson.source_section}` : "")) : "Lesson"),
         h("h1", { class: "display sm" }, lesson.title),
-        h("p", { class: "muted" }, lesson.summary), downloads),
+        h("p", { class: "muted" }, lesson.summary), narrationBadge(lesson), downloads),
       h("div", { class: "lesson-actions" },
         chat.button, menu, del)),
     tabs, body, chat.panel));
@@ -945,10 +1485,11 @@ async function viewLesson(id, phase, unit = null) {
   else if (noVideo) cleanup = makeVideoPanel(lesson, body, `#/lesson/${id}/guided${tail}`, () => viewLesson(id, "visualize", unit));
   else if (lesson.video) {
     await mathReady(); // equations are drawn by MathJax; build the video once it can typeset
+    await themeFonts(); // and once the theme's fonts are in, or text is measured in the wrong font
     const resume = await api(`/api/lessons/${id}/position`).catch(() => null);
     if (location.hash.split("/")[2] !== id) return; // the learner left while it loaded
     const savePosition = (beat, checks) => api(`/api/lessons/${id}/position`, { method: "PUT", body: { beat, checks } }).catch(() => {});
-    cleanup = runVideo(lesson, body, { h, rich, shuffle, stripMd, narrator, onFinish: next("guided"), markDone, genderToggle, safeSet, VOICE_NAMES, videoTheme, setVideoTheme, onTheme: route, resume, savePosition });
+    cleanup = runVideo(lesson, body, { h, rich, shuffle, stripMd, narrator, speeds, onFinish: next("guided"), markDone, safeSet, VOICE_NAMES, videoTheme, setVideoTheme, onTheme: route, resume, savePosition });
   }
   else cleanup = runVisualize(lesson, body, next("guided"));
 }
@@ -1007,7 +1548,7 @@ function runVisualize(lesson, root, onFinish) {
   const prevBtn = h("button", { class: "ctl", "aria-label": "Previous", onclick: () => jump(idx - 1) }, "⏮");
   const nextBtn = h("button", { class: "ctl", "aria-label": "Next", onclick: () => jump(idx + 1) }, "⏭");
   const rate = h("select", { class: "rate", "aria-label": "Speed", onchange: (e) => { narrator.rate = Number(e.target.value); safeSet("rate", e.target.value); } },
-    [0.8, 1, 1.15, 1.3, 1.5].map((r) => h("option", { value: r, selected: r === narrator.rate }, `${r}×`)));
+    speeds().map((r) => h("option", { value: r, selected: r === narrator.rate }, `${r}×`)));
   const mute = h("button", { class: "ctl small", "aria-pressed": String(narrator.muted), onclick: () => { narrator.muted = !narrator.muted; mute.setAttribute("aria-pressed", String(narrator.muted)); mute.textContent = narrator.muted ? "Captions only" : "Voice on"; } }, narrator.muted ? "Captions only" : "Voice on");
   const scrub = h("div", { class: "scrub" }, lesson.visualize.map((sc, si) => {
     const count = sc.beats.length;
@@ -1024,7 +1565,7 @@ function runVisualize(lesson, root, onFinish) {
   stageEl.append(overlay, finish);
 
   root.replaceChildren(h("div", { class: "player" }, stageEl, caption,
-    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, genderToggle(), rate, mute)));
+    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, rate, mute)));
 
   function paintScrub() {
     const cur = beats[idx];
@@ -1289,7 +1830,10 @@ function runGuided(lesson, root, onFinish) {
           h("strong", {}, correct ? "Yes. " : h("span", {}, "Answer: ", rich(s.answer), ". ")), rich(s.explanation)));
         if (s.visual) stage.show(s.visual);
         if (voiceOn()) narrator.speak(toSpeech(s.explanation));
-        log.append(h("li", { class: correct ? "ok" : "shown" }, h("span", {}, rich(s.question)), h("strong", {}, rich(s.answer))));
+        // a short answer (a number, a vector) sits beside its question; a sentence goes on its own line
+        // below, in the text face (set in mono and kept on one line, it ran off the card)
+        const long = String(s.answer || "").replace(/\$[^$]*\$/g, "xxxx").length > 28;
+        log.append(h("li", { class: `${correct ? "ok" : "shown"}${long ? " long" : ""}` }, h("span", {}, rich(s.question)), h("strong", {}, rich(s.answer))));
         const nextBtn = h("button", { class: "btn primary", onclick: () => { step++; narrator.stop(); renderStep(); } }, step + 1 < exercise.steps.length ? "Next step →" : "Finish problem →");
         feedback.append(h("div", { class: "row" }, nextBtn));
         nextBtn.focus();
@@ -1367,7 +1911,9 @@ async function judge(item, val, feedbackEl) {
 
 function runPractice(root, { lesson = null, cards = null, title = "", onDone = null, doneLabel = "Mark session done" } = {}) {
   let alive = true;
-  let queue, results = { right: 0, wrong: 0 };
+  let queue, results = { right: 0, wrong: 0 }, checking = false;
+  // back into this run's pool for a retry: once, however many times it's missed or rated "again"
+  const requeue = (card) => { if (!queue.some((c) => c.id === card.id)) queue.push(card); };
 
   // full: every question in the lesson (the restart button), not only the ones due
   async function start(full = false) {
@@ -1403,8 +1949,13 @@ function runPractice(root, { lesson = null, cards = null, title = "", onDone = n
     input.focus();
 
     async function submit(val) {
-      if (!String(val).trim() || !rate.hidden) return;
-      const correct = await judge(card, val, feedback);
+      // one answer at a time: grading a typed answer takes a few seconds, and a second submit in that
+      // time (Enter, then a click) graded it twice, so a miss went back into the pool twice and the
+      // card came back again after it was answered right on the retry
+      if (!String(val).trim() || !rate.hidden || checking) return;
+      checking = true;
+      let correct;
+      try { correct = await judge(card, val, feedback); } finally { checking = false; }
       if (correct === null) return;
       input.lock();
       results[correct ? "right" : "wrong"]++;
@@ -1415,7 +1966,7 @@ function runPractice(root, { lesson = null, cards = null, title = "", onDone = n
         // a miss isn't rated like a success: it's recorded as "again" (so review brings it back soon)
         // and goes back into this run's pool, so the count doesn't drop until it's answered right
         api(`/api/review/${encodeURIComponent(card.id)}`, { method: "POST", body: { grade: "again" } }).catch((e) => toast(e.message));
-        queue.push(card);
+        requeue(card);
         const go = h("button", { class: "btn primary", onclick: () => next() }, "Next question");
         rate.replaceChildren(h("span", { class: "muted small" }, "This one goes back into the pool. You'll see it again before you finish."), go);
         go.focus();
@@ -1433,7 +1984,8 @@ function runPractice(root, { lesson = null, cards = null, title = "", onDone = n
       rate.onkeydown = null;
       try { await api(`/api/review/${encodeURIComponent(card.id)}`, { method: "POST", body: { grade: g } }); }
       catch (e) { toast(e.message); }
-      if (g === "again") queue.push(card);
+      if (g === "again") requeue(card);
+      else queue = queue.filter((c) => c.id !== card.id); // answered right: no copy of it is left waiting
       next();
     }
   }
@@ -1628,11 +2180,12 @@ function lessonPicker(plan) {
   const boxes = new Map();
   const all = h("input", { type: "checkbox", onchange: () => { for (const [k, b] of boxes) { b.checked = all.checked; all.checked ? picked.add(k) : picked.delete(k); } paint(); } });
   const make = makeSelect();
+  const narr = narratorSelect();
   if (plan.make) make.value = plan.make;
   const go = h("button", { class: "btn primary small", onclick: async () => {
     go.disabled = true;
     try {
-      await api(`/api/plans/${plan.id}/make`, { method: "POST", body: { keys: [...picked], make: make.value } });
+      await api(`/api/plans/${plan.id}/make`, { method: "POST", body: { keys: [...picked], make: make.value, narrator: narr?.value || "" } });
       watchJobs(); viewPlan(plan.id);
     } catch (e) { toast(e.message); paint(); }
   } });
@@ -1649,7 +2202,7 @@ function lessonPicker(plan) {
   };
   paint();
   const bar = open.length ? h("div", { class: "lesson-picker" },
-    h("label", { class: "pick-all" }, all, h("span", {}, `Select all ${open.length} not made yet`)), make, go) : null;
+    h("label", { class: "pick-all" }, all, h("span", {}, `Select all ${open.length} not made yet`)), make, narr, go) : null;
   return { bar, box };
 }
 

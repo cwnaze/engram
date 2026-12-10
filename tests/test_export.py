@@ -82,7 +82,7 @@ def test_export_lays_out_checks_audio_and_captions(tmp_path, monkeypatch):
         "ask": "Where is the minimum? Pause the video and pick one.", "reveal": "The answer is B, the root.", "why": {"A": "Leaves are larger"}}})
     said = []
 
-    def voice(text, provider, gender):
+    def voice(text, provider, gender, voicestudio_voice=""):
         said.append(text)
         n = len(text.split())
         return {"samples": np.full(int(n * 0.3 * export.RATE), 0.1, dtype=np.float32), "duration": round(n * 0.3, 3),
@@ -100,9 +100,16 @@ def test_export_lays_out_checks_audio_and_captions(tmp_path, monkeypatch):
     # the film is the beats, plus the check's hold and reveal after scene 2
     beats_len = sum(len(b.narration.split()) * 0.3 for s in tiny.video.scenes for b in s.beats)
     assert out["duration"] > beats_len + 3.0 + len("The answer is B, the root.".split()) * 0.3
-    assert FakeEncoder.last.frames == int(out["duration"] * 2) + 1
+    # frames come from the exact duration; the reported one is rounded to 0.1 s, so allow a frame
+    assert abs(FakeEncoder.last.frames - (out["duration"] * 2 + 1)) <= 1
     assert written["rate"] == export.RATE and np.count_nonzero(written["samples"]) > 0
-    srt = (tmp_path / "exports" / "tiny" / "tiny-heap.srt").read_text(encoding="utf-8")
+    # the question is read in full before the countdown, and the countdown runs its whole hold
+    # before the answer: nothing overlaps
+    plan = json.loads(export._plan_path(Path(out["mp4"])).read_text(encoding="utf-8"))
+    lines = {line["key"]: line for line in plan["lines"]}
+    ask, reveal = lines["ask.1"], lines["reveal.1"]
+    assert reveal["start"] - (ask["start"] + ask["duration"]) >= 3.0
+    srt =(tmp_path / "exports" / "tiny" / "tiny-heap.srt").read_text(encoding="utf-8")
     assert "Here is a heap" in srt and "Pause the video" in srt and "The answer is B" in srt
     desc = (tmp_path / "exports" / "tiny" / "tiny-heap.txt").read_text(encoding="utf-8")
     assert desc.startswith("Tiny Heap\n\nA heap.")
@@ -117,12 +124,97 @@ def test_sound_effects_land_on_the_video_events():
               {"at": 1.5, "do": "add", "kind": "arrow"}, {"at": 1.7, "do": "add", "kind": "caption"},
               {"at": 2.0, "do": "unfocus"}, {"at": 2.5, "do": "param"}, {"at": 3.0, "do": "payoff"}]
     checks = {"1": {"start": 10.0, "reveal_at": 20.0}}
-    assert sfx.cues(events, checks) == [(0.0, "whoosh"), (1.0, "knock"), (1.5, "draw"), (1.7, "tap"), (2.5, "ratchet"),
-                                        (3.0, "pop"), (10.1, "tick"), (17.0, "tock"), (18.0, "tock"), (19.0, "tock"), (20.0, "chime")]
-    # focus is frequent: its thump is spaced out so it never becomes a rhythm
+    assert [(t, name) for t, name, _ in sfx.cues(events, checks)] == [(0.0, "passage"), (1.0, "knock"), (1.5, "bell"), (2.5, "bell"),
+                                        (3.0, "resolve"), (10.1, "tick"), (17.0, "tock"), (18.0, "tock"), (19.0, "tock"), (20.0, "chime")]
+    # the spotlight moves on nearly every beat: a rhythm, not a signal, so it makes no sound
     focus = [{"at": t, "do": "focus"} for t in (0.0, 1.0, 2.0, 3.0, 6.0)]
-    assert [t for t, _ in sfx.cues(focus)] == [0.0, 3.0, 6.0]
+    assert sfx.cues(focus) == []
     assert sfx.ducked(0.0) == 1.0 and sfx.ducked(0.2) == sfx.DUCK  # full in a pause, subtle under speech
     folder = sfx.ensure()
     assert all((folder / f"{n}-{k}.wav").exists() for n in sfx.SOUNDS for k in range(sfx.TAKES))
-    assert set(sfx.MAP.values()) | set(sfx.CARD.values()) <= set(sfx.SOUNDS)
+    assert (set(sfx.MAP.values()) - {""}) | set(sfx.CARD.values()) <= set(sfx.SOUNDS)  # "" is deliberate silence
+
+
+def test_revoice_swaps_only_the_audio(tmp_path, monkeypatch):
+    """A new voice goes on an exported MP4 without touching its picture: each line is fitted into the
+    slot the old one had, and captions follow the video's speed."""
+    import json
+    import shutil
+    import subprocess
+
+    import numpy as np
+    import pytest
+
+    from engram import export
+
+    exe = shutil.which("ffmpeg")
+    if not exe:
+        pytest.skip("needs ffmpeg")
+    out = tmp_path / "lesson-1"
+    out.mkdir()
+    mp4 = out / "clip.mp4"
+    subprocess.run([exe, "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=30:duration=4",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", str(mp4)], check=True)
+    before = subprocess.run([exe, "-v", "error", "-i", str(mp4), "-map", "0:v", "-f", "md5", "-"], capture_output=True, text=True).stdout
+    export._plan_path(mp4).write_text(json.dumps({
+        "duration": 4.28, "speed": 1.07, "sound_effects": False, "events": [], "checks": {},
+        "voice": {"provider": "kokoro"},
+        "lines": [{"key": "0.0", "text": "One line.", "caption": "One line.", "start": 0.2, "duration": 1.5},
+                  {"key": "0.1", "text": "Two lines here.", "caption": "Two lines here.", "start": 2.0, "duration": 1.8}]}))
+    monkeypatch.setattr(export, "EXPORTS", tmp_path)
+    monkeypatch.setattr(export, "pick_provider", lambda p=None: "qwen")
+    tone = lambda secs: (0.2 * np.sin(np.linspace(0, 440 * 2 * np.pi * secs, int(secs * export.RATE)))).astype(np.float32)
+    takes = {"One line.": 1.8, "Two lines here.": 1.6}  # one runs long, one short: both are fitted to their slots
+    fitted = []
+    monkeypatch.setattr(export, "_voice", lambda text, *a: {"samples": tone(takes[text]), "duration": takes[text], "starts": []})
+    real = export._tempo
+    monkeypatch.setattr(export, "_tempo", lambda s, f, e: (fitted.append(round(f, 3)), real(s, f, e))[1])
+
+    export.revoice("lesson-1", "clip.mp4", "qwen", voice="ryan", log=lambda m: None)
+
+    after = subprocess.run([exe, "-v", "error", "-i", str(mp4), "-map", "0:v", "-f", "md5", "-"], capture_output=True, text=True).stdout
+    assert before and before == after  # the picture is copied, not re-encoded
+    assert fitted[:2] == [round(1.8 / 1.5, 3), round(1.6 / 1.8, 3)]  # each take fitted to the old slot
+    assert fitted[2] == 1.07  # then the whole soundtrack plays at the video's speed
+    first = (out / "clip.srt").read_text().split("\n")[1]
+    assert first.startswith("00:00:00,187")  # 0.2 s on the film clock is 0.187 s in the sped-up video
+    assert json.loads(export._plan_path(mp4).read_text())["voice"]["provider"] == "qwen"
+
+
+def test_spoken_text_sounds_once_per_phrase():
+    """Text that appears as it's spoken makes a soft sound per phrase; its add makes none of its own."""
+    from engram import sfx
+
+    events = [{"at": 1.0, "do": "add", "kind": "text", "quiet": True},
+              {"at": 1.0, "do": "reveal", "kind": "word"}, {"at": 2.6, "do": "reveal", "kind": "word"},
+              {"at": 3.3, "do": "reveal", "kind": "word"}, {"at": 4.0, "do": "add", "kind": "box"}]
+    assert [(t, name) for t, name, _ in sfx.cues(events)] == [(1.0, "word"), (2.6, "word"), (3.3, "word"), (4.0, "knock")]
+    assert sfx.GAIN["word"] < sfx.GAIN["tap"]  # subtler than a label appearing
+
+
+def test_sounds_bend_with_the_motion():
+    """A sound describes its motion: a bell rings a rising pair for something going up and a falling
+    pair going down (never sliding in pitch); a click's pitch bends the way the player bends it."""
+    import numpy as np
+
+    from engram import sfx
+
+    events = [{"at": 1.0, "do": "move", "glide": [0.9, 1.22]}, {"at": 2.0, "do": "exit", "glide": [1.04, 0.82]},
+              {"at": 3.0, "do": "morph", "kind": "caption", "quiet": True}, {"at": 4.0, "do": "set", "glide": [0.9, 1.22]},
+              {"at": 5.0, "do": "move"}]
+    got = sfx.cues(events)
+    # leaving and caption changes are silent (not changes to watch); a value flipping up ticks a touch higher
+    assert [(name, glide) for _, name, glide in got] == [("bell-up", (1.0, 1.0)), ("tick", (0.9, 1.22)), ("bell", (1.0, 1.0))]
+    down = sfx.cues([{"at": 0.0, "do": "move", "glide": [1.15, 0.85]}])
+    assert down[0][1] == "bell-down"
+    # two sounds at nearly the same moment: only the more important one plays
+    near = sfx.cues([{"at": 1.0, "do": "morph"}, {"at": 1.05, "do": "payoff"}, {"at": 1.1, "do": "pointer"}])
+    assert [name for _, name, _ in near] == ["resolve"]
+    rate = 48000
+    tone = np.sin(2 * np.pi * 440 * np.arange(rate // 2) / rate).astype(np.float32)
+    up = sfx.bend(tone, (1.0, 1.5))
+    crossings = lambda x: np.count_nonzero(np.diff(np.signbit(x)))
+    third = len(up) // 3
+    assert crossings(up[-third:]) > crossings(up[:third]) * 1.3  # higher at the end than at the start
+    assert sfx.bend(tone, (1, 1)) is tone

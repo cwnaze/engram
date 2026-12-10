@@ -5,6 +5,10 @@
               over its OpenAI-compatible API (/v1/audio/speech). Word timings come from
               transcribing the clip with its speech recognizer (/v1/audio/transcriptions,
               word timestamps; WhisperX by default on a GPU).
+- qwen        free and open source (Apache-2.0), runs locally: on Apple Silicon through MLX
+              (mlx-audio), on Windows and Linux through Qwen's qwen-tts package on an NVIDIA GPU;
+              scripts/get-qwen.sh (or get-qwen.ps1) installs it. Alibaba's Qwen3-TTS: preset
+              speakers, plus voices cloned from a short reference clip. Fast enough to speak live.
 - kokoro     free and open source (Apache-2.0), runs locally; scripts/get-kokoro.sh installs it
 - say         free, built into macOS, no setup
 - browser     free, the browser's own speechSynthesis; handled entirely in the frontend
@@ -17,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import platform
 import shutil
@@ -29,6 +34,7 @@ from pathlib import Path
 from .config import settings
 
 CACHE = settings.data / "audio"
+VOICES_DIR = settings.data / "voices"  # <name>.wav (+ <name>.txt, what it says) to clone with Qwen3-TTS
 _kokoro = None
 _kokoro_lock = threading.Lock()
 
@@ -59,13 +65,316 @@ def _voicestudio_up() -> bool:
             up = resp.status == 200
     except (urllib.error.URLError, OSError, ValueError):
         up = False
+    if up and not _vs_probe[1]:
+        _vs_broken.clear()  # VoiceStudio (re)started: give every engine another try
     _vs_probe = (time.monotonic(), up)
     return up
+
+
+# Narrators designed from a description by VoiceStudio's OmniVoice engine (its "personalities").
+# Each is spoken with a fixed seed: the same description with a new seed is a different speaker.
+VOICESTUDIO_NARRATORS = [
+    ("librarian", "The Librarian", "female, middle-aged, low pitch, british accent"),
+    ("documentarian", "The Documentarian", "male, middle-aged, low pitch, american accent"),
+    ("calm-guide", "The Calm Guide", "female, middle-aged, low pitch, whisper"),
+    ("storyteller", "The Storyteller", "male, elderly, low pitch, british accent"),
+]
+_vs_list: tuple[float, list] = (0.0, [])
+_vs_broken: set[str] = set()  # engines whose model failed to load; their preset voices are hidden
+
+
+def _vs_engine(voice_id: str) -> str:
+    """The engine a voice choice is spoken through ("" for the active one)."""
+    prefix = voice_id.split(":", 1)[0] if ":" in voice_id else ""
+    return "omnivoice" if prefix == "design" else prefix
+
+
+def voicestudio_voices() -> list[dict]:
+    """The voices VoiceStudio can narrate with here, as {"id", "name", "group"}: the designed
+    narrators (VOICESTUDIO_NARRATORS, id "design:<id>") while OmniVoice is ready, the active engine's
+    own voice, your voice profiles, and each ready engine's preset voices (id "engine:preset", spoken
+    through that engine). The OpenAI names it also accepts all play the default voice, so they're
+    left out. Re-read at most every 30 s."""
+    global _vs_list
+    import time
+
+    checked, voices = _vs_list
+    if time.monotonic() - checked < 30:
+        return [v for v in voices if _vs_engine(v["id"]) not in _vs_broken]
+    req = urllib.request.Request(f"{settings.voicestudio_url}/v1/audio/voices", headers=_voicestudio_headers())
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read())
+    except (urllib.error.URLError, OSError, ValueError):
+        data = {}
+    voices = []
+    if any(e.get("id") == "omnivoice" and e.get("available") for e in data.get("engines") or []):
+        voices += [{"id": f"design:{k}", "name": name, "group": "Narrators"} for k, name, _ in VOICESTUDIO_NARRATORS]
+    voices.append({"id": "default", "name": "Default voice", "group": "VoiceStudio"})
+    voices += [{"id": v["voice_id"], "name": v.get("name") or v["voice_id"], "group": "Your voices"}
+               for v in data.get("voices") or [] if v.get("type") == "profile" and v.get("voice_id")]
+    for e in data.get("engines") or []:
+        if e.get("available") and e.get("id"):
+            group = str(e.get("display_name") or e["id"]).split(" (")[0]
+            voices += [{"id": f"{e['id']}:{p}", "name": p, "group": group} for p in e.get("preset_voices") or []]
+    _vs_list = (time.monotonic(), voices)
+    return [v for v in voices if _vs_engine(v["id"]) not in _vs_broken]
 
 
 def _voicestudio_headers() -> dict:
     # no key needed on this computer; a remote VoiceStudio wants its API key as a bearer token
     return {"Authorization": f"Bearer {settings.voicestudio_key}"} if settings.voicestudio_key else {}
+
+
+# Qwen3-TTS: the 0.6B CustomVoice model speaks the preset voices and the 0.6B Base model clones.
+# On a Mac through MLX, 8-bit, about a gigabyte each; measured on an M2, a line takes ~0.6x its own
+# length to make. Elsewhere through Qwen's qwen-tts package on an NVIDIA GPU (CUDA), in bfloat16.
+_MAC = platform.system() == "Darwin"
+QWEN_MODEL = os.environ.get("QWEN_MODEL", "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit" if _MAC
+                            else "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice")
+QWEN_CLONE_MODEL = os.environ.get("QWEN_CLONE_MODEL", "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit" if _MAC
+                                  else "Qwen/Qwen3-TTS-12Hz-0.6B-Base")
+# Its default sampling temperature (0.9) skipped words: a cloned voice dropped "steps that turn inputs
+# into outputs" in 3 of 4 takes of one line. At 0.5 all 4 takes were word for word.
+QWEN_TEMPERATURE = float(os.environ.get("QWEN_TEMPERATURE", "0.5"))
+QWEN_PRESETS = [  # (id, name, group): its two native English speakers first
+    ("ryan", "Ryan", "English"), ("aiden", "Aiden", "English"),
+    ("serena", "Serena", "Other accents"), ("vivian", "Vivian", "Other accents"), ("uncle_fu", "Uncle Fu", "Other accents"),
+    ("eric", "Eric", "Other accents"), ("dylan", "Dylan", "Other accents"), ("ono_anna", "Ono Anna", "Other accents"),
+    ("sohee", "Sohee", "Other accents"),
+]
+_qwen: dict = {"repo": None, "model": None}
+_qwen_lock = threading.Lock()
+
+
+_backend: list = []
+
+
+def _qwen_backend() -> str:
+    """How Qwen3-TTS runs here: "mlx" (Apple Silicon), "cuda" (qwen-tts on an NVIDIA GPU) or "" (it can't).
+    Checked once: finding the GPU means importing torch, which takes a few seconds."""
+    if not _backend:
+        import importlib.util
+
+        found = ""
+        if _MAC:
+            if platform.machine() == "arm64" and importlib.util.find_spec("mlx_audio") is not None:
+                found = "mlx"
+        elif importlib.util.find_spec("qwen_tts") is not None and importlib.util.find_spec("torch") is not None:
+            try:
+                import torch
+
+                found = "cuda" if torch.cuda.is_available() else ""
+            except Exception:  # a broken torch install leaves the other voices working
+                found = ""
+        _backend.append(found)
+    return _backend[0]
+
+
+def _qwen_ok() -> bool:
+    return bool(_qwen_backend())
+
+
+def _qwen_seed(seed: int) -> None:
+    if _qwen_backend() == "mlx":
+        import mlx.core as mx
+
+        mx.random.seed(seed)
+    else:
+        import torch
+
+        torch.manual_seed(seed)  # seeds every CUDA device too
+
+
+def _sample(logits, do_sample: bool, top_k: int, top_p: float, temperature: float):
+    """The next token from each row of logits: argmax, or temperature/top-k/top-p sampling as
+    transformers' generate() does it."""
+    import torch
+
+    if not do_sample:
+        return logits.argmax(-1)
+    logits = logits.float() / max(temperature, 1e-5)
+    if top_k and top_k < logits.shape[-1]:
+        kth = torch.topk(logits, top_k).values[..., -1:]
+        logits = logits.masked_fill(logits < kth, float("-inf"))
+    if top_p is not None and top_p < 1.0:
+        order = logits.sort(descending=True)
+        cut = order.values.softmax(-1).cumsum(-1) > top_p
+        cut[..., 1:] = cut[..., :-1].clone()
+        cut[..., 0] = False
+        logits = logits.masked_fill(cut.scatter(-1, order.indices, cut), float("-inf"))
+    return torch.multinomial(logits.softmax(-1), 1).squeeze(-1)
+
+
+def _lean_code_predictor(cp) -> None:
+    """Swap the code predictor's generate() for a plain loop. For every 1/12 s frame of speech the model
+    calls transformers' full generate() just to predict the frame's 15 remaining codes, and that call's
+    setup (config checks, logits processors, stopping criteria) was most of the time on a GPU: a line
+    took 2.3x its own length to make. The loop runs the same steps (prefill on the two embeddings,
+    then each code through its own embedding and head) with the same sampling."""
+    from types import SimpleNamespace
+
+    import torch
+    from transformers.cache_utils import DynamicCache
+
+    def generate(inputs_embeds=None, max_new_tokens=15, do_sample=True, top_p=1.0, top_k=50,
+                 temperature=0.9, **_):
+        with torch.inference_mode():
+            cache = DynamicCache()
+            out = cp(inputs_embeds=inputs_embeds, past_key_values=cache, use_cache=True)
+            token = _sample(out.logits[:, -1], do_sample, top_k, top_p, temperature)
+            tokens = [token]
+            for step in range(1, max_new_tokens):
+                out = cp(input_ids=token[:, None], past_key_values=cache, use_cache=True, generation_steps=step)
+                token = _sample(out.logits[:, -1], do_sample, top_k, top_p, temperature)
+                tokens.append(token)
+        return SimpleNamespace(sequences=torch.stack(tokens, dim=1))
+
+    cp._hf_generate = cp.generate
+    cp.generate = generate
+
+
+def _graphed_code_predictor(cp) -> None:
+    """Replay the code predictor's 15 steps as one CUDA graph. Even the plain loop spent ~115 ms a frame
+    launching the small model's kernels one by one (5 layers x 15 steps), while the GPU itself sat
+    mostly idle; a graph records the whole frame once per batch shape and replays it in one launch.
+    Every frame starts from a fresh cache, so the shapes never change and the graph is exact. If a
+    shape can't be captured, that shape falls back to the plain loop."""
+    from types import SimpleNamespace
+
+    import torch
+    from transformers.cache_utils import StaticCache
+
+    lean = cp.generate
+    graphs: dict = {}
+
+    def run(emb, cache, n, args, positions, masks):
+        out = cp(inputs_embeds=emb, past_key_values=cache, use_cache=True, cache_position=positions[0],
+                 attention_mask=masks[0])
+        token = _sample(out.logits[:, -1], *args)
+        tokens = [token]
+        for step in range(1, n):
+            out = cp(input_ids=token[:, None], past_key_values=cache, use_cache=True,
+                     cache_position=positions[step], attention_mask=masks[step], generation_steps=step)
+            token = _sample(out.logits[:, -1], *args)
+            tokens.append(token)
+        return torch.stack(tokens, dim=1)
+
+    def build(like, n, args):
+        dev, first = like.device, like.shape[1]
+        emb = torch.zeros_like(like)
+        length = first + n
+        cache = StaticCache(config=cp.config, max_cache_len=length)
+        # the prefill embeddings sit at positions 0..first-1, then code k (k >= 1) goes in at first + k - 1.
+        # Each step's causal mask over the whole static cache is made here, once, so nothing in the graph
+        # builds a tensor from host memory (transformers' mask builder does, and a replay then reads garbage).
+        positions = [torch.arange(first, device=dev)] + [torch.tensor([first + s - 1], device=dev) for s in range(1, n)]
+        keys = torch.arange(length, device=dev)
+        masks = [{"full_attention": (keys[None, :] <= p[:, None])[None, None]} for p in positions]
+        side = torch.cuda.Stream()
+        side.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(side), torch.inference_mode():
+            for _ in range(2):  # warm-up on a side stream: allocates the cache and picks the kernels
+                run(emb, cache, n, args, positions, masks)
+        torch.cuda.current_stream().wait_stream(side)
+        graph = torch.cuda.CUDAGraph()
+        with torch.inference_mode(), torch.cuda.graph(graph):
+            out = run(emb, cache, n, args, positions, masks)
+        # the graph only holds raw pointers: the cache, positions and masks must outlive it, or their
+        # memory is reused and a replay reads garbage (a CUDA index assert)
+        return graph, emb, out, (cache, positions, masks)
+
+    def generate(inputs_embeds=None, max_new_tokens=15, do_sample=True, top_p=1.0, top_k=50,
+                 temperature=0.9, **kw):
+        args = (bool(do_sample), int(top_k or 0), 1.0 if top_p is None else float(top_p), float(temperature))
+        key = (tuple(inputs_embeds.shape), inputs_embeds.dtype, max_new_tokens, args)
+        if key not in graphs:
+            try:
+                graphs[key] = build(inputs_embeds, max_new_tokens, args)
+            except Exception as e:  # noqa: BLE001 - any capture failure: keep the plain loop for this shape
+                print(f"engram: Qwen3-TTS CUDA graph unavailable for {key[0]}, using the plain loop ({e})")
+                graphs[key] = None
+        if graphs[key] is None:
+            return lean(inputs_embeds=inputs_embeds, max_new_tokens=max_new_tokens, do_sample=do_sample,
+                        top_p=top_p, top_k=top_k, temperature=temperature)
+        graph, emb, out, _ = graphs[key]
+        emb.copy_(inputs_embeds)
+        graph.replay()
+        return SimpleNamespace(sequences=out.clone())
+
+    cp.generate = generate
+
+
+class _CudaQwen:
+    """Qwen's own qwen-tts package on an NVIDIA GPU, behind the calls the rest of this file makes on
+    an mlx-audio model: .sample_rate, and .generate(text=, voice= or ref_audio= + ref_text=,
+    lang_code=, temperature=) giving parts that each have .audio."""
+
+    def __init__(self, repo: str):
+        import torch
+        from qwen_tts import Qwen3TTSModel
+
+        # sdpa is PyTorch's built-in attention: no flash-attn build needed (it rarely builds on Windows)
+        self.tts = Qwen3TTSModel.from_pretrained(repo, device_map="cuda:0", dtype=torch.bfloat16,
+                                                 attn_implementation="sdpa")
+        self.sample_rate = int(self.tts.model.speech_tokenizer.get_output_sample_rate())
+        self._prompts: dict = {}
+        if os.environ.get("QWEN_FAST", "1") != "0":  # QWEN_FAST=0 runs qwen-tts exactly as shipped
+            _lean_code_predictor(self.tts.model.talker.code_predictor)
+            if os.environ.get("QWEN_CUDA_GRAPHS", "1") != "0":
+                _graphed_code_predictor(self.tts.model.talker.code_predictor)
+
+    def _clone_prompt(self, ref_audio: str, ref_text: str | None):
+        """The reference clip's features, worked out once per clip (and again if the clip changes)."""
+        key = (ref_audio, Path(ref_audio).stat().st_mtime, ref_text)
+        if key not in self._prompts:
+            self._prompts[key] = self.tts.create_voice_clone_prompt(
+                ref_audio=ref_audio, ref_text=ref_text, x_vector_only_mode=not ref_text)
+        return self._prompts[key]
+
+    def generate(self, text: str, lang_code: str = "english", temperature: float | None = None,
+                 voice: str | None = None, ref_audio: str | None = None, ref_text: str | None = None):
+        from types import SimpleNamespace
+
+        import numpy as np
+
+        kw = {"language": lang_code.title(), "max_new_tokens": _qwen_cap(text)}  # see _qwen_cap
+        if temperature is not None:
+            kw["temperature"] = temperature
+        if voice:
+            wavs, _ = self.tts.generate_custom_voice(text=text, speaker=voice, **kw)
+        else:
+            wavs, _ = self.tts.generate_voice_clone(text=text, voice_clone_prompt=self._clone_prompt(ref_audio, ref_text), **kw)
+        return [SimpleNamespace(audio=np.asarray(w, dtype=np.float32)) for w in wavs]
+
+    def generate_batch(self, texts: list[str], ref_audio: str, ref_text: str | None,
+                       lang_code: str = "english", temperature: float | None = None,
+                       max_new_tokens: int | None = None) -> list:
+        """Several lines cloned from one clip in one pass, one audio array per line."""
+        import numpy as np
+
+        kw = {"temperature": temperature} if temperature is not None else {}
+        if max_new_tokens:
+            kw["max_new_tokens"] = max_new_tokens
+        prompt = self._clone_prompt(ref_audio, ref_text)
+        wavs, _ = self.tts.generate_voice_clone(text=texts, language=[lang_code.title()] * len(texts),
+                                                voice_clone_prompt=prompt * len(texts), **kw)
+        return [np.asarray(w, dtype=np.float32) for w in wavs]
+
+
+def qwen_voices() -> list[dict]:
+    """Qwen3-TTS voices, as {"id", "name", "group"}: the preset speakers, and a cloned voice for each
+    data/voices/<name>.wav (its .txt beside it says what the clip says; cloning is better with it)."""
+    out = [{"id": k, "name": n, "group": g} for k, n, g in QWEN_PRESETS]
+    if VOICES_DIR.is_dir():
+        out += [{"id": f"clone:{w.stem}", "name": w.stem.replace("-", " ").replace("_", " ").title(), "group": "Cloned voices"}
+                for w in sorted(VOICES_DIR.glob("*.wav"))]
+    return out
+
+
+def voice_options(provider: str) -> list[dict]:
+    """The voices to pick from, for a provider with more than a female and a male one."""
+    return voicestudio_voices() if provider == "voicestudio" else qwen_voices() if provider == "qwen" else []
 
 
 def available() -> list[str]:
@@ -74,6 +383,8 @@ def available() -> list[str]:
         out.append("elevenlabs")
     if _voicestudio_up():
         out.append("voicestudio")
+    if _qwen_ok():
+        out.append("qwen")
     model, voices = _kokoro_files()
     if model.exists() and voices.exists():
         try:
@@ -98,9 +409,26 @@ def voices() -> dict:
 
 
 def warm() -> None:
-    """Load the Kokoro model in the background so the first line doesn't wait for it."""
-    if "kokoro" in available():
+    """Load the local models in the background so the first line doesn't wait for them."""
+    avail = available()
+    if "kokoro" in avail:
         threading.Thread(target=lambda: _load_kokoro(), daemon=True).start()
+    if settings.tts == "qwen":
+        warm_qwen()
+
+
+def warm_qwen(voice: str = "") -> None:
+    """Load the Qwen3-TTS model a voice needs, in the background (the player asks when it's picked)."""
+    if "qwen" not in available():
+        return
+
+    def load():
+        with _qwen_lock:
+            if not voice.startswith("clone:") and voice:
+                _qwen_anchor(voice)  # made once per speaker (loads the preset model for it)
+            _load_qwen(QWEN_CLONE_MODEL)
+
+    threading.Thread(target=load, daemon=True).start()
 
 
 def _load_kokoro():
@@ -188,28 +516,84 @@ def speakable(text: str, provider: str) -> str:
     return text
 
 
-def synthesize(text: str, provider: str, gender: str = "female") -> tuple[Path, dict | None]:
-    """Audio for one line, plus word timings when the provider reports them:
-    {"starts": [seconds per word of text.split()], "duration": seconds}."""
-    if provider not in available() or provider == "browser":
-        raise TTSError(f"TTS provider '{provider}' isn't available")
-    voice = settings.voices[provider].get(gender) or settings.voices[provider]["female"]
+class NotRendered(TTSError):
+    """A VoiceStudio line that hasn't been rendered yet (see narration.py); playback never waits for one."""
+
+
+def _entry(text: str, provider: str, gender: str, voice: str) -> tuple[str, str, Path, Path]:
+    """(voice, spoken text, audio path, timing sidecar) of a line's cache entry."""
+    if not (voice and any(v["id"] == voice for v in voice_options(provider))):
+        voice = settings.voices[provider].get(gender) or settings.voices[provider]["female"]
     text = speakable(text, provider)
-    ext = {"elevenlabs": "mp3", "voicestudio": "mp3", "kokoro": "wav", "say": "m4a"}[provider]
+    ext = {"elevenlabs": "mp3", "voicestudio": "mp3", "qwen": "wav", "kokoro": "wav", "say": "m4a"}[provider]
     # keyed on what's actually spoken: Kokoro's clips from before letter names were split are stale,
     # and so are its word timings from before they were matched on the phonemes ("k2")
     said = LETTER_JOIN.sub(r"\1 ", text) if provider == "kokoro" else text
-    key = hashlib.sha256(json.dumps([provider, voice, said] + (["k2"] if provider == "kokoro" else [])).encode()).hexdigest()[:32]
+    # a version tag where how a provider's clips are made changed, so older clips aren't served:
+    # Kokoro's word timings matched on phonemes ("k2"); Qwen's anchored, evened-out voice ("q2")
+    tag = {"kokoro": ["k2"], "qwen": ["q2"]}.get(provider, [])
+    key = hashlib.sha256(json.dumps([provider, voice, said] + tag).encode()).hexdigest()[:32]
+    return voice, text, CACHE / f"{key}.{ext}", CACHE / f"{key}.json"
+
+
+def cached(text: str, provider: str, gender: str = "female", voice: str = "") -> bool:
+    """Whether this line's audio is already made."""
+    _, _, out, side = _entry(text, provider, gender, voice)
+    return out.exists() and out.stat().st_size > 0 and (side.exists() or provider == "say")
+
+
+def synthesize(text: str, provider: str, gender: str = "female", voice: str = "",
+               cached_only: bool = False) -> tuple[Path, dict | None]:
+    """Audio for one line, plus word timings when the provider reports them:
+    {"starts": [seconds per word of text.split()], "duration": seconds}. `voice` picks one of
+    VoiceStudio's voices by id (see voicestudio_voices); one it no longer has falls back to `gender`.
+    `cached_only` raises NotRendered instead of making a line that isn't cached yet."""
+    if provider not in available() or provider == "browser":
+        raise TTSError(f"TTS provider '{provider}' isn't available")
+    voice, text, out, side = _entry(text, provider, gender, voice)
     CACHE.mkdir(parents=True, exist_ok=True)
-    out, side = CACHE / f"{key}.{ext}", CACHE / f"{key}.json"
     if out.exists() and out.stat().st_size > 0 and (side.exists() or provider == "say"):
-        return out, json.loads(side.read_text(encoding="utf-8")) if side.exists() else None
-    tmp = out.with_suffix(f".tmp.{ext}")
-    timing = {"elevenlabs": _elevenlabs, "voicestudio": _voicestudio, "kokoro": _kokoro_tts, "say": _say}[provider](text, voice, tmp)
+        timing = json.loads(side.read_text(encoding="utf-8")) if side.exists() else None
+        if timing and timing.get("untimed") and provider == "voicestudio" and not cached_only:
+            timing = _time_cached(text, out, side)  # rendered ahead, its words not timed yet
+        return out, timing
+    if cached_only:
+        raise NotRendered("This line hasn't been rendered in that voice yet.")
+    tmp = out.with_suffix(f".tmp.{out.suffix[1:]}")
+    timing = {"elevenlabs": _elevenlabs, "voicestudio": _voicestudio, "qwen": _qwen_tts, "kokoro": _kokoro_tts, "say": _say}[provider](text, voice, tmp)
     tmp.replace(out)
     if timing:
         side.write_text(json.dumps(timing), encoding="utf-8")
     return out, timing
+
+
+def render_speech(text: str, voice: str) -> bool:
+    """Make a VoiceStudio line's audio without timing its words (render_timing does that later), so
+    a batch keeps one model loaded. False when it was already made."""
+    voice, text, out, side = _entry(text, "voicestudio", "female", voice)
+    if out.exists() and out.stat().st_size > 0 and side.exists():
+        return False
+    CACHE.mkdir(parents=True, exist_ok=True)
+    audio = _vs_speak(text, voice)
+    tmp = out.with_suffix(".tmp.mp3")
+    tmp.write_bytes(audio)
+    tmp.replace(out)
+    side.write_text(json.dumps({"starts": [], "duration": _mp3_duration(audio), "untimed": True}), encoding="utf-8")
+    return True
+
+
+def render_timing(text: str, voice: str) -> None:
+    """Time the words of a VoiceStudio line made by render_speech."""
+    voice, text, out, side = _entry(text, "voicestudio", "female", voice)
+    if side.exists() and json.loads(side.read_text(encoding="utf-8")).get("untimed"):
+        _time_cached(text, out, side)
+
+
+def _time_cached(text: str, out: Path, side: Path) -> dict:
+    timing = _vs_time(text, out.read_bytes(), out.name)
+    if timing and timing.get("starts"):  # a failed transcription keeps it untimed, to retry later
+        side.write_text(json.dumps(timing), encoding="utf-8")
+    return timing or json.loads(side.read_text(encoding="utf-8"))
 
 
 def _align(text: str, group_starts: list[float]) -> list[float]:
@@ -375,16 +759,33 @@ def _mp3_duration(data: bytes) -> float | None:
     return round(samples / rate, 3) if samples else None
 
 
-def _voicestudio(text: str, voice: str, out: Path) -> dict | None:
-    audio = _vs_post("/v1/audio/speech", json.dumps({
-        "model": settings.voicestudio_model, "input": text, "voice": voice,
-        "response_format": "mp3", "language": "en"}).encode(), "application/json")
-    out.write_bytes(audio)
+def _vs_speak(text: str, voice: str) -> bytes:
+    model, extra = settings.voicestudio_model, {}
+    if voice.startswith("design:"):  # a designed narrator: OmniVoice's own voice shaped by the description
+        import zlib
+
+        key = voice.split(":", 1)[1]
+        instruct = next((d for k, _, d in VOICESTUDIO_NARRATORS if k == key), "")
+        model, voice, extra = "omnivoice", "default", {"instruct": instruct, "seed": zlib.crc32(key.encode()) % 100_000}
+    elif ":" in voice:  # an engine's preset voice, spoken through that engine
+        model, voice = voice.split(":", 1)
+    try:
+        return _vs_post("/v1/audio/speech", json.dumps({
+            "model": model, "input": text, "voice": voice,
+            "response_format": "mp3", "language": "en", **extra}).encode(), "application/json")
+    except TTSError as e:
+        # an engine listed as available whose weights never downloaded: stop offering its voices
+        if model != settings.voicestudio_model and "error 503" in str(e) and "could not load" in str(e):
+            _vs_broken.add(model)
+        raise
+
+
+def _vs_time(text: str, audio: bytes, name: str) -> dict | None:
     # time the words by transcribing the take (WhisperX aligns words to ±10-30 ms). It drops some
     # numbers and lone letters ("of Ay, which is three, three" came back "of , which is ."), even
     # with the script as a prompt; those words are interpolated between their timed neighbours.
     body, ctype = _multipart([("model", "whisper-1"), ("language", "en"), ("response_format", "verbose_json"),
-                              ("timestamp_granularities[]", "word")], (out.name, audio, "audio/mpeg"))
+                              ("timestamp_granularities[]", "word")], (name, audio, "audio/mpeg"))
     try:
         data = json.loads(_vs_post("/v1/audio/transcriptions", body, ctype))
     except (TTSError, ValueError):
@@ -397,6 +798,325 @@ def _voicestudio(text: str, voice: str, out: Path) -> dict | None:
     duration = data.get("duration") or (heard[-1].get("end") if heard else None)
     return {"starts": _heard_starts(text, heard), "duration": round(float(duration), 3) if duration else None,
             "heard": data.get("text", "")}
+
+
+def _voicestudio(text: str, voice: str, out: Path) -> dict | None:
+    audio = _vs_speak(text, voice)
+    out.write_bytes(audio)
+    return _vs_time(text, audio, out.name)
+
+
+def _load_qwen(repo: str):
+    """The Qwen3-TTS model for presets or for cloning; only one is kept loaded (8 GB Macs)."""
+    if _qwen["repo"] != repo:
+        import gc
+
+        _qwen.update(repo=None, model=None)
+        gc.collect()
+        if _qwen_backend() == "mlx":
+            import mlx.core as mx
+            from mlx_audio.tts.utils import load_model
+
+            mx.clear_cache()
+            _qwen.update(model=load_model(repo), repo=repo)
+        else:
+            import torch
+
+            torch.cuda.empty_cache()
+            _qwen.update(model=_CudaQwen(repo), repo=repo)
+    return _qwen["model"]
+
+
+# For a YouTube video the narrator has to sound like one person, so lines aren't independent takes.
+# A preset speaker gets one anchor clip, made once (the best of a few takes), and every line is then
+# cloned from it with a fixed seed: in a test of five lines, the speaker's pitch varied by 12 Hz this
+# way against 76 Hz for separate takes (one line came out a noticeably higher voice). Then each line
+# is evened out: pace pulled toward a brisk ~160 words a minute (keeping some natural variation),
+# one loudness, and the same short lead-in and tail.
+QWEN_SEED = 7
+QWEN_ANCHOR_TEXT = ("Here is a steady, clear explanation, one idea at a time, "
+                    "so every step makes sense before we move on to the next.")
+QWEN_PACE = 160  # words a minute
+QWEN_PACE_KEEP = 0.4  # how much of a line's own pace difference survives
+ANCHORS = VOICES_DIR / ".anchors"
+
+
+def _qwen_generate(model, text: str, seed: int = QWEN_SEED, **kw):
+    import numpy as np
+
+    _qwen_seed(seed)
+    parts = [np.array(r.audio, dtype=np.float32).reshape(-1)
+             for r in model.generate(text=" ".join(text.split()), lang_code="english", temperature=QWEN_TEMPERATURE, **kw)]
+    return np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
+
+
+def _pitch(audio, rate: int) -> float:
+    """The median pitch of the voiced parts, in Hz (autocorrelation; 0 when none is found)."""
+    import numpy as np
+
+    n, found = 1024, []
+    for at in range(0, len(audio) - n, 512):
+        f = audio[at:at + n]
+        if np.sqrt(np.mean(f ** 2)) < 0.02:
+            continue
+        f = f - f.mean()
+        ac = np.correlate(f, f, "full")[n - 1:]
+        lo, hi = rate // 300, rate // 60
+        k = lo + int(np.argmax(ac[lo:hi]))
+        if ac[k] > 0.4 * ac[0]:
+            found.append(rate / k)
+    return float(np.median(found)) if found else 0.0
+
+
+def _speech_span(audio, rate: int) -> tuple[int, int]:
+    """First and last sample above a speech level (its leading and trailing silence excluded)."""
+    import numpy as np
+
+    env = np.convolve(np.abs(audio), np.ones(rate // 50) / (rate // 50), mode="same")
+    on = np.where(env > 0.01)[0]
+    return (int(on[0]), int(on[-1])) if len(on) else (0, len(audio))
+
+
+def _words_a_minute(text: str, audio, rate: int) -> float:
+    lo, hi = _speech_span(audio, rate)
+    return 60 * len(re.findall(r"[\w'’-]+", text)) / max(0.2, (hi - lo) / rate)
+
+
+def _qwen_anchor(speaker: str) -> Path:
+    """The preset speaker's reference clip, made once: of three takes, the one closest to the pace."""
+    path = ANCHORS / f"{speaker}.wav"
+    if path.exists():
+        return path
+    import numpy as np
+
+    model = _load_qwen(QWEN_MODEL)
+    takes = []
+    for seed in (QWEN_SEED, QWEN_SEED + 1, QWEN_SEED + 2):
+        _qwen_seed(seed)
+        audio = np.concatenate([np.array(r.audio, dtype=np.float32).reshape(-1) for r in model.generate(
+            text=QWEN_ANCHOR_TEXT, voice=speaker, lang_code="english", temperature=QWEN_TEMPERATURE)])
+        takes.append((abs(_words_a_minute(QWEN_ANCHOR_TEXT, audio, model.sample_rate) - QWEN_PACE), audio))
+    ANCHORS.mkdir(parents=True, exist_ok=True)
+    _write_wav(path, min(takes, key=lambda t: t[0])[1], model.sample_rate)
+    path.with_suffix(".txt").write_text(QWEN_ANCHOR_TEXT, encoding="utf-8")
+    return path
+
+
+def _write_wav(path: Path, audio, rate: int) -> None:
+    import wave
+
+    import numpy as np
+
+    pcm = (np.clip(audio, -1, 1) * 32767).astype("<i2")
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate); w.writeframes(pcm.tobytes())
+
+
+def _even_out(text: str, audio, rate: int):
+    """One loudness, the same lead-in and tail, and the pace pulled toward QWEN_PACE (pitch kept)."""
+    import numpy as np
+
+    lo, hi = _speech_span(audio, rate)
+    audio = audio[max(0, lo - int(0.05 * rate)):min(len(audio), hi + int(0.15 * rate))]
+    voiced = audio[np.abs(audio) > 0.01]
+    if len(voiced):
+        audio = audio * min(4.0, 10 ** (-20 / 20) / np.sqrt(np.mean(voiced ** 2)))  # -20 dB RMS of speech
+    pace = _words_a_minute(text, audio, rate)
+    want = QWEN_PACE + (pace - QWEN_PACE) * QWEN_PACE_KEEP
+    tempo = min(1.3, max(0.8, want / pace))
+    exe = os.environ.get("ENGRAM_FFMPEG") or shutil.which("ffmpeg")
+    if exe and abs(tempo - 1) > 0.03:  # atempo changes speed and keeps the pitch
+        raw = subprocess.run([exe, "-v", "error", "-f", "f32le", "-ar", str(rate), "-ac", "1", "-i", "-",
+                              "-af", f"atempo={tempo:.4f}", "-f", "f32le", "-"],
+                             input=audio.astype("<f4").tobytes(), capture_output=True)
+        if raw.returncode == 0 and raw.stdout:
+            audio = np.frombuffer(raw.stdout, dtype="<f4")
+    return np.clip(audio, -1, 1)
+
+
+_ref_pitch: dict = {}
+
+
+def _voice_pitch(ref: Path, rate: int) -> float:
+    """The reference clip's pitch, measured once per clip."""
+    import wave
+
+    import numpy as np
+
+    key = (str(ref), ref.stat().st_mtime)
+    if key not in _ref_pitch:
+        with wave.open(str(ref)) as w:
+            pcm = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").astype(np.float32) / 32768
+        _ref_pitch[key] = _pitch(pcm, rate) if w.getframerate() == rate else 0.0
+    return _ref_pitch[key]
+
+
+# Rendering ahead on a GPU, lines are made several at a time: the model's speed is bound by launching
+# small steps, not by the GPU's arithmetic, so a batch of 8 costs about what one line does. Measured on
+# an RTX 5070 Ti (16 GB): 8 lines at once made speech ~5x faster than one at a time, in 6.6 GB.
+QWEN_BATCH = max(1, int(os.environ.get("QWEN_BATCH", "8")))
+QWEN_FRAMES = 12  # the 12Hz models make 12 frames a second of speech
+
+
+def _qwen_cap(text: str) -> int:
+    """The most frames a line may take: three times its length at a slow 120 words a minute, plus
+    4 seconds. A take that never says it's done otherwise runs to the model's 2048-frame limit (170 s
+    of noise), and in a batch it holds up every other line and can run the GPU out of memory."""
+    return int(QWEN_FRAMES * (4 + 3 * len(text.split()) / 2))
+
+
+def _qwen_ran_on(text: str, audio, rate: int) -> bool:
+    """Whether a take is far longer than its words could be (it hit the cap rather than finishing)."""
+    return len(audio) / rate > 0.9 * _qwen_cap(text) / QWEN_FRAMES
+
+
+def _qwen_reference(voice: str) -> tuple[Path, str | None]:
+    """The clip a voice is cloned from (a preset speaker's anchor, made once) and what it says."""
+    if voice.startswith("clone:"):
+        ref = VOICES_DIR / f"{voice.split(':', 1)[1]}.wav"
+        if not ref.exists():
+            raise TTSError(f"No reference clip for the cloned voice {voice} ({ref})")
+    else:
+        ref = _qwen_anchor(voice)
+    said = ref.with_suffix(".txt")
+    return ref, said.read_text(encoding="utf-8").strip() if said.exists() else None
+
+
+def _qwen_batch(texts: list[str], voice: str) -> tuple[list, int]:
+    """Several lines in one voice, made together where the backend can (CUDA), with the same pitch
+    check per line as _qwen_tts: lines whose pitch drifted are redone together with the next seed."""
+    with _qwen_lock:
+        ref, said = _qwen_reference(voice)
+        model = _load_qwen(QWEN_CLONE_MODEL)
+        rate = model.sample_rate
+
+        def make(lines: list[str], seed: int) -> list:
+            if not hasattr(model, "generate_batch"):  # MLX: one line at a time
+                return [_qwen_generate(model, t, seed=seed, ref_audio=str(ref), ref_text=said) for t in lines]
+            _qwen_seed(seed)
+            return model.generate_batch([" ".join(t.split()) for t in lines], str(ref), said, lang_code="english",
+                                        temperature=QWEN_TEMPERATURE, max_new_tokens=max(map(_qwen_cap, lines)))
+
+        audios = make(texts, QWEN_SEED)
+        target = _voice_pitch(ref, rate)
+        # how far a take is from right: running on is the worst, then the pitch drifting from the voice's own
+        off = lambda t, a: (99 if not len(a) or _qwen_ran_on(t, a, rate)
+                            else abs(_pitch(a, rate) - target) / target if target else 0)
+        for seed in (QWEN_SEED + 1, QWEN_SEED + 2):
+            redo = [i for i, a in enumerate(audios) if off(texts[i], a) > 0.15]
+            if not redo:
+                break
+            for i, again in zip(redo, make([texts[i] for i in redo], seed)):
+                if off(texts[i], again) < off(texts[i], audios[i]):
+                    audios[i] = again
+    # a line that still ran on is left out (empty): it isn't cached, and playback makes it live instead
+    return [_even_out(t, a, rate) if len(a) and not _qwen_ran_on(t, a, rate) else a[:0]
+            for t, a in zip(texts, audios)], rate
+
+
+def render_qwen(lines: list[str], voice: str = "", gender: str = "female", log=None) -> dict:
+    """Make every line's Qwen3-TTS audio that isn't cached yet, QWEN_BATCH lines at a time, into the
+    same cache entries synthesize() reads, so playback and exports find them. Returns the counts."""
+    if "qwen" not in available():
+        raise TTSError("Qwen3-TTS isn't available (scripts/get-qwen.sh or get-qwen.ps1 installs it)")
+    todo, seen, cached_n = [], set(), 0
+    for line in lines:
+        if not line.strip():
+            continue
+        resolved, text, out, side = _entry(line, "qwen", gender, voice)
+        if out in seen:
+            continue
+        seen.add(out)
+        if out.exists() and out.stat().st_size > 0 and side.exists():
+            cached_n += 1
+        else:
+            todo.append((resolved, text, out, side))
+    CACHE.mkdir(parents=True, exist_ok=True)
+    counts = {"made": 0, "failed": 0}
+
+    def render(chunk: list) -> None:
+        try:
+            audios, rate = _qwen_batch([t for _, t, _, _ in chunk], chunk[0][0])
+        except Exception as e:  # out of GPU memory (another app took some): free it, then halve the batch
+            if "out of memory" not in str(e).lower() or len(chunk) == 1:
+                raise
+            _free_gpu()
+            half = len(chunk) // 2
+            render(chunk[:half])
+            render(chunk[half:])
+            return
+        for (_, _, out, side), audio in zip(chunk, audios):
+            if not len(audio):
+                counts["failed"] += 1  # left uncached: playback makes it live instead
+                continue
+            tmp = out.with_suffix(".tmp.wav")
+            _write_wav(tmp, audio, rate)
+            tmp.replace(out)
+            side.write_text(json.dumps({"starts": [], "duration": round(len(audio) / rate, 3)}), encoding="utf-8")
+            counts["made"] += 1
+
+    for at in range(0, len(todo), QWEN_BATCH):
+        render(todo[at:at + QWEN_BATCH])
+        # every batch has different lengths, so PyTorch's pool of freed GPU memory kept growing (13 GB
+        # held for 2 GB in use after a lesson and a half); on Windows that spills into system RAM
+        _free_gpu()
+        if log:
+            log(f"qwen: {counts['made'] + counts['failed']}/{len(todo)} lines made{_gpu_note()}")
+    return {"made": counts["made"], "already": cached_n, "failed": counts["failed"]}
+
+
+def _free_gpu() -> None:
+    if _qwen_backend() == "cuda":
+        import gc
+
+        import torch
+
+        gc.collect()
+        torch.cuda.empty_cache()
+
+
+def _gpu_note() -> str:
+    """GPU memory in use, for progress lines (a steady climb would show a leak)."""
+    if _qwen_backend() != "cuda":
+        return ""
+    import torch
+
+    return f" (GPU {torch.cuda.memory_allocated() / 2**30:.1f} GB in use, {torch.cuda.memory_reserved() / 2**30:.1f} GB held)"
+
+
+def _qwen_tts(text: str, voice: str, out: Path) -> dict:
+    if voice.startswith("clone:"):
+        ref = VOICES_DIR / f"{voice.split(':', 1)[1]}.wav"
+        if not ref.exists():
+            raise TTSError(f"No reference clip for the cloned voice {voice} ({ref})")
+    with _qwen_lock:
+        if not voice.startswith("clone:"):
+            ref = _qwen_anchor(voice)  # a preset speaker: cloned from its anchor, so every line is the same voice
+        said = ref.with_suffix(".txt")
+        model = _load_qwen(QWEN_CLONE_MODEL)
+        rate = model.sample_rate
+        kw = {"ref_audio": str(ref), "ref_text": said.read_text(encoding="utf-8").strip() if said.exists() else None}
+        audio = _qwen_generate(model, text, **kw)
+        # a take whose pitch drifted from the voice's own (a short punchy line came out 25% higher,
+        # like a different speaker) gets up to two more tries; the closest one is kept
+        target = _voice_pitch(ref, rate)
+        # a take that ran on (never said it was done) is redone too, like one whose pitch drifted
+        off = lambda a: (99 if not len(a) or _qwen_ran_on(text, a, rate)
+                         else abs(_pitch(a, rate) - target) / target if target else 0)
+        for seed in (QWEN_SEED + 1, QWEN_SEED + 2):
+            if off(audio) <= 0.15:
+                break
+            again = _qwen_generate(model, text, seed=seed, **kw)
+            if off(again) < off(audio):
+                audio = again
+    if not len(audio):
+        raise TTSError("Qwen3-TTS returned no audio")
+    if _qwen_ran_on(text, audio, rate):  # not cached: the player reads it with another voice
+        raise TTSError("Qwen3-TTS didn't finish the line in three tries")
+    audio = _even_out(text, audio, rate)
+    _write_wav(out, audio, rate)
+    # no word timings from this model: the player and the export spread the words over the clip
+    return {"starts": [], "duration": round(len(audio) / rate, 3)}
 
 
 def _kokoro_tts(text: str, voice: str, out: Path) -> None:

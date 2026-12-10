@@ -8,7 +8,7 @@ const cases = [
   ["Let a1 = (1, 1, 1) and a₂ = (0, 1, 2).", "Let ay 1 equals (1, 1, 1) and ay 2 equals (0, 1, 2)."],
   ["A matrix is square. A has two eigenvalues.", "A matrix is square. Ay has two eigenvalues."],
   ["the point of Col A closest to b", "the point of the column space of Ay closest to b"],
-  ["Expand (4 − λ)(3 − λ) − 2.", "Expand (4 minus lambda ) (3 minus lambda ) minus 2."],
+  ["Expand (4 − λ)(3 − λ) − 2.", "Expand (4 minus lambda) (3 minus lambda) minus 2."],
   ["u − w = (−2, 4)", "u minus w equals (negative 2, 4)"],
   ["A = [[1, 2], [2, −1]]", "Ay equals the matrix with rows 1, 2; and 2, negative 1"],
   ["So Aᵀ(b − Ax̂) = 0.", "So Ay transpose (b minus Ay x hat) equals 0."],
@@ -44,6 +44,26 @@ const cases = [
   ["$q_y$ and $f_{xy}$", "q sub y and f sub x y"],
   ["$\\mathbf{F} = \\langle 2x, -y, 3 \\rangle$", "F equals the vector 2 x, negative y, 3"],
   ["F = ⟨P, Q⟩", "F equals the vector P, Q"],
+  // already called a vector: said once, not "the vector the vector"
+  ["the vector ⟨1, 2⟩ points right", "the vector 1, 2 points right"],
+  ["the vector $\\langle 3, 4 \\rangle$", "the vector 3, 4"],
+  ["The vectors $\\langle 2, 6\\rangle$ and $\\langle 3, -1\\rangle$ are drawn.", "The vectors 2, 6 and 3, negative 1 are drawn."],
+  // a new sentence names the next one again
+  ["That is a vector. Now take ⟨1, 0⟩.", "That is a vector. Now take the vector 1, 0."],
+  // calculus and transforms read as phrases, not command names ("int 0 to the t", "mathscrL", "nabla f")
+  ["$\\int_0^t e^{t-v}\\,e^{2v}\\,dv$", "the integral from 0 to t of e to the t minus v e to the 2 v d v"],
+  ["$\\int_C \\vec F\\cdot d\\vec r$", "the integral over C of F dot d r"],
+  ["$\\oint_C P\\,dx + Q\\,dy$", "the integral around C of P d x plus Q d y"],
+  ["$\\mathcal{L}^{-1}\\{\\frac{1}{s-2}\\}$", "the inverse Laplace transform of 1 over (s minus 2)"],
+  ["$e^{-(t-v)}$", "e to the negative (t minus v)"],
+  ["$\\log_2 n + 1$", "log base 2 of n plus 1"],
+  ["$[2z + z^2]_0^2 = 8$", "(2 z plus z squared) evaluated from 0 to 2 equals 8"],
+  ["$\\nabla\\cdot\\vec F = 0$", "the divergence of F equals 0"],
+  ["$\\sum_{k=1}^{n} k$", "the sum from k equals 1 to n of k"],
+  ["$1 \\le \\dim E_\\lambda$", "1 is at most the dimension of E sub lambda"],
+  ["$\\langle 3\\cos u,\\ 3\\sin u,\\ v\\rangle$", "the vector 3 cosine u, 3 sine u, v"],
+  // TeX's unbraced shorthand for a digit fraction
+  ["$f=\\tfrac12x^2$", "f equals 1 over 2 x squared"],
 ];
 let failed = 0;
 for (const [input, want] of cases) {

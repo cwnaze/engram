@@ -11,12 +11,17 @@
 // spatial motion, dimming of everything not in focus, and a plain dot grid behind it all.
 
 import { placeLabels } from "./label-layout.js";
+import { centerText } from "./textcenter.js";
 
 /* global gsap */
 const W = 1920, H = 1080, FPS = 30;
 const FR = 1 / FPS;
 const DUR = { small: 12 * FR, standard: 20 * FR, big: 34 * FR };
 const STAGGER = 3 * FR;
+// a label's words, chiming as they're said, step up the key from the chime's own note: C D E G A
+// (equal-tempered ratios; engram/sfx.py word_chime is the C)
+const WORD_NOTES = [1, 1.122462, 1.259921, 1.498307, 1.681793];
+const STEP = 0.2; // seconds between the clicks of something built step by step (an array's boxes, a tree's nodes)
 const HALF_HEAD = 3.5; // half an arrowhead's length, in stroke widths (7-wide marker, 10-unit viewBox)
 // Overshoot on everything reads as generated and makes nothing feel heavier than anything else, so
 // the default is a hard ease-out; `spring` is for things that trade places and `snap` for the payoff.
@@ -31,6 +36,18 @@ const el = (tag, attrs = {}, parent) => {
   if (parent) parent.append(n);
   return n;
 };
+// Storyboards mark key words in canvas text with **…**: they're drawn in an accent color, never as asterisks
+const KEY = /(\*\*[^*]+\*\*)/g;
+// TeX as plain text, for an equation update aimed at a text block: common commands become their
+// symbols, braces and the rest of the markup go
+const TEX_SYMBOLS = { cdot: "·", times: "×", le: "≤", leq: "≤", ge: "≥", geq: "≥", ne: "≠", neq: "≠", to: "→", infty: "∞", pi: "π", alpha: "α", beta: "β", lambda: "λ", theta: "θ", sum: "Σ", pm: "±", approx: "≈", log: "log", ln: "ln", sqrt: "√" };
+function plainTex(tex) {
+  return String(tex ?? "")
+    .replace(/\\text\{([^}]*)\}/g, "$1").replace(/\\frac\{([^}]*)\}\{([^}]*)\}/g, "$1/$2")
+    .replace(/\\([A-Za-z]+)/g, (m, w) => TEX_SYMBOLS[w] ?? w).replace(/\^\{?2\}?/g, "²").replace(/\^\{?3\}?/g, "³")
+    .replace(/[{}]/g, "").replace(/\\[,;:!]/g, " ");
+}
+const plainOf = (text) => String(text ?? "").replace(/\*\*([^*]+)\*\*/g, "$1");
 const color = (c) => `var(--m-${COLOR_KEYS.includes(c) ? c : "ink"})`;
 const tint = (c) => (c && c !== "ink" && COLOR_KEYS.includes(c) ? `var(--m-${c}-soft)` : "var(--m-card)");
 // GSAP can't interpolate var(--x) strings (it passes through black), so tweens get real colors.
@@ -39,6 +56,21 @@ const real = (v) => {
   return m ? getComputedStyle(document.documentElement).getPropertyValue(m[1]).trim() || v : v;
 };
 const realAttr = (attrs) => Object.fromEntries(Object.entries(attrs).map(([k, v]) => [k, typeof v === "string" ? real(v) : v]));
+
+// Staging: a new element that takes up space enters at the center of the frame and stays there while
+// it's narrated, then glides to its storyboard spot when the next such element arrives (or something
+// is moved, or the scene ends). Build-time positions stay the storyboard's, since every other action
+// reads them; only the timeline shows the detour.
+const STAGED = new Set(["node", "box", "math", "array", "code", "axes", "plot"]);
+const RIDES = new Set(["node", "box", "text", "math", "term", "array", "code", "line", "axes", "plot", "arrow"]); // offset with a staged group
+const LABEL_GAP = 20; // canvas px of clear space the label solver keeps between labels
+const STAGE_GAP = 36; // how close a staged group may come to the caption band
+
+// Sounds describe what moves: each one's pitch glides with the motion (from, to; 1 = as recorded).
+// Up, growing, arriving and counting up rise; down, shrinking, leaving and counting down fall;
+// sideways and in-place changes stay level.
+const PITCH = { level: [1, 1], arrive: [0.94, 1.08], leave: [1.04, 0.82], up: [0.9, 1.22], down: [1.15, 0.85],
+                grow: [1, 1.25], shrink: [1.1, 0.88], zoomIn: [0.95, 1.1], zoomOut: [1.08, 0.95] };
 
 const GLOW = 0.55; // focus glow strength (it hugs the shape, so it needs more than a box did)
 const DOT_GAP = 48; // background dot grid spacing, in canvas px
@@ -50,6 +82,8 @@ const texCache = new Map();
 function texSvg(tex, size) {
   const MJ = window.MathJax;
   if (!MJ?.tex2svg) return null;
+  // one equation, one size: sizing commands (\Huge\times drew a giant symbol mid-line) are dropped
+  tex = String(tex).replace(/\\(?:tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge)\b\s*/g, "");
   let hit = texCache.get(tex);
   if (!hit) {
     try {
@@ -129,8 +163,12 @@ export class Motion {
     this.glowId = `m-glow-${this.arrowId.slice(8)}`;
     // the region is fixed in the object's own units, not a share of its size: a 50% margin around a
     // small glyph ("0", "=") cut the blur off in a hard-edged box
-    const glow = el("filter", { id: this.glowId, filterUnits: "userSpaceOnUse", x: -1600, y: -1000, width: 3200, height: 2000 }, defs);
-    el("feMorphology", { in: "SourceAlpha", operator: "dilate", radius: 3, result: "grown" }, glow);
+    const glow = this.glowFilter = el("filter", { id: this.glowId, filterUnits: "userSpaceOnUse", x: -1600, y: -1000, width: 3200, height: 2000 }, defs);
+    // grown by blurring and then steepening the edge: the same soft, slightly thickened outline as
+    // a dilate, which WebKit runs slowly enough on the CPU to drop frames
+    el("feGaussianBlur", { in: "SourceAlpha", stdDeviation: 3, result: "spread" }, glow);
+    const grow = el("feComponentTransfer", { in: "spread", result: "grown" }, glow);
+    el("feFuncA", { type: "linear", slope: 4, intercept: 0 }, grow);
     el("feGaussianBlur", { in: "grown", stdDeviation: 6, result: "soft" }, glow);
     el("feFlood", { style: "flood-color: var(--m-glow)", result: "tint" }, glow);
     el("feComposite", { in: "tint", in2: "soft", operator: "in", result: "lit" }, glow);
@@ -139,6 +177,10 @@ export class Motion {
     el("feComposite", { in: "lit", in2: "SourceAlpha", operator: "out" }, glow);
     const dots = el("pattern", { id: this.dotsId, width: DOT_GAP, height: DOT_GAP, patternUnits: "userSpaceOnUse" }, defs);
     el("circle", { cx: DOT_GAP / 2, cy: DOT_GAP / 2, r: 2.4, fill: "var(--m-dot)" }, dots);
+    // a theme's ground texture: graph-paper lines (Blueprint) or ruled lines (Notebook), transparent
+    // unless the theme colors them
+    el("path", { d: `M0,0.5 H${DOT_GAP} M0.5,0 V${DOT_GAP}`, fill: "none", stroke: "var(--m-grid, transparent)", "stroke-width": 1.5 }, dots);
+    el("path", { d: `M0,${DOT_GAP - 1} H${DOT_GAP}`, fill: "none", stroke: "var(--m-rule, transparent)", "stroke-width": 2 }, dots);
     this.defs = defs;
     this.markers = new Map();
     this.measure = document.createElement("div");
@@ -165,6 +207,12 @@ export class Motion {
     this.labels = [];
     this.focused = new Set();
     this.events = [];
+    this.floating = []; // staged groups: {scene, dx, dy, parts: Set}, offset from their storyboard spots
+    // storyboard actions the engine couldn't show, with why: the player logs them and the export
+    // lists them, so a mismatch between the narration and the picture is never silent
+    this.warnings = [];
+    this._quiet = new WeakSet(); // adds whose sounds come from their spoken reveal instead
+    this.camAimed = false; // a camera action zoomed or panned onto something: the scene's center isn't the screen's
     this.scene = 0;
     this.applyCam();
     this._tick = () => this.sync();
@@ -188,8 +236,11 @@ export class Motion {
     for (const layer of [this.edgesLayer, this.objLayer, this.fxLayer, this.overlay]) layer.replaceChildren();
     this.objs.clear();
     this.labels.length = 0;
-    this.focused.clear();
+    this.focused.clear(); this.focusIds = [];
     this.events = [];
+    this.floating = [];
+    this.camAimed = false;
+    this.warnings = [];
     this.scene = 0;
     Object.assign(this.cam, { x: W / 2, y: H / 2, s: 1 });
     this.applyCam();
@@ -201,6 +252,13 @@ export class Motion {
     const o = this.objs.get(id);
     if (!o) return null;
     return { x: gsap.getProperty(o.g, "x"), y: gsap.getProperty(o.g, "y") };
+  }
+
+  // pos(id) for a tween that reads it when it starts, falling back to `o` itself: the timeline is
+  // built for a whole scene before it plays, so a later action may have removed the id by then
+  // ("Cannot read properties of null (reading 'x')")
+  _posOr(id, o) {
+    return this.pos(id) || { x: gsap.getProperty(o.g, "x"), y: gsap.getProperty(o.g, "y") };
   }
 
   toWorld(x, y) {
@@ -216,9 +274,10 @@ export class Motion {
     }
     this._placeTags();
     const view = this.svg.getScreenCTM();
+    // labels keep LABEL_GAP of clear space between them (8 px let them all but touch: the frame read as cluttered)
     if (view && view.a > 0) placeLabels(this.labels, {
       left: view.e, top: view.f, right: view.e + W * view.a, bottom: view.f + H * view.d,
-    }, 8 * view.a);
+    }, LABEL_GAP * view.a);
   }
 
   // A node's or box's tag goes on the side no line touches. Below is the default; when an edge or
@@ -283,6 +342,70 @@ export class Motion {
     if (e.label) { e.label.setAttribute("x", cx + nx * 40); e.label.setAttribute("y", cy + ny * 40 + 10); }
   }
 
+  // Slide a pointer to a new target. The pointer moving on from lit cells to one outside them lets
+  // go of those cells: the check they were singled out for is over (two boxes stayed lit while i
+  // slid on past them). Anything else that's lit stays lit. A ghost slot it leaves fades away.
+  _movePointer(tl, p, target, t) {
+    const st = p;
+    const from = p.at ?? p.target; // where it points as the timeline is built (st.target changes as it plays)
+    p.at = target;
+    tl.call(() => { st.prev = st.target; st.target = target; st.k = 0; }, null, t);
+    tl.to(st, { k: 1, duration: DUR.standard, ease: EASE.move }, t);
+    const cell = /^(.*)\[\d+\]$/;
+    const lit = (this.focusIds || []).filter((id) => cell.test(id));
+    if (lit.includes(from) && !lit.includes(target) && cell.exec(target)?.[1] === cell.exec(from)?.[1]) {
+      const rest = this.focusIds.filter((id) => !lit.includes(id));
+      this._focus(tl, rest, t);
+    }
+    // reading code: the highlight goes along to the line the pointer moves to, so the lit line and
+    // the pointed line are always the same one
+    const line = /^(.*):\d+$/;
+    if (this.objs.get(target)?.isLine && (this.focusIds || []).includes(from) && line.exec(from)?.[1] === line.exec(target)?.[1]) {
+      this._focus(tl, this.focusIds.map((id) => (id === from ? target : id)), t);
+    }
+    const ghost = this.objs.get(from);
+    if (ghost?.ghost && ![...this.objs.values()].some((q) => q.type === "pointer" && !q.removed && q !== p && q.at === from)) {
+      tl.to(ghost.inner, { opacity: 0, duration: DUR.small, ease: "power1.in" }, t + DUR.standard * 0.5);
+    }
+  }
+
+  // A slot just past either end of an array ("a[8]" of an 8-box array), for a pointer that goes off
+  // the end: an empty dashed box in line with the real ones, there only while something points at it
+  // (an index out of bounds made visible). Nothing for a target that isn't an array slot.
+  _slotPast(tl, target, t) {
+    const m = /^(.*)\[(-?\d+)\]$/.exec(String(target || ""));
+    const arr = m && this.objs.get(m[1]);
+    if (!arr || arr.type !== "array" || arr.removed) return;
+    const i = Number(m[2]), n = arr.slots.length;
+    if (i >= 0 && i < n) return;
+    let g = this.objs.get(target);
+    if (!g) {
+      const step = arr.cell + 14, end = i < 0 ? arr.slots[0] : arr.slots[n - 1], k = i < 0 ? i : i - (n - 1);
+      g = this.create({ type: "box", id: target, x: arr.spec.x, y: arr.spec.y, w: arr.cell, h: arr.h, label: "", color: "muted", tag: String(i) })[0];
+      g.ghost = true;
+      g.shape.setAttribute("stroke-dasharray", "14 10");
+      g.shape.setAttribute("fill-opacity", "0");
+      g.shape.removeAttribute("pathLength");
+      gsap.set(g.inner, { opacity: 0, scale: 1 });
+      // placed beside the array's end slot as it is when the pointer gets there (the array may have moved)
+      tl.call(() => { const e = this.pos(end); if (e) gsap.set(g.g, { x: e.x + k * step, y: e.y }); }, null, t);
+    }
+    tl.to(g.inner, { opacity: 0.75, duration: DUR.small, ease: "power1.out" }, t);
+  }
+
+  // A pointer's shape for where it sits: above or below a box (pointing down or up at it), or at the
+  // left of a line of code, pointing right at the line with its label before it, so it marks the
+  // line being read instead of covering the one above it.
+  _shapePointer(p, mode) {
+    if (p.mode === mode || !p.arrow) return;
+    p.mode = mode;
+    const side = mode === "side";
+    p.arrow.setAttribute("d", side ? "M-30,-15 L-30,15 L-4,0 z" : mode === "top" ? "M-16,-6 L16,-6 L0,14 z" : "M-16,6 L16,6 L0,-14 z");
+    p.text.setAttribute("text-anchor", side ? "end" : "middle");
+    p.text.setAttribute("x", side ? -42 : 0);
+    p.text.setAttribute("y", side ? 0 : mode === "top" ? -34 : 34);
+  }
+
   _syncPointer(p) {
     const a = this.pos(p.prev || p.target), b = this.pos(p.target);
     // a pointer at something that doesn't exist would sit unplaced at the world origin (the
@@ -291,7 +414,17 @@ export class Motion {
     if (!a || !b) return;
     const k = p.k ?? 1;
     const T = this.objs.get(p.target);
-    const off = ((T?.h || T?.r * 2 || 100) / 2 + 30) * (p.side === "bottom" ? 1 : -1);
+    if (T?.isLine) { // a line of code: at its left edge, level with it, sliding line to line
+      this._shapePointer(p, "side");
+      gsap.set(p.g, { x: a.x + (b.x - a.x) * k - T.w / 2 - 22, y: a.y + (b.y - a.y) * k });
+      return;
+    }
+    this._shapePointer(p, p.side === "bottom" ? "bottom" : "top");
+    // the tip stays clear of the target's edge (and of its focus pulse, which grows it a little)
+    // pointers at the same target stack, so their labels don't overprint (i and j on one box)
+    const below = [...this.objs.values()].filter((q) => q.type === "pointer" && !q.removed && q !== p && q.target === p.target && (q.side === "bottom") === (p.side === "bottom"));
+    const stack = below.filter((q) => q.made < p.made).length;
+    const off = ((T?.h || T?.r * 2 || 100) / 2 + 44 + stack * 84) * (p.side === "bottom" ? 1 : -1);
     gsap.set(p.g, { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k + off });
   }
 
@@ -317,9 +450,20 @@ export class Motion {
   _weight(w) { return this.lightType ? (w >= 750 ? 500 : 400) : w; }
 
   _label(parent, text, size, fill = "var(--m-ink)", weight = 650, font = "var(--m-font)") {
-    const t = el("text", { "text-anchor": "middle", "dominant-baseline": "central", fill, style: `font: ${this._weight(weight)} ${size}px ${font}` }, parent);
-    t.textContent = text ?? "";
-    return t;
+    const t = el("text", { "text-anchor": "middle", fill, style: `font: ${this._weight(weight)} ${size}px ${font}` }, parent);
+    this._rich(t, text);
+    return centerText(t, size); // the same middle in Safari, Chrome and Firefox (textcenter.js)
+  }
+
+  // Set a text element's words, with **key words** as accent-colored spans.
+  _rich(t, text) {
+    const parts = String(text ?? "").split(KEY).filter(Boolean);
+    if (!/\*\*[^*]+\*\*/.test(String(text ?? ""))) { t.textContent = plainOf(text); return; }
+    t.replaceChildren();
+    for (const p of parts) {
+      const key = /^\*\*[^*]+\*\*$/.test(p);
+      el("tspan", key ? { fill: color(t.dataset.accent || "c2") } : {}, t).textContent = key ? p.slice(2, -2) : p;
+    }
   }
 
   // A label floating on the canvas (not inside a box or node) gets a knockout outline in the
@@ -334,6 +478,9 @@ export class Motion {
     const below = (o.h || o.r * 2 || 80) / 2 + 34;
     o.tagEl = this._free(this._label(o.inner, text, TEXT.S * 0.82, "var(--m-muted)", 600));
     o.tagEl.setAttribute("y", below);
+    // the glow is a copy of the whole object (_halo): the small tag under it is left out of that
+    // copy (the variable is 0 inside the halo), or the glow smeared it into a blur
+    o.tagEl.style.opacity = "var(--m-tag-shown, 1)";
     this._trackLabel(o.tagEl, 2);
   }
 
@@ -356,9 +503,57 @@ export class Motion {
   // The focus mark: a soft glow in the object's own shape (shown at GLOW opacity), not a ring or a
   // box around it. It's a live copy of the object, laid over it with the object cut out, so it
   // follows every scale, move, and text change without being resized.
+  //
+  // Each glow has its own copy of the filter, its region fitted to the object when the glow comes
+  // on (_fitGlow). One shared region big enough for anything (3200 x 2000) made Safari blur a
+  // canvas that size, doubled on a Retina screen, for every glowing object on every frame that
+  // anything moved: the video stuttered whenever something was in focus. A hidden glow is
+  // visibility: hidden (GSAP's autoAlpha), not just transparent, so it isn't drawn at all, and it
+  // only points at its object while it shows (_syncHalo): WebKit rebuilds a <use>'s copy whenever
+  // the original changes, so 24 array cells entering at once each rebuilt an invisible copy too.
   _halo(o) {
     if (!o.inner.id) o.inner.id = `m-in-${Math.random().toString(36).slice(2, 9)}`;
-    o.halo = el("use", { href: `#${o.inner.id}`, filter: `url(#${this.glowId})`, opacity: 0, class: "m-halo" }, o.g);
+    const f = this.glowFilter.cloneNode(true);
+    f.id = `${o.inner.id}-glow`;
+    this.defs.append(f);
+    o.glowFilter = f;
+    o.halo = el("use", { filter: `url(#${f.id})`, opacity: 0, class: "m-halo", style: "--m-tag-shown: 0; visibility: hidden" }, o.g);
+    o.haloRef = `#${o.inner.id}`;
+  }
+
+  // A glow copies its object only while it's showing.
+  _syncHalo(o) {
+    const h = o.halo;
+    if (!h) return;
+    const on = h.style.visibility !== "hidden" && Number(gsap.getProperty(h, "opacity")) > 0;
+    if (on && !h.hasAttribute("href")) h.setAttribute("href", o.haloRef);
+    else if (!on && h.hasAttribute("href")) h.removeAttribute("href");
+  }
+
+  // Fit a glow's filter region to its object as drawn now, with room for the blur and for the
+  // object to swell a little while it's lit (a pulse, a payoff lift).
+  _fitGlow(o) {
+    const f = o.glowFilter, host = o.halo?.parentNode;
+    if (!f || !host) return;
+    let r;
+    try { r = o.inner.getBBox(); } catch { return; }
+    const into = host.getScreenCTM?.(), from = o.inner.getScreenCTM?.();
+    if (!into || !from || !r.width && !r.height) return;
+    const M = into.inverse().multiply(from);
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const [x, y] of [[r.x, r.y], [r.x + r.width, r.y], [r.x, r.y + r.height], [r.x + r.width, r.y + r.height]]) {
+      const q = new DOMPoint(x, y).matrixTransform(M);
+      x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); y0 = Math.min(y0, q.y); y1 = Math.max(y1, q.y);
+    }
+    const pad = 36 + 0.12 * Math.max(x1 - x0, y1 - y0);
+    f.setAttribute("x", x0 - pad); f.setAttribute("y", y0 - pad);
+    f.setAttribute("width", x1 - x0 + 2 * pad); f.setAttribute("height", y1 - y0 + 2 * pad);
+  }
+
+  // Bring a glow up (or down) to `to`, fitting its region as it starts.
+  _glowTo(tl, o, to, t, duration = 9 * FR) {
+    const sync = () => this._syncHalo(o);
+    tl.to(o.halo, { autoAlpha: to, duration, ease: "power2.out", onStart: to > 0 ? () => { this._fitGlow(o); sync(); } : sync, onUpdate: sync, onComplete: sync, onReverseComplete: sync }, t);
   }
 
   // Plane coordinates -> scene pixels for anything placed "on" an axes object: x, y (and x1…y2)
@@ -379,6 +574,12 @@ export class Motion {
   create(spec) {
     spec = this._onAxes(spec);
     if (!spec || !spec.id || !spec.type) return [];
+    // A name from an earlier scene is a new object here: storyboards reuse short names ("t1", "cap")
+    // scene to scene, and taking the old one ("31 years", parked in scene 1) left the new text unmade.
+    // The old one and its parts (an array's boxes and values, an equation's terms) step aside under
+    // other keys and stay where they were, in their own scene.
+    const prior = this.objs.get(spec.id);
+    if (prior && !prior.removed && prior.scene !== this.scene && spec.type !== "treeref") this._retire(spec.id);
     const existing = this.objs.get(spec.id);
     if (existing && !existing.removed) return [existing];
     if (existing) this.objs.set(`${spec.id}~${Math.random().toString(36).slice(2, 7)}`, existing); // keep syncing the ghost
@@ -388,9 +589,11 @@ export class Motion {
       case "node": {
         const o = this._base(spec, p);
         o.r = spec.r || 58;
+        // a point plotted on axes is at least big enough to see land (a 10 px dot vanished into the grid)
+        if (spec.on != null) o.r = Math.max(o.r, 14);
         // a point-sized node is a solid dot in its color; a ring that small reads as a hole
         const dot = o.dot = o.r <= 18 && !spec.label;
-        o.shape = el("circle", { r: o.r, fill: dot ? color(c || "ink") : tint(c), stroke: color(c || "ink"), "stroke-width": dot ? 0 : 5 }, o.inner);
+        o.shape = el("circle", { r: o.r, fill: dot ? color(c || "ink") : tint(c), stroke: color(c || "ink"), "stroke-width": dot ? 0 : 5, pathLength: 1 }, o.inner);
         this._halo(o, "circle");
         o.text = this._label(o.inner, spec.label, Math.round(o.r * 0.8));
         this._trackLabel(o.text, 0);
@@ -400,7 +603,7 @@ export class Motion {
       case "box": {
         const o = this._base(spec, p);
         o.w = spec.w || 170; o.h = spec.h || 120;
-        o.shape = el("rect", { x: -o.w / 2, y: -o.h / 2, width: o.w, height: o.h, rx: 18, fill: tint(c), stroke: color(c || "ink"), "stroke-width": 5 }, o.inner);
+        o.shape = el("rect", { x: -o.w / 2, y: -o.h / 2, width: o.w, height: o.h, rx: 18, fill: tint(c), stroke: color(c || "ink"), "stroke-width": 5, pathLength: 1 }, o.inner);
         this._halo(o, "rect");
         o.text = this._label(o.inner, spec.label, Math.min(TEXT.M, o.h * 0.5));
         this._trackLabel(o.text, 0);
@@ -410,8 +613,13 @@ export class Motion {
       case "text":
       case "title": {
         const o = this._base(spec, p);
-        const size = TEXT[spec.size] || (spec.type === "title" ? TEXT.XL : TEXT.M);
-        const words = String(spec.text || "").split(/\s+/).filter(Boolean);
+        const size = spec.px || TEXT[spec.size] || (spec.type === "title" ? TEXT.XL : TEXT.M);
+        // words, each marked when it's inside a **key** run (a run can span several words)
+        const marked = String(spec.text || "").split(KEY).filter(Boolean).flatMap((p) => {
+          const key = /^\*\*[^*]+\*\*$/.test(p);
+          return (key ? p.slice(2, -2) : p).split(/\s+/).filter(Boolean).map((w) => ({ w, key }));
+        });
+        const words = marked.map((m) => m.w);
         o.words = [];
         // kinetic titles animate word by word; labels as a single unit
         const group = el("g", {}, o.inner);
@@ -419,7 +627,8 @@ export class Motion {
         const widths = words.map((w) => this._textWidth(w, size, spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)"));
         const space = size * 0.3, total = widths.reduce((a, b) => a + b, 0) + space * (words.length - 1);
         words.forEach((w, i) => {
-          const t = this._free(this._label(group, w, size, color(c || "ink"), spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)"));
+          const t = this._free(this._label(group, w, size, color(marked[i].key ? spec.accent || "c2" : c || "ink"), spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)"));
+          if (spec.accent) t.dataset.accent = spec.accent;
           t.setAttribute("x", -total / 2 + cursor + widths[i] / 2);
           cursor += widths[i] + space;
           o.words.push(t);
@@ -435,14 +644,11 @@ export class Motion {
         // muted, with its **key words** in an accent color
         const o = this._base(spec, p);
         const size = TEXT[spec.size] || TEXT.S;
-        const parts = String(spec.text || "").split(/(\*\*[^*]+\*\*)/g).filter(Boolean);
-        const plain = parts.map((s) => s.replace(/^\*\*|\*\*$/g, "")).join("");
-        const t = this._free(el("text", { "text-anchor": "middle", "dominant-baseline": "central", fill: color(c || "muted"),
-          style: `font: italic ${this._weight(500)} ${size}px var(--m-font)` }, o.inner));
-        for (const s of parts) {
-          const key = /^\*\*.*\*\*$/.test(s);
-          el("tspan", key ? { fill: color(spec.accent || "c2") } : {}, t).textContent = key ? s.slice(2, -2) : s;
-        }
+        const plain = plainOf(spec.text);
+        const t = this._free(centerText(el("text", { "text-anchor": "middle", fill: color(c || "muted"),
+          style: `font: italic ${this._weight(500)} ${size}px var(--m-font)` }, o.inner), size));
+        t.dataset.accent = spec.accent || "c2";
+        this._rich(t, spec.text);
         o.words = [t];
         this._trackLabel(t, 1);
         o.w = this._textWidth(plain, size, 500, "var(--m-font)", true) + 30; o.h = size * 1.3;
@@ -462,15 +668,24 @@ export class Motion {
       case "array": {
         const o = this._base(spec, p);
         o.c = { ...p };
-        const n = (spec.values || []).length, cell = spec.cell || 124, gap = 14;
-        o.w = n * cell + (n - 1) * gap; o.h = cell; o.slots = []; o.vals = [];
+        // a value too wide for a square box ("cop3530"): the boxes widen a little (at most a quarter,
+        // so the row doesn't run into what the storyboard placed beside it) and the values shrink the
+        // rest of the way, so nothing spills out
+        const n = (spec.values || []).length, gap = 14, high = spec.cell || 124;
+        const widest = Math.max(0, ...(spec.values || []).map((v) => this._textWidth(String(v), TEXT.M)));
+        const cell = Math.min(Math.round(high * 1.25), Math.max(high, Math.ceil(widest + 36)));
+        const valuePx = widest + 36 > cell ? Math.max(26, Math.floor(TEXT.M * (cell - 30) / widest)) : null;
+        o.w = n * cell + (n - 1) * gap; o.h = high; o.slots = []; o.vals = [];
         o.cell = cell;
         this._halo(o, "rect");
         const made = [o];
         (spec.values || []).forEach((v, i) => {
           const sx = spec.x - o.w / 2 + cell / 2 + i * (cell + gap);
-          const slot = this.create({ type: "box", id: `${spec.id}[${i}]`, x: sx, y: spec.y, w: cell, h: cell, label: "", color: spec.color, tag: spec.indices === false ? "" : String(i) })[0];
-          const val = this.create({ type: "text", id: `${spec.id}#${i}`, x: sx, y: spec.y, text: String(v), size: "M" })[0];
+          const slot = this.create({ type: "box", id: `${spec.id}[${i}]`, x: sx, y: spec.y, w: cell, h: high, label: "", color: spec.color, tag: spec.indices === false ? "" : String(i) })[0];
+          const val = this.create({ type: "text", id: `${spec.id}#${i}`, x: sx, y: spec.y, text: String(v), size: "M", px: valuePx })[0];
+          // a value sits on its box, not on the background: no knockout outline (in the background
+          // color, it drew a dark smudge around each digit that made it look off-center)
+          val.words.forEach((w) => w.classList.remove("m-free"));
           o.slots.push(slot.id); o.vals.push(val.id);
           made.push(slot, val);
         });
@@ -510,12 +725,13 @@ export class Motion {
         const g = el("g", { class: "m-obj m-pointer", "data-id": spec.id }, this.objLayer);
         const inner = el("g", { class: "m-inner" }, g);
         const up = spec.side !== "bottom";
-        el("path", { d: up ? "M-16,-6 L16,-6 L0,14 z" : "M-16,6 L16,6 L0,-14 z", fill: color(c || "c2") }, inner);
+        const arrow = el("path", { d: up ? "M-16,-6 L16,-6 L0,14 z" : "M-16,6 L16,6 L0,-14 z", fill: color(c || "c2") }, inner);
         const t = this._free(this._label(inner, spec.label || spec.id, TEXT.S * 0.85, color(c || "c2"), 750));
         this._trackLabel(t, 2);
         t.setAttribute("y", up ? -34 : 34);
         gsap.set(inner, { scale: 0, opacity: 0, transformOrigin: "50% 50%" });
-        const o = { id: spec.id, type: "pointer", spec, g, inner, target: spec.target, side: spec.side, k: 1, w: 60, h: 60, scene: this.scene };
+        // its label is its text, so a morph can rename it ("index 0" becomes "i" when it turns into a loop variable)
+        const o = { id: spec.id, type: "pointer", spec, g, inner, arrow, text: t, target: spec.target, side: spec.side, k: 1, w: 60, h: 60, scene: this.scene, made: this.objs.size, mode: up ? "top" : "bottom" };
         this.objs.set(spec.id, o);
         this._syncPointer(o);
         return [o];
@@ -547,7 +763,13 @@ export class Motion {
         const xl = this._free(this._label(g, lx, TEXT.S, color("ink"), 700)); xl.setAttribute("x", xb * u + 62); xl.setAttribute("y", 0);
         const yl = this._free(this._label(g, ly, TEXT.S, color("ink"), 700)); yl.setAttribute("x", 0); yl.setAttribute("y", -yb * u - 58);
         for (const label of g.querySelectorAll("text")) this._trackLabel(label, 2);
+        // where its own axis names sit (storyboard coordinates), so a storyboard label that names the
+        // same axis beside it ("x: across") can take its place (see _dedupeAxisLabels)
+        o.axisNames = [[xl, String(lx), spec.x + xb * u + 62, spec.y], [yl, String(ly), spec.x, spec.y - yb * u - 58]];
         o.w = (xb - xa) * u; o.h = (yb - ya) * u;
+        // its position is the origin, not its middle: the footprint (_home) comes from the ranges,
+        // with room for the tick numbers and axis names
+        o.span = { x0: xa * u - 50, x1: xb * u + 90, y0: -yb * u - 80, y1: -ya * u + 50 };
         return [o];
       }
       case "plot": {
@@ -561,6 +783,9 @@ export class Motion {
         const [axx, ay0] = o.map(Math.min(Math.max(0, x0), x1), y0), [, ay1] = o.map(0, y1);
         el("line", { x1: ax0, y1: ay, x2: ax1, y2: ay, stroke: "var(--m-muted)", "stroke-width": 4 }, o.inner);
         el("line", { x1: axx, y1: ay0, x2: axx, y2: ay1, stroke: "var(--m-muted)", "stroke-width": 4 }, o.inner);
+        // past the top or bottom of the chart the curve runs on along the edge, dashed, thin, and
+        // gray: drawn solid in the curve's color it read as part of the curve (n² seemed to go flat)
+        o.over = el("path", { fill: "none", stroke: "var(--m-muted)", "stroke-width": 4, "stroke-dasharray": "14 12", "stroke-linecap": "round", opacity: 0.6 }, o.inner);
         o.curve = el("path", { fill: "none", stroke: color(c || "c1"), "stroke-width": 7, "stroke-linecap": "round", "stroke-linejoin": "round" }, o.inner);
         this._halo(o, "rect");
         this._drawPlot(o);
@@ -582,7 +807,7 @@ export class Motion {
           const lo = this._base({ id: `${spec.id}:${i + 1}`, type: "line" }, { x: p.x, y: p.y + ly });
           lo.w = o.w - 20; lo.h = size * 1.4;
           this._halo(lo, "rect");
-          const t = el("text", { x: -o.w / 2 + 30 - 0, y: 0, "dominant-baseline": "central", fill: "var(--m-code-ink)", style: `font: 500 ${size}px var(--m-mono); white-space: pre` }, lo.inner);
+          const t = centerText(el("text", { x: -o.w / 2 + 30 - 0, y: 0, fill: "var(--m-code-ink)", style: `font: 500 ${size}px var(--m-mono); white-space: pre` }, lo.inner), size);
           t.textContent = line;
           t.setAttribute("x", -lo.w / 2 + 20);
           this._trackLabel(t, 0, o);
@@ -600,6 +825,7 @@ export class Motion {
 
   _textWidth(text, size, weight = 650, font = "var(--m-font)", italic = false) {
     this.measure.style.font = `${italic ? "italic " : ""}${this._weight(weight)} ${size}px ${getComputedStyle(this.svg).getPropertyValue(font.slice(4, -1)) || "sans-serif"}`;
+    text = plainOf(text);
     this.measure.textContent = text;
     return this.measure.getBoundingClientRect().width || text.length * size * 0.55;
   }
@@ -618,13 +844,22 @@ export class Motion {
   // Lay math terms out left to right around the equation's center. Existing terms keep their
   // element and glide to their new slot; new terms are created hidden and enter on the action.
   _mathLayout(o, terms, initial) {
-    // no gap where a term starts with punctuation that hugs the term before it (", y = 3", ")")
-    const gaps = terms.map((t, i) => (i === 0 || /^\s*(?:[,;.:!)\]]|\\[})]|\\right)/.test(t.tex) ? 0 : o.size * 0.22));
+    terms = spaceOps(terms);
+    // no gap where a term starts with punctuation that hugs the term before it (", y = 3", ")"), or
+    // where TeX itself spaces the operator between them (spaceOps)
+    const gaps = terms.map((t, i) => (i === 0 || t.tight || /^\s*(?:[,;.:!)\]]|\\[})]|\\right)/.test(t.tex) ? 0 : o.size * 0.22));
     const sizes = terms.map((t) => this._mathWidth(t.tex, o.size));
-    const total = sizes.reduce((a, s) => a + s.w, 0) + gaps.reduce((a, g) => a + g, 0);
-    const base = this.pos(o.id) || { x: 0, y: 0 };
+    const wide = sizes.reduce((a, s) => a + s.w, 0) + gaps.reduce((a, g) => a + g, 0);
+    // an equation wider than the frame is scaled down to fit (a long sum ran off both edges)
+    const fit = Math.min(1, (W - 200) / Math.max(1, wide));
+    sizes.forEach((s) => { s.w *= fit; }); gaps.forEach((g, i) => { gaps[i] = g * fit; });
+    const total = wide * fit;
+    // where the equation stands now: after a move its build-time position is still the old one (a
+    // term added after it came over from another scene was laid out back there, off screen)
+    const base = o.home || this.pos(o.id) || { x: 0, y: 0 };
     let cx = -total / 2;
     const plan = [];
+    plan.fit = fit;
     terms.forEach((t, i) => {
       const tid = `${o.id}.${t.id}`;
       cx += gaps[i];
@@ -637,6 +872,8 @@ export class Motion {
       if (!fresh && term.tex !== t.tex) plan.retex = (plan.retex || []).concat([{ term, tex: t.tex, color: t.color, size: sizes[i] }]);
       if (fresh) {
         term = this._base({ id: tid, type: "term" }, { x, y });
+        gsap.set(term.g, { scale: fit }); // the whole equation shrinks together to fit the frame
+        term.fit = fit;
         term.tex = t.tex;
         term.w = sizes[i].w; term.h = sizes[i].h;
         const m = texSvg(t.tex, o.size);
@@ -674,15 +911,27 @@ export class Motion {
 
   _drawPlot(o) {
     const [x0, x1] = o.spec.x_range || [-5, 5], [y0, y1] = o.spec.y_range || [-5, 5];
-    let d = "", pen = false;
+    let d = "", over = "", pen = false, offPen = false, last = null;
+    const pt = (px, py) => `${px.toFixed(1)},${py.toFixed(1)}`;
     for (let i = 0; i <= 240; i++) {
       const x = x0 + ((x1 - x0) * i) / 240, y = o.fn(x, o.params);
-      if (!Number.isFinite(y) || y < y0 - (y1 - y0) || y > y1 + (y1 - y0)) { pen = false; continue; }
-      const [px, py] = o.map(x, Math.max(y0 - 0.02 * (y1 - y0), Math.min(y1 + 0.02 * (y1 - y0), y)));
-      d += `${pen ? "L" : "M"}${px.toFixed(1)},${py.toFixed(1)}`;
-      pen = true;
+      if (!Number.isFinite(y) || y < y0 - (y1 - y0) || y > y1 + (y1 - y0)) { pen = offPen = false; last = null; continue; }
+      const out = y > y1 || y < y0;
+      const [px, py] = o.map(x, Math.max(y0, Math.min(y1, y)));
+      if (out) {
+        if (pen) d += `L${pt(px, py)}`; // the curve reaches the edge, and the dashes take over from there
+        over += `${offPen ? "L" : "M"}${pt(px, py)}`;
+        pen = false; offPen = true;
+      } else {
+        if (offPen && last) d += `M${pt(...last)}`; // back on the chart: the curve picks up at the edge
+        if (offPen) over += `L${pt(px, py)}`;
+        d += `${pen || (offPen && last) ? "L" : "M"}${pt(px, py)}`;
+        pen = true; offPen = false;
+      }
+      last = [px, py];
     }
     o.curve.setAttribute("d", d);
+    o.over?.setAttribute("d", over);
   }
 
   _treeLayout(spec) {
@@ -715,9 +964,17 @@ export class Motion {
 
   _enter(tl, objs, t, big = false) {
     objs = objs.filter((o) => o && o.type !== "treeref");
-    let k = 0;
+    // an array builds box by box and a tree node by node, slow enough that each is its own step (and
+    // its own click); a box's value lands with its box; everything else lands in a quick stagger
+    const nodes = objs.filter((o) => o.type === "node").length;
+    const listed = listOf(objs);
+    let next = t;
     for (const o of objs) {
-      const at = t + k * STAGGER;
+      const value = /^(.*)#(\d+)$/.exec(o.id);
+      const stepped = /\[\d+\]$/.test(o.id) || (o.type === "node" && nodes >= 3) || listed.has(o);
+      const at = value ? (this.objs.get(`${value[1]}[${value[2]}]`)?.enterAt ?? next) : next;
+      o.enterAt = at;
+      if (!value) next = at + (stepped ? STEP : STAGGER);
       if (o.type === "edge" || o.type === "arrow") {
         // the arrowhead is a marker, which the dash doesn't hide: the path stays invisible until it draws
         tl.fromTo(o.path, { opacity: 0 }, { opacity: 1, duration: FR, immediateRender: false }, at + STAGGER);
@@ -729,12 +986,38 @@ export class Motion {
         tl.set(o.inner, { opacity: 1, scale: 1 }, at);
         o.words.forEach((w, i) => tl.fromTo(w, { opacity: 0, y: 44, transformOrigin: "50% 50%" },
           { opacity: 1, y: 0, duration: big ? DUR.big * 0.8 : DUR.standard, ease: EASE.enter, immediateRender: false }, at + i * STAGGER * 1.4));
+        o.enterEnd = at + (o.words.length - 1) * STAGGER * 1.4 + (big ? DUR.big * 0.8 : DUR.standard); o.enterTl = tl;
+      } else if (o.shape && !o.dot && (o.type === "box" || o.type === "node")) {
+        // traced, then filled: the outline draws itself around, the fill washes in behind it and the
+        // label settles last, so the eye follows the shape being made rather than a pop
+        const d = big ? DUR.big : DUR.standard;
+        const rest = [...o.inner.children].filter((x) => x !== o.shape);
+        tl.fromTo(o.inner, { scale: 0.94, opacity: 1 }, { scale: 1, opacity: 1, duration: d, ease: EASE.enter, immediateRender: false }, at);
+        tl.set(o.shape, { attr: { "stroke-dasharray": 1, "fill-opacity": 0 } }, at);
+        rest.forEach((x) => { const was = Number(gsap.getProperty(x, "opacity")) || 1; tl.set(x, { opacity: 0 }, at);
+          tl.to(x, { opacity: was, duration: DUR.small, ease: "power1.out" }, at + d * 0.55); });
+        tl.fromTo(o.shape, { attr: { "stroke-dashoffset": 1 } }, { attr: { "stroke-dashoffset": 0 }, duration: d * 0.8, ease: "power2.inOut", immediateRender: false }, at);
+        tl.fromTo(o.shape, { attr: { "fill-opacity": 0 } }, { attr: { "fill-opacity": 1 }, duration: d * 0.6, ease: "power1.out", immediateRender: false }, at + d * 0.45);
+        tl.set(o.shape, { attr: { "stroke-dasharray": "none" } }, at + d * 0.8); // solid again: later strokes and highlights aren't dashed
+        o.enterEnd = at + d; o.enterTl = tl;
       } else {
         tl.fromTo(o.inner, { scale: 0.6, opacity: 0 }, { scale: 1, opacity: 1, duration: big ? DUR.big * 0.7 : DUR.standard, ease: EASE.enter, immediateRender: false }, at);
+        if (o.dot && o.spec?.on != null) this._ripple(tl, o, at);
+        o.enterEnd = at + (big ? DUR.big * 0.7 : DUR.standard); o.enterTl = tl;
       }
-      k++;
     }
-    return t + k * STAGGER + DUR.standard;
+    return next + DUR.standard;
+  }
+
+  // A plotted point lands with one ring spreading out from it and fading, so the eye finds it on the
+  // graph the moment the narration names it (a dot just fading in was easy to miss).
+  _ripple(tl, o, t) {
+    const ring = el("circle", { r: o.r, fill: "none", stroke: o.shape.getAttribute("fill"), "stroke-width": 4, opacity: 0 }, this.fxLayer);
+    tl.call(() => { const p = this.pos(o.id); if (p) ring.setAttribute("transform", `translate(${p.x},${p.y})`); }, null, t);
+    tl.set(ring, { opacity: 0.7 }, t);
+    tl.fromTo(ring, { attr: { r: o.r } }, { attr: { r: o.r * 3.2 }, duration: 0.6, ease: "power2.out", immediateRender: false }, t);
+    tl.to(ring, { opacity: 0, duration: 0.6, ease: "power1.in" }, t);
+    o.marks = [...(o.marks || []), ring];
   }
 
   // Travel along an arc and land (a spring for swaps). The start is read when the tween starts.
@@ -762,11 +1045,92 @@ export class Motion {
     return t + dur;
   }
 
+  // One thing becoming another (an exit and an add on the same word): the new one starts where the
+  // old one is, at its size, and travels and grows into its own place while the old one travels
+  // with it and dissolves, a single transform rather than a leaving and an arrival. Returns when
+  // it's done.
+  _grow(tl, from, to, t) {
+    if (!from || !to) return 0;
+    const d = DUR.standard * 1.4;
+    const size = (o) => [o.w || (o.r ? o.r * 2 : 120), o.h || (o.r ? o.r * 2 : 80)];
+    const [fw, fh] = size(from), [tw, th] = size(to);
+    const k = Math.max(0.35, Math.min(2.5, Math.min(fw / tw, fh / th))); // the old one's size, as a scale of the new
+    // where each is, read as the change starts (the timeline is built ahead of playback)
+    const gap = () => { const a = this.pos(from.id) || { x: 0, y: 0 }, b = this.pos(to.id) || a; return { x: a.x - b.x, y: a.y - b.y }; };
+    let off = { x: 0, y: 0 };
+    tl.call(() => { off = gap(); }, null, t);
+    tl.fromTo(to.inner, { opacity: 0, scale: k, x: () => off.x, y: () => off.y, transformOrigin: "50% 50%" },
+      { opacity: 1, scale: 1, x: 0, y: 0, duration: d, ease: EASE.move, immediateRender: false }, t);
+    tl.to(from.inner, { opacity: 0, scale: 1 / k, x: () => -off.x, y: () => -off.y, transformOrigin: "50% 50%", duration: d * 0.75, ease: EASE.move }, t);
+    if (from.marks?.length) tl.to(from.marks, { opacity: 0, duration: 8 * FR, ease: "power1.in" }, t);
+    to.enterAt = t; to.enterEnd = t + d; to.enterTl = tl;
+    return t + d;
+  }
+
+  // A label turning into new text: the old words drift up and dissolve while the new ones rise into
+  // their place, one continuous change rather than a swap (the old text is a copy laid over it).
   _squashLabel(tl, textEl, text, t) {
     if (!textEl) return;
-    tl.to(textEl, { scaleY: 0, transformOrigin: "50% 50%", duration: 5 * FR, ease: "power2.in" }, t);
-    tl.call(() => { textEl.textContent = text; }, null, t + 5 * FR);
-    tl.to(textEl, { scaleY: 1, duration: 10 * FR, ease: EASE.enter }, t + 5 * FR);
+    const before = textEl.__said ?? textEl.textContent; // what it reads just before this change
+    textEl.__said = text;
+    const ghost = textEl.cloneNode(false);
+    textEl.parentNode.insertBefore(ghost, textEl);
+    this._rich(ghost, before);
+    ghost.classList.add("m-ghost");
+    gsap.set(ghost, { opacity: 0 });
+    tl.set(ghost, { opacity: 1, y: 0 }, t);
+    tl.to(ghost, { opacity: 0, y: -16, duration: 9 * FR, ease: "power2.in" }, t);
+    tl.call(() => this._rich(textEl, text), null, t + 2 * FR);
+    tl.fromTo(textEl, { opacity: 0, y: 16 }, { opacity: 1, y: 0, duration: 13 * FR, ease: EASE.enter, immediateRender: false }, t + 2 * FR);
+  }
+
+  // A text or title turning into new text keeps the words the two share: those slide to their new
+  // places, the words that go dissolve, and the new ones rise in, so "compare every pair" becomes
+  // "compare only neighbors" with "compare" never leaving (the way an equation's terms carry over).
+  _morphWords(tl, o, text, t) {
+    const [size, weight, font] = o.font;
+    const marked = text.split(KEY).filter(Boolean).flatMap((p) => {
+      const key = /^\*\*[^*]+\*\*$/.test(p);
+      return (key ? p.slice(2, -2) : p).split(/\s+/).filter(Boolean).map((w) => ({ w, key }));
+    });
+    const widths = marked.map((m) => this._textWidth(m.w, size, weight, font));
+    const space = size * 0.3, total = widths.reduce((x, y) => x + y, 0) + space * Math.max(0, marked.length - 1);
+    let cursor = 0;
+    const xs = widths.map((w) => { const x = -total / 2 + cursor + w / 2; cursor += w + space; return x; });
+    // the longest run of words the two texts share, in order (a word-level diff)
+    const old = o.words.map((w) => norm(w.__said ?? w.textContent)), now = marked.map((m) => norm(m.w));
+    const L = old.map(() => new Array(now.length + 1).fill(0)).concat([new Array(now.length + 1).fill(0)]);
+    for (let i = old.length - 1; i >= 0; i--) for (let j = now.length - 1; j >= 0; j--)
+      L[i][j] = old[i] && old[i] === now[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    const keep = new Map(); // new index -> old element
+    for (let i = 0, j = 0; i < old.length && j < now.length;) {
+      if (old[i] && old[i] === now[j]) { keep.set(j, o.words[i]); i++; j++; }
+      else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++;
+    }
+    const kept = new Set(keep.values());
+    const d = DUR.standard * 1.2;
+    for (const w of o.words) if (!kept.has(w)) {
+      tl.to(w, { opacity: 0, y: -18, duration: d * 0.45, ease: "power2.in" }, t);
+      tl.set(w, { display: "none" }, t + d * 0.45);
+    }
+    const group = o.words[0].parentNode, words = [];
+    marked.forEach((m, j) => {
+      const fill = color(m.key ? o.spec?.accent || "c2" : o.spec?.color || "ink");
+      let w = keep.get(j);
+      if (w) {
+        tl.to(w, { attr: { x: xs[j] }, duration: d, ease: EASE.move }, t);
+        if (w.getAttribute("fill") !== fill) tl.to(w, { attr: { fill }, duration: d * 0.6 }, t);
+      } else {
+        w = this._free(this._label(group, m.w, size, fill, weight, font));
+        w.setAttribute("x", xs[j]);
+        gsap.set(w, { opacity: 0 });
+        tl.fromTo(w, { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: d * 0.8, ease: EASE.enter, immediateRender: false }, t + d * 0.3);
+      }
+      w.__said = m.w;
+      words.push(w);
+    });
+    o.words = words;
+    o.w = total + 30;
   }
 
   _pulse(tl, o, t, k = 1.1) {
@@ -799,6 +1163,7 @@ export class Motion {
 
   // Dim everything in view except the targets (~30%), ring the targets.
   _focus(tl, ids, t) {
+    this.focusIds = [...(ids || [])]; // what the storyboard last singled out (a pointer moving on lets go of it)
     const targets = new Set(), quiet = new Set(); // quiet: lit but no pulse or glow of their own
     const glowing = new Set(); // quiet but glowing: an equation glows in its terms' shapes (its own group is empty)
     for (const id of ids || []) for (const o of this._resolve(id)) {
@@ -816,10 +1181,14 @@ export class Motion {
     }
     for (const o of this.objs.values()) {
       if (!o.g || o.type === "treeref" || o.type === "array" || o.removed) continue;
+      // the caption is the words on screen for what's being said: never dimmed, or the viewer
+      // loses it for as long as something else is in focus
+      if (o.type === "caption") { tl.to(o.g, { opacity: 1, duration: 9 * FR, ease: "power2.out" }, t); continue; }
       const on = targets.has(o);
       const edgeOn = (o.type === "edge") && targets.has(this.objs.get(o.from)) && targets.has(this.objs.get(o.to));
       tl.to(o.g, { opacity: !targets.size || on || edgeOn ? 1 : this.dim, duration: 9 * FR, ease: "power2.out" }, t);
-      if (o.halo) tl.to(o.halo, { opacity: on && (!quiet.has(o) || glowing.has(o)) ? GLOW : 0, duration: 9 * FR, ease: "power2.out" }, t);
+      // a text's glow is a blurred copy of its letters: at full strength it smeared small type
+      if (o.halo) this._glowTo(tl, o, on && (!quiet.has(o) || glowing.has(o)) ? (o.words ? GLOW * 0.4 : o.type === "axes" || o.type === "plot" ? GLOW * 0.35 : GLOW) : 0, t);
       if (o.type === "edge") tl.to(o.path, { attr: { "stroke-width": edgeOn ? 8 : 5 }, duration: 9 * FR }, t);
     }
     let k = 0;
@@ -865,33 +1234,448 @@ export class Motion {
     return this.pos(o.id);
   }
 
-  _burst(tl, o, t) {
-    const line = o.type === "arrow" || o.type === "edge";
-    const r = line ? 40 : (o.r || Math.max(o.w || 100, o.h || 100) / 2) + 10;
-    for (let i = 0; i < 2; i++) {
-      const ring = el("circle", { r, fill: "none", stroke: "var(--m-focus)", "stroke-width": 10, opacity: 0 }, this.fxLayer);
-      tl.fromTo(ring, { attr: { r }, opacity: 0.95 }, {
-        attr: { r: r * 2.1 }, opacity: 0, duration: 22 * FR, ease: "expo.out", immediateRender: false,
-        onStart: () => { const p = this._burstAt(o); if (p) { ring.setAttribute("cx", p.x); ring.setAttribute("cy", p.y); } },
-      }, t + i * 5 * FR);
+  // The payoff's accent mark, one pen stroke in the accent color drawn in, held, and faded, shaped to
+  // what it marks: words (text, titles, equations, a term) are underlined; a line (an arrow, an
+  // edge) is traced along its own length; a shape (a node, a box, an array or one of its slots) has
+  // its outline traced around it. An underline only reads under words: under a circle it sat on the
+  // ring, under an array it ran into the index numbers, and under a diagonal arrow it floated off
+  // on its own.
+  _mark(tl, o, c, t) {
+    const n = this.fxLayer.childElementCount;
+    this._markOf(tl, o, c, t);
+    o.marks = [...(o.marks || []), ...[...this.fxLayer.children].slice(n)]; // so it can leave with its object (_exit)
+  }
+
+  _markOf(tl, o, c, t) {
+    if (o.type === "arrow" || o.type === "edge") return this._traceLine(tl, o, c, t);
+    if (o.type === "node" || o.type === "box" || o.type === "array") return this._traceShape(tl, o, c, t);
+    return this._underline(tl, o, c, t);
+  }
+
+  // A stroke drawn in over and fading from `mark` (already in the effects layer), like the underline.
+  // It writes on with a pen's ease (quick off the mark, settling into the end), holds, then lifts
+  // off the way it was drawn, its tail following its head, as it fades.
+  // The opacity is its own keyframe, not riding in the draw's from-values: GSAP leaves a property
+  // that's only in the from-values behind on a seek backward, so after a scrub back the stroke drew
+  // in fully transparent.
+  _stroke(tl, mark, t) {
+    tl.set(mark, { opacity: 0.95 }, t);
+    tl.fromTo(mark, { attr: { "stroke-dashoffset": 1 } }, { attr: { "stroke-dashoffset": 0 }, duration: 0.55, ease: "power3.out", immediateRender: false }, t);
+    // lifting off: the dash slides on past the end (2 -> 1 is the same as 0 -> -1, one dash-and-gap
+    // later, but kept positive: a negative offset is where browsers disagree)
+    tl.fromTo(mark, { attr: { "stroke-dashoffset": 2 } }, { attr: { "stroke-dashoffset": 1 }, duration: 0.6, ease: "power2.inOut", immediateRender: false }, t + 1.8);
+    tl.to(mark, { opacity: 0, duration: 0.6, ease: "power1.in" }, t + 1.8);
+  }
+
+  _traceLine(tl, o, c, t) {
+    const mark = el("path", { fill: "none", stroke: real(color(c)), "stroke-width": 11, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0 }, this.fxLayer);
+    tl.call(() => { // read the line where it stands now (an edge follows its nodes, an arrow may have moved)
+      mark.setAttribute("d", o.path.getAttribute("d") || "");
+      const dx = gsap.getProperty(o.g, "x") || 0, dy = gsap.getProperty(o.g, "y") || 0;
+      mark.setAttribute("transform", `translate(${dx},${dy})`);
+    }, null, t);
+    this._stroke(tl, mark, t);
+  }
+
+  _traceShape(tl, o, c, t) {
+    const pad = o.type === "array" ? 14 : o.id.includes("[") ? 5 : 10; // an array slot has neighbors close by
+    const mark = o.type === "node"
+      ? el("circle", { r: o.r + pad })
+      : el("rect", { x: -o.w / 2 - pad, y: -o.h / 2 - pad, width: o.w + 2 * pad, height: o.h + 2 * pad, rx: 18 + pad });
+    for (const [k, v] of Object.entries({ fill: "none", stroke: real(color(c)), "stroke-width": o.dot ? 4 : 6, pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0 })) mark.setAttribute(k, v);
+    this.fxLayer.appendChild(mark);
+    tl.call(() => {
+      const p = this.pos(o.id);
+      if (!p) return;
+      // a circle's trace starts at the top and runs clockwise, like a pen ringing it
+      mark.setAttribute("transform", `translate(${p.x},${p.y})` + (o.type === "node" ? " rotate(-90)" : ""));
+    }, null, t);
+    this._stroke(tl, mark, t);
+  }
+
+  // Where an object's ink actually is, in the effects layer's coordinates: measured from what the
+  // browser drew, not from the object's nominal size (that was a guess for text and equation terms,
+  // so an underline could sit off to one side of the words). An equation is the union of its terms.
+  _drawnBox(o) {
+    const parts = o.type === "math" ? [...o.terms.values()].filter((m) => !m.removed) : [o];
+    const into = this.fxLayer.getScreenCTM?.();
+    if (!into) return null;
+    const inv = into.inverse();
+    let b = null;
+    for (const m of parts) {
+      const n = m.text || m.inner || m.g;
+      let r;
+      try { r = n.getBBox(); } catch { continue; }
+      if (!r.width) continue;
+      const M = inv.multiply(n.getScreenCTM());
+      for (const [x, y] of [[r.x, r.y], [r.x + r.width, r.y], [r.x, r.y + r.height], [r.x + r.width, r.y + r.height]]) {
+        const q = new DOMPoint(x, y).matrixTransform(M);
+        b = b ? { x0: Math.min(b.x0, q.x), x1: Math.max(b.x1, q.x), y0: Math.min(b.y0, q.y), y1: Math.max(b.y1, q.y) } : { x0: q.x, x1: q.x, y0: q.y, y1: q.y };
+      }
     }
+    return b;
+  }
+
+  // An accent underline drawn in under an object (read where it stands when it draws), held, faded.
+  _underline(tl, o, c, t) {
+    // a round-capped stroke drawn on like a pen (stretching a rounded bar from nothing squashed its
+    // ends while it grew, and read as a jitter)
+    const bar = el("line", { stroke: real(color(c)), "stroke-width": 7, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0 }, this.fxLayer);
+    tl.call(() => {
+      // measured at rest: the payoff's lift is under way when this runs (and at another point of it
+      // on a seek back), so the bar came out a few percent too wide, and in a new place every time
+      const s = gsap.getProperty(o.inner, "scale");
+      gsap.set(o.inner, { scale: 1 });
+      const box = this._drawnBox(o) || this._bbox([o.id]);
+      gsap.set(o.inner, { scale: s });
+      if (!box) return;
+      const w = Math.max(48, box.x1 - box.x0 - 12);
+      const gap = o.type === "line" ? 4 : 9.5; // a code line has the next one close below
+      const x = (box.x0 + box.x1) / 2, y = box.y1 + gap;
+      for (const [k, v] of Object.entries({ x1: x - w / 2 + 3.5, x2: x + w / 2 - 3.5, y1: y, y2: y })) bar.setAttribute(k, v);
+    }, null, t);
+    this._stroke(tl, bar, t);
+  }
+
+
+  // ------------------------------------------------------------ staging
+
+  // An object's storyboard footprint, as a box in world coordinates. A staged object's own position
+  // may or may not include its offset yet (that depends on how far the timeline has played), so it
+  // goes by the spot recorded when it was staged.
+  _home(o) {
+    if (o.type === "arrow") return { x0: Math.min(o.a.x, o.b.x), x1: Math.max(o.a.x, o.b.x), y0: Math.min(o.a.y, o.b.y), y1: Math.max(o.a.y, o.b.y) };
+    const p = o.home || this.pos(o.id);
+    if (!p) return null;
+    if (o.span) return { x0: p.x + o.span.x0, x1: p.x + o.span.x1, y0: p.y + o.span.y0, y1: p.y + o.span.y1 };
+    const w = (o.w || o.r * 2 || 120) / 2, h = (o.h || o.r * 2 || 120) / 2;
+    // the small label under a shape (an array's index) is part of its footprint
+    return { x0: p.x - w, x1: p.x + w, y0: p.y - h, y1: p.y + h + (o.tagEl ? 56 : 0) };
+  }
+
+  _union(objs) {
+    let b = null;
+    for (const o of objs) {
+      const h = this._home(o);
+      if (h) b = b ? { x0: Math.min(b.x0, h.x0), y0: Math.min(b.y0, h.y0), x1: Math.max(b.x1, h.x1), y1: Math.max(b.y1, h.y1) } : h;
+    }
+    return b;
+  }
+
+  // Send every staged group in the current scene (or all, on a scene change) to its storyboard spot.
+  // Returns when the new element can start entering (the old ones are still landing, which reads
+  // as making room).
+  _settle(tl, t, all = false) {
+    const going = this.floating.filter((f) => all || f.scene === this.scene);
+    if (!going.length) return t;
+    this.floating = this.floating.filter((f) => !going.includes(f));
+    let k = 0;
+    for (const f of going) for (const o of f.parts) {
+      if (o.removed) continue;
+      this._arcMove(tl, o, () => this._posOr(o.id, o).x - f.dx, () => this._posOr(o.id, o).y - f.dy, t + Math.min(k++, 6) * FR, DUR.standard * 1.3, 0.12);
+    }
+    return t + DUR.small;
+  }
+
+  // Shift a just-made object onto its group's staged offset when it enters at `at`.
+  // An object built relative to a staged anchor (a term of a staged equation, a point on staged axes)
+  // was placed from the anchor's position at build time, which may already include the offset: it
+  // only needs the rest of the way.
+  _float(tl, f, o, at, anchor = null) {
+    const x = o.type === "arrow" ? 0 : this.pos(o.id).x, y = o.type === "arrow" ? 0 : this.pos(o.id).y;
+    const a = anchor?.home && this.pos(anchor.id);
+    const nx = a ? anchor.home.x + f.dx - a.x : f.dx, ny = a ? anchor.home.y + f.dy - a.y : f.dy;
+    if (o.type !== "arrow") o.home = { x: x + nx - f.dx, y: y + ny - f.dy };
+    tl.set(o.g, { x: x + nx, y: y + ny }, at);
+    f.parts.add(o);
+  }
+
+  // An action that moves things: their recorded spots no longer apply.
+  _unhome(a) {
+    for (const id of [a.id, a.a, a.b, a.array].filter(Boolean))
+      for (const o of this._resolve(id)) for (const m of this._group(o.id)?.parts || [o]) delete m.home;
+  }
+
+  // The offset that puts footprint `b` at the center of the frame, raised just enough to stay clear
+  // of the scene's caption band (a caption sits low in the frame; centering a tall thing over it
+  // used to cancel the centering altogether).
+  _centerOffset(b) {
+    const r = region(this.scene);
+    const dx = r.x + W / 2 - (b.x0 + b.x1) / 2;
+    let dy = r.y + H / 2 - (b.y0 + b.y1) / 2;
+    const caps = [...this.objs.values()].filter((o) => o.type === "caption" && !o.removed && o.scene === this.scene).map((o) => this._home(o)).filter(Boolean);
+    const capTop = Math.min(...caps.map((c) => c.y0));
+    if (Number.isFinite(capTop) && b.y1 + dy > capTop - STAGE_GAP) dy = Math.max(r.y + 40 - b.y0, capTop - STAGE_GAP - b.y1);
+    return { dx, dy };
+  }
+
+  // Whether `made` is part of a layout rather than standing alone: a caption is on screen with it,
+  // or the storyboard adds more to the scene (a pointer aside) while it's still there. Then the
+  // storyboard's spot already balances the frame.
+  _joinedLater(made) {
+    if ([...this.objs.values()].some((o) => o.type === "caption" && !o.removed && o.scene === this.scene)) return true;
+    const sc = this.video?.scenes?.[this.scene], b = this._beat;
+    const bi = sc?.beats?.indexOf(b?.src) ?? -1;
+    if (bi < 0) return true; // no storyboard to read ahead in: keep its spot, as before
+    const left = new Set(made.map((o) => o.id));
+    for (let k = bi; k < sc.beats.length; k++) {
+      const acts = sc.beats[k].actions || [];
+      for (let i = k === bi ? b.ai + 1 : 0; i < acts.length; i++) {
+        const a = acts[i];
+        if (a.do === "exit") { left.delete(a.id); if (!left.size) return false; }
+        if (a.do !== "add") continue;
+        const objs = a.objs || (a.obj ? [a.obj] : []);
+        if (objs.some((x) => x.type !== "pointer" && x.on == null)) return true;
+      }
+    }
+    return false;
+  }
+
+  // A storyboard label that names an axis right beside the axes' own name for it ("x: across" next
+  // to "x") would say it twice, crowded together: the axes' own name fades and the label takes over.
+  _dedupeAxisLabels(tl, made, t) {
+    for (const m of made) {
+      if (m.type !== "text" || !m.words || m.spec?.x == null || m.spec?.y == null) continue;
+      const said = m.words.map((w) => w.textContent).join(" ").trim().toLowerCase();
+      for (const ax of this.objs.values()) {
+        if (ax.type !== "axes" || ax.removed || ax.scene !== this.scene || !ax.axisNames) continue;
+        for (const [el, name, x, y] of ax.axisNames) {
+          const n = name.trim().toLowerCase();
+          const esc = n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const names = n && new RegExp(`(^|[\\s:=(])${esc}($|[\\s:=)])`).test(said); // "x: across", "input size n", "cost = time"
+          // the old name goes as the new label's first word appears (said phrase by phrase, it appears
+          // after the add): any later and the label solver shoves the old name aside to make room
+          const at = m.revealTl === tl && m.revealStart != null ? m.revealStart : t;
+          if (names && Math.hypot(m.spec.x - x, m.spec.y - y) < 260) tl.to(el, { opacity: 0, duration: 0.15, ease: "power1.out" }, at);
+        }
+      }
+    }
+  }
+
+  // A new add: things that take up space clear the stage and enter at its center; small additions
+  // (a label, an arrow, something placed on staged axes) ride along with the staged group they sit by.
+  _stageAdd(tl, made, t) {
+    const own = made.filter((o) => o.g && RIDES.has(o.type));
+    // text is a new element of its own unless it sits by something already on screen (then it's
+    // that thing's label, and stays with it)
+    const near = (h, b, m = 260) => b && h.x1 > b.x0 - m && h.x0 < b.x1 + m && h.y1 > b.y0 - m && h.y0 < b.y1 + m;
+    const onScreen = [...this.objs.values()].filter((o) => !o.removed && o.g && o.scene === this.scene && !made.includes(o) && RIDES.has(o.type) && !["term", "line"].includes(o.type));
+    const label = (o) => { const h = this._home(o); return !h || onScreen.some((x) => near(h, this._home(x), 160)); };
+    const space = made.some((o) => o.spec?.on == null && (STAGED.has(o.type) || (o.type === "text" && !label(o))));
+    if (!space) {
+      for (const o of own) {
+        const h = this._home(o);
+        const anchor = o.spec?.on != null ? this.objs.get(o.spec.on) : null;
+        const f = h && this.floating.find((g) => {
+          if (g.scene !== this.scene) return false;
+          if (anchor) return g.parts.has(anchor);
+          return near(h, this._union(g.parts));
+        });
+        if (!f) continue;
+        // riding along would put it on top of something placed (a label pushed up into a code block):
+        // the centered group goes home now instead, and the label lands where it belongs
+        const lift = { x0: h.x0 + f.dx, x1: h.x1 + f.dx, y0: h.y0 + f.dy, y1: h.y1 + f.dy };
+        const hits = [...this.objs.values()].some((x) => !x.removed && x !== o && !f.parts.has(x) && x.scene === this.scene && (RIDES.has(x.type) || x.type === "caption")
+          && !["term", "line", "arrow"].includes(x.type) && !made.includes(x) && (() => { const b = this._home(x); return b && b.x1 > lift.x0 && b.x0 < lift.x1 && b.y1 > lift.y0 && b.y0 < lift.y1; })());
+        if (hits) { t = this._settle(tl, t); continue; }
+        this._float(tl, f, o, t, anchor);
+      }
+      return t;
+    }
+    t = this._settle(tl, t);
+    if (this.camAimed) return t; // the camera is looking somewhere on purpose: enter where it looks
+    // a title or caption is placed on purpose, and an edge to something already placed ties the new
+    // element to that spot: those enter where the storyboard put them
+    if (made.some((o) => o.type === "title" || o.type === "caption")) return t;
+    const ids = new Set(made.map((o) => o.id));
+    if (made.some((o) => o.type === "edge" && !(ids.has(o.from) && ids.has(o.to)))) return t;
+    const b = this._union(own);
+    if (!b || b.x1 - b.x0 > W - 160 || b.y1 - b.y0 > H - 160) return t; // it fills the frame anyway
+    // Every staged element goes to the exact center, however close its spot already is: a thing
+    // 60 px below center reads as a mistake, not a choice (this used to let anything within 120 px
+    // enter in place, which left lone items visibly low)
+    const { dx, dy } = this._centerOffset(b);
+    // a storyboard that adds more around it later laid the scene out as a whole (a title above,
+    // lines below): moving the first piece to the center pushed all of it off balance, and moved it
+    // back to its spot (a visible jump) as soon as the next piece came
+    if (this._joinedLater(made)) return t;
+    // only if the center is free: anything already in place there keeps the new element at its spot
+    const at = { x0: b.x0 + dx - 50, x1: b.x1 + dx + 50, y0: b.y0 + dy - 50, y1: b.y1 + dy + 50 };
+    for (const o of this.objs.values()) {
+      if (o.removed || ids.has(o.id) || o.scene !== this.scene || !RIDES.has(o.type) || ["term", "line", "arrow"].includes(o.type)) continue;
+      const h = this._home(o);
+      if (h && h.x1 > at.x0 && h.x0 < at.x1 && h.y1 > at.y0 && h.y0 < at.y1) return t;
+    }
+    const f = { scene: this.scene, dx, dy, parts: new Set() };
+    for (const o of own) this._float(tl, f, o, t);
+    this.floating.push(f);
+    return t;
+  }
+
+  // ------------------------------------------------------------ text in step with the voice
+
+  // A text whose words are spoken in its beat appears word by word as each is said ("31 years": 31
+  // at "thirty-one", years at "years"), each spoken word rising in with a soft tick. The words are
+  // matched in order through the narration, so a word said twice lands on the right one. A word the
+  // voice doesn't say on its own (a symbol like "≠", "of", one said before the text arrives) comes in
+  // with the said word before it, or the one after if none came before. Returns false (the text
+  // enters as usual) when nothing would wait for a word.
+  _revealSpoken(tl, o, t, a) {
+    const b = this._beat;
+    if (!b || !o.words?.length || (o.type !== "text" && o.type !== "title") || !o.spec?.text) return false;
+    const plain = plainOf(o.spec.text).split(/\s+/).filter(Boolean);
+    if (plain.length !== o.words.length) return false;
+    const start = Math.max(0, b.at);
+    // a voice that times "thirty" and "one" as two words still says "31"
+    const says = (i, key) => sameWord(spokenKey(b.words[i]), key) || spokenKey(b.words[i]) + spokenKey(b.words[i + 1] ?? "") === key;
+    const find = (key, lo) => { for (let i = lo; i < b.words.length; i++) if (says(i, key)) return i; return -1; };
+    let from = start;
+    const groups = plain.map((p, gi) => {
+      const key = spokenKey(p);
+      // in order after the last said word; failing that anywhere in the beat (a label read out of order)
+      const idx = key && !SKIP_WORDS.has(key) ? (find(key, from) >= 0 ? find(key, from) : find(key, start)) : -1;
+      if (idx >= from) from = idx + 1;
+      const at = idx >= 0 ? Math.max(t, b.offset + (b.starts[idx] ?? 0)) : t;
+      return { at, words: [o.words[gi]], said: p, spoken: idx >= 0 };
+    });
+    if (!groups.some((g) => g.at > t + 0.2)) return false;
+    // a word that isn't said comes in with the said one before it, so "guard: i ≠ j" doesn't show
+    // "guard: ≠" first; one before every said word ("the cost") comes in with the first said one
+    let prev = null;
+    for (const g of groups) { if (g.spoken) prev = g; else if (prev) g.at = prev.at; }
+    const first = groups.find((g) => g.spoken);
+    for (const g of groups) { if (g === first) break; g.at = first.at; }
+    // the label stays hidden as a whole until its first word is due: with only its words transparent,
+    // the label solver made room for it early and shoved its neighbors aside before it showed
+    tl.set(o.inner, { opacity: 0, scale: 1 }, t);
+    tl.set(o.inner, { opacity: 1 }, Math.min(...groups.map((g) => g.at)));
+    o.words.forEach((w) => tl.set(w, { opacity: 0 }, t));
+    let lastAt = -1, n = 0, said = 0;
+    for (const g of groups) {
+      n = g.at === lastAt ? n + 1 : 0; lastAt = g.at; // words landing together still ripple in, left to right
+      g.words.forEach((w) => tl.fromTo(w, { opacity: 0, y: 26, transformOrigin: "50% 50%" },
+        { opacity: 1, y: 0, duration: DUR.standard, ease: EASE.enter, immediateRender: false }, g.at + n * STAGGER));
+      if (!g.spoken) continue; // only a word landing as it's said chimes
+      // a soft chime, each said word of the label a note higher up the key (C D E G A), from C again
+      // on the next label: the words of "31 years" rise as two notes
+      const r = WORD_NOTES[Math.min(said++, WORD_NOTES.length - 1)], glide = [r, r];
+      if (this.sfx) tl.call(this.sfx, ["reveal", "word", glide], g.at);
+      this.events.push({ at: g.at, end: g.at + DUR.standard, beat: b.index, do: "reveal", kind: "word", ids: [o.id], word: g.said, glide });
+    }
+    o.revealEnd = Math.max(...groups.map((g) => g.at)) + DUR.standard; o.revealTl = tl;
+    o.revealStart = Math.min(...groups.map((g) => g.at));
+    this._quiet.add(a);
+    return true;
+  }
+
+  // The pitch for a move by (dy, dx): up rises, down falls, mostly sideways stays level.
+  _direction(dy, dx) {
+    if (Math.abs(dy) < 30 || Math.abs(dy) < Math.abs(dx) * 0.5) return PITCH.level;
+    return dy < 0 ? PITCH.up : PITCH.down;
+  }
+
+  // Move an object and its parts off their names, keeping them on screen where they are (see create).
+  _retire(id) {
+    const tag = `~${Math.random().toString(36).slice(2, 7)}`;
+    const parts = new RegExp(`^${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\[\\d+\\]|#\\d+|\\.[^.]+|:\\d+)?$`);
+    for (const [key, o] of [...this.objs]) {
+      if (!parts.test(key)) continue;
+      this.objs.delete(key);
+      this.objs.set(key + tag, o);
+    }
+  }
+
+  // ------------------------------------------------------------ what couldn't be shown
+
+  _warn(a, why) {
+    const w = { scene: this.scene + 1, do: a.do, id: a.id ?? a.array ?? "", at: a.at || "", why };
+    this.warnings.push(w);
+    if (typeof console !== "undefined") console.warn(`engram video: scene ${w.scene}, ${w.do} ${w.id}${w.at ? ` ("${w.at}")` : ""}: ${why}`);
+  }
+
+  // Recolor any object to a concept color (or ink / muted): shapes take the soft tint and the line
+  // color, lines and arrows their stroke and arrowhead, text and math their ink. Composites recolor
+  // every part. Returns false when there's nothing on it to color.
+  _recolor(tl, o, c, t) {
+    const stroke = real(color(c));
+    if (o.type === "array") { let any = false; for (const id of [...o.slots, ...o.vals]) { const m = this.objs.get(id); if (m && !m.removed) any = this._recolor(tl, m, c, t) || any; } return any; }
+    if (o.type === "math") { let any = false; for (const m of o.terms.values()) any = this._recolor(tl, m, c, t) || any; return any; }
+    if (o.type === "term") {
+      tl.call(() => { if (o.svg) o.svg.style.color = color(c); if (o.div) o.div.style.color = color(c); }, null, t);
+      this._pulse(tl, o, t, 1.06);
+      return true;
+    }
+    if (o.type === "arrow" || o.type === "edge") {
+      tl.to(o.path, { attr: { stroke }, duration: DUR.standard, ease: "power2.out" }, t);
+      if (o.path.getAttribute("marker-end")) tl.set(o.path, { attr: { "marker-end": `url(#${this._marker(c)})` } }, t);
+      return true;
+    }
+    if (o.type === "plot") { tl.to(o.curve, { attr: { stroke }, duration: DUR.standard, ease: "power2.out" }, t); return true; }
+    if (o.type === "pointer") {
+      tl.to(o.inner.querySelector("path"), { attr: { fill: stroke }, duration: DUR.standard }, t);
+      if (o.text) tl.to(o.text, { attr: { fill: stroke }, duration: DUR.standard }, t);
+      return true;
+    }
+    if (o.shape) {
+      const fill = o.dot ? color(c) : tint(c); // a dot is its color; a card gets the soft tint
+      tl.fromTo(o.shape, { attr: realAttr({ fill: o.shape.getAttribute("fill"), stroke: o.shape.getAttribute("stroke") }) }, { attr: realAttr({ fill, stroke: color(c) }), duration: DUR.standard, ease: "power2.out", immediateRender: false }, t);
+      o.shape.dataset.fill = fill;
+      return true;
+    }
+    if (o.words) { o.words.forEach((w) => tl.to(w, { attr: { fill: stroke }, duration: DUR.standard }, t)); return true; }
+    return false;
   }
 
   // ------------------------------------------------------------ actions
 
   // Build one beat's actions into `tl`. `times[i]` is when action i fires (seconds, beat-relative).
   // `offset` places the beat on a longer timeline (the filmstrip); live playback uses 0.
-  addActions(tl, beat, times, beatIndex = 0, offset = 0) {
+  // `starts` (each narration word's start, s) lets text appear word by word as it's spoken.
+  addActions(tl, beat, times, beatIndex = 0, offset = 0, starts = null) {
     let t = offset, end = offset, payoff = false;
+    const narration = beat.narration || ""; // a beat with no words still runs its actions
+    const words = narration.split(/\s+/).filter(Boolean);
+    this._beat = { words: words.map(norm), starts: starts || spokenStarts(narration, null), offset, index: beatIndex, src: beat, ai: -1 };
+    // an exit and an add on the same word, one simple thing each: the new thing grows out of the old
+    // one instead of one leaving and another arriving (a box that becomes a label, a term that
+    // becomes a node), the way one picture flows into the next
+    this._into = new Map(); // add action -> the id it grows out of
+    const intoFrom = new Set(); // exit actions whose leaving is drawn by that add
+    for (const e of beat.actions || []) {
+      if (e.do !== "exit" || !e.at) continue;
+      const old = this.objs.get(e.id);
+      const add = (beat.actions || []).find((x) => x.do === "add" && x.at === e.at && (x.offset || 0) === (e.offset || 0) && !this._into.has(x) && (x.obj || x.objs?.length === 1));
+      const spec = add && (add.obj || add.objs[0]);
+      if (!old || old.removed || !MORPHS.has(old.type) || !spec || !MORPHS.has(spec.type) || spec.on != null || spec.id === e.id) continue;
+      this._into.set(add, e.id); intoFrom.add(e);
+    }
+    this._intoExits = intoFrom;
     (beat.actions || []).forEach((a, i) => {
       t = Number.isFinite(times[i]) ? offset + times[i] : t;
+      this._beat.at = a.at ? atIndex(this._beat.words, a.at) : -1;
+      this._beat.ai = i;
+      this._glide = PITCH.level;
+      this._steps = null;
+      this._kind = null; // an action can name its own sound kind (a focus that's a traversal step)
       const done = this.act(tl, a, t);
+      const glide = this._glide;
+      if (this._steps) { // one click per step, each where that step lands
+        this._steps.forEach((at) => {
+          // every tick the same: a run is even and steady, like a watch's second hand
+          const glide = PITCH.level;
+          if (this.sfx) tl.call(this.sfx, ["step", "click", glide], at);
+          this.events.push({ at, end: at + 0.05, beat: beatIndex, do: "step", kind: "click", ids: [], word: a.at || "", glide });
+        });
+        this._quiet.add(a);
+      }
       // what it acts on (an added arrow draws, a shape lands, a label appears), so its sound can differ
-      const kind = a.obj?.type || a.objs?.[0]?.type || this.objs.get(a.id)?.type || "";
+      const kind = this._kind || a.obj?.type || a.objs?.[0]?.type || this.objs.get(a.id)?.type || "";
+      // an add whose text appears as it's spoken makes its own sounds, one per phrase (_revealSpoken)
+      const quiet = this._quiet.has(a);
       // a sound on the action's moment (live playback sets this.sfx; seeking and the filmstrip don't)
-      if (this.sfx) tl.call(this.sfx, [a.do, kind], t);
+      if (this.sfx && !quiet) tl.call(this.sfx, [a.do, kind, glide], t);
       const ids = a.ids || (a.objs || []).map((o) => o.id).concat([a.id, a.obj?.id, a.a, a.b, a.array].filter(Boolean));
-      this.events.push({ at: t, end: done, beat: beatIndex, do: a.do, kind, ids, word: a.at || "" });
+      this.events.push({ at: t, end: done, beat: beatIndex, do: a.do, kind, ids, word: a.at || "", glide, ...(quiet ? { quiet: true } : {}) });
       if (a.do === "payoff") payoff = true;
       end = Math.max(end, done);
       t = Math.max(t, done - (done - t) * 0.3); // the next unanchored move starts before this one finishes
@@ -905,38 +1689,78 @@ export class Motion {
       case "add": {
         const specs = a.objs || (a.obj ? [a.obj] : []);
         const made = specs.flatMap((s) => this.create(s));
-        return this._enter(tl, made, t, this.video?.scenes?.[this.scene]?.kind === "hook");
+        t = this._stageAdd(tl, made, t);
+        // text the narration says appears as it's said, phrase by phrase, each with a soft sound
+        this._glide = made.every((o) => o.type === "edge" || o.type === "arrow") ? PITCH.level : PITCH.arrive; // a line draws out; a shape rises in
+        const spoken = made.filter((o) => this._revealSpoken(tl, o, t, a));
+        const from = this._into?.get(a), grown = from && made.length === 1 && !spoken.length ? this._grow(tl, this.objs.get(from), made[0], t) : 0;
+        // it couldn't grow out of the old one (its words appear as they're said instead): the old one
+        // still has to go, the usual way (its exit action left that to this add)
+        if (from && !grown) { const old = this.objs.get(from); if (old) this._exit(tl, old, t); }
+        const rest = made.filter((o) => !spoken.includes(o) && !(grown && o === made[0]));
+        const done = Math.max(grown, this._enter(tl, rest, t, this.video?.scenes?.[this.scene]?.kind === "hook"));
+        this._dedupeAxisLabels(tl, made, t);
+        // built in steps (an array's boxes, a tree's nodes): a click as each one lands, not one sound
+        const listed = listOf(rest);
+        const steps = rest.filter((o) => /\[\d+\]$/.test(o.id) || (o.type === "node" && rest.filter((x) => x.type === "node").length >= 3) || listed.has(o));
+        if (steps.length >= 2) this._steps = steps.map((o) => o.enterAt);
+        return Math.max(done, ...spoken.map((o) => o.revealEnd || t));
       }
       case "move": {
+        t = this._settle(tl, t); // (a move records where its things end up: see below)
         a = this._onAxes(a);
         const group = this._group(a.id);
         const p = this.toWorld(a.x, a.y);
+        const from = group?.c || this.pos(this._resolve(a.id)[0]?.id);
+        if (from) this._glide = this._direction(p.y - from.y, p.x - from.x);
+        // brought over from another scene's part of the canvas: it appears where it's going (flying
+        // across the whole world swept it in from the edge of the frame)
+        const far = from && Math.hypot(p.x - from.x, p.y - from.y) > W;
+        if (far) {
+          const dx = p.x - from.x, dy = p.y - from.y;
+          const parts = group ? group.parts : this._resolve(a.id).slice(0, 1);
+          for (const m of parts) {
+            const at = m.home || this.pos(m.id); // its last recorded spot (the build-time one can be stale)
+            if (at) m.home = { x: at.x + dx, y: at.y + dy }; // where it stands now, for layout checks
+            m.scene = this.scene; // it lives in this scene from here on
+            tl.set(m.g, { x: () => this._posOr(m.id, m).x + dx, y: () => this._posOr(m.id, m).y + dy }, t);
+            tl.fromTo(m.inner, { scale: 0.85, opacity: 0 }, { scale: 1, opacity: 1, duration: DUR.standard, ease: EASE.enter, immediateRender: false }, t);
+          }
+          if (group) group.set(p.x, p.y, a.x, a.y);
+          this._glide = PITCH.arrive;
+          return t + DUR.standard;
+        }
         if (group) {
           // the whole tree / array / equation / code block travels, keeping its layout
           const dx = p.x - group.c.x, dy = p.y - group.c.y;
-          group.parts.forEach((m, k) => this._arcMove(tl, m, () => this.pos(m.id).x + dx, () => this.pos(m.id).y + dy, t + Math.min(k, 6) * FR, DUR.big * 0.9, a.arc ?? 0.15));
+          group.parts.forEach((m) => { const at = m.home || this.pos(m.id); if (at) m.home = { x: at.x + dx, y: at.y + dy }; m.scene = this.scene; });
+          group.parts.forEach((m, k) => this._arcMove(tl, m, () => this._posOr(m.id, m).x + dx, () => this._posOr(m.id, m).y + dy, t + Math.min(k, 6) * FR, DUR.big * 0.9, a.arc ?? 0.15));
           group.set(p.x, p.y, a.x, a.y);
           return t + DUR.big;
         }
         const o = this._resolve(a.id)[0];
-        if (!o) return t;
+        if (!o) { this._warn(a, "nothing by that id is on screen"); return t; }
+        o.home = { x: p.x, y: p.y }; // where it stands after the move, for layout checks
         return this._arcMove(tl, o, p.x, p.y, t, size, a.arc ?? 0.22);
       }
       case "swap": {
+        t = this._settle(tl, t);
+        this._unhome(a);
         if (a.array != null) {
           const arr = this.objs.get(a.array);
-          if (!arr) return t;
+          if (!arr) { this._warn(a, "no array by that id"); return t; }
           const i = Number(a.i), j = Number(a.j);
           const vi = this.objs.get(arr.vals[i]), vj = this.objs.get(arr.vals[j]);
           const si = arr.slots[i], sj = arr.slots[j];
-          if (!vi || !vj || !this.pos(si) || !this.pos(sj)) return t;
-          this._arcMove(tl, vi, () => this.pos(sj).x, () => this.pos(sj).y, t, DUR.big * 0.8, 0.35, EASE.spring);
-          this._arcMove(tl, vj, () => this.pos(si).x, () => this.pos(si).y, t + 2 * FR, DUR.big * 0.8, 0.35, EASE.spring);
+          if (!vi || !vj || !this.pos(si) || !this.pos(sj)) { this._warn(a, `no boxes ${a.i} and ${a.j} in ${a.array}`); return t; }
+          const oi = this.objs.get(si), oj = this.objs.get(sj); // held, in case the slots are gone when it plays
+          this._arcMove(tl, vi, () => this._posOr(sj, oj).x, () => this._posOr(sj, oj).y, t, DUR.big * 0.8, 0.35, EASE.spring);
+          this._arcMove(tl, vj, () => this._posOr(si, oi).x, () => this._posOr(si, oi).y, t + 2 * FR, DUR.big * 0.8, 0.35, EASE.spring);
           [arr.vals[i], arr.vals[j]] = [arr.vals[j], arr.vals[i]];
           return t + DUR.big;
         }
         const A = this._resolve(a.a)[0], B = this._resolve(a.b)[0];
-        if (!A || !B) return t;
+        if (!A || !B) { this._warn(a, `not on screen: ${[!A && a.a, !B && a.b].filter(Boolean).join(", ")}`); return t; }
         let pa = null, pb = null;
         tl.call(() => { pa = this.pos(A.id); pb = this.pos(B.id); }, null, t);
         const st = { k: 0 };
@@ -954,32 +1778,57 @@ export class Motion {
       case "set": {
         const arr = this.objs.get(a.array);
         const v = arr && this.objs.get(arr.vals[Number(a.i)]);
-        if (!v) return t;
+        if (!v) { this._warn(a, arr ? `no box ${a.i} in ${a.array}` : "no array by that id"); return t; }
+        // counting up rises, counting down falls (the value as it stands at this point in the video)
+        const was = Number(v.value ?? plainOf(v.spec?.text)), now = Number(plainOf(a.value));
+        if (Number.isFinite(was) && Number.isFinite(now) && was !== now) this._glide = now > was ? PITCH.up : PITCH.down;
+        v.value = a.value;
         this._squashLabel(tl, v.words[0], String(a.value), t);
         this._pulse(tl, this.objs.get(arr.slots[Number(a.i)]), t, 1.12);
         return t + DUR.standard;
       }
       case "morph": {
         const o = this._resolve(a.id)[0];
-        if (!o) return t;
+        if (!o) { this._warn(a, "nothing by that id is on screen"); return t; }
+        // new subtitle words aren't something moving: no sound (a blip on every caption change grated)
+        if (o.type === "caption") this._quiet.add(a);
+        const size = o.type === "box" ? o.w * o.h : o.type === "node" ? o.r : 0;
+        const bigger = (a.w || a.h) && o.type === "box" ? (a.w || o.w) * (a.h || o.h) : a.r && o.type === "node" ? a.r : size;
+        if (bigger !== size) this._glide = bigger > size ? PITCH.grow : PITCH.shrink;
+        if (a.x != null || a.y != null) { const here = this.pos(o.id), there = this.toWorld(a.x ?? (here.x - region(this.scene).x), a.y ?? (here.y - region(this.scene).y)); this._glide = this._direction(there.y - here.y, there.x - here.x); }
+        // an equation's new text is a new equation: the math action lays it out
+        if (a.text != null && o.type === "math") {
+          const tex = /\\/.test(a.text) ? String(a.text) : `\\text{${String(a.text).replace(/([{}%&#$_])/g, "\\$1")}}`;
+          t = this.act(tl, { do: "math", id: o.id, terms: [{ id: "morphed", tex, color: a.color }] }, t);
+          a = { ...a, text: undefined };
+        }
+        if (a.x != null || a.y != null) { t = this._settle(tl, t); this._unhome(a); }
+        // a line's label lives on the line (o.label): it's created when missing, then renamed
+        if (a.label != null && o.type === "edge") {
+          if (!o.label) { o.label = this._free(this._label(o.g, "", TEXT.S * 0.85, "var(--m-muted)", 700)); this._trackLabel(o.label, 2); this._syncEdge(o); }
+          this._squashLabel(tl, o.label, String(a.label), t);
+          a = { ...a, label: undefined };
+        }
         if (a.label != null && !o.text && (o.type === "node" || o.type === "box")) {
           o.text = this._label(o.inner, "", Math.round((o.r || o.h / 2 || 50) * 0.8));
           this._trackLabel(o.text, 0);
         }
         if (a.label != null && o.text) this._squashLabel(tl, o.text, String(a.label), t);
-        if (a.text != null && o.words?.[0]) {
+        if (a.text != null && o.words?.length && (o.type === "text" || o.type === "title") && o.font) {
+          this._morphWords(tl, o, String(a.text), t);
+          o.enterEnd = Math.max(o.enterTl === tl ? o.enterEnd ?? 0 : 0, t + DUR.standard * 1.35); o.enterTl = tl; // a payoff on it waits for the new text
+        } else if (a.text != null && o.words?.[0]) {
           this._squashLabel(tl, o.words[0], String(a.text), t);
-          o.words.slice(1).forEach((w) => tl.to(w, { opacity: 0, duration: 6 * FR }, t));
+          // the words after the first fade, then leave the layout: still there at no opacity, they
+          // counted in the text's measured width (a payoff's underline ran on past the new text)
+          o.words.slice(1).forEach((w) => { tl.to(w, { opacity: 0, duration: 6 * FR }, t); tl.set(w, { display: "none" }, t + 6 * FR); });
+          o.enterEnd = Math.max(o.enterTl === tl ? o.enterEnd ?? 0 : 0, t + 15 * FR); o.enterTl = tl; // a payoff on it waits for the new text (see "payoff")
           // the new text goes in the first word's element, which sat left of center: center it, and
           // its glow follows (it's a copy of the object)
           o.w = (o.font ? this._textWidth(String(a.text), ...o.font) : o.w - 30) + 30;
           tl.set(o.words[0], { attr: { x: 0 } }, t + 5 * FR);
         }
-        if (a.color && o.shape) {
-          const fill = o.dot ? color(a.color) : tint(a.color); // a dot is its color; a card gets the soft tint
-          tl.fromTo(o.shape, { attr: realAttr({ fill: o.shape.getAttribute("fill"), stroke: o.shape.getAttribute("stroke") }) }, { attr: realAttr({ fill, stroke: color(a.color) }), duration: DUR.standard, ease: "power2.out", immediateRender: false }, t);
-          o.shape.dataset.fill = fill;
-        }
+        if (a.color && !o.isLine && !this._recolor(tl, o, a.color, t)) this._warn(a, `a ${o.type} can't be recolored`);
         if (a.color && o.isLine) {
           // a code line lights up in the concept color: a translucent band of it slides in behind the
           // line, and the text stays the block's light ink so it reads on the dark ground. "ink" or
@@ -991,28 +1840,55 @@ export class Motion {
             tl.fromTo(o.band, { attr: { width: 0 }, opacity: 0.38 }, { attr: { width: o.w }, opacity: 0.38, duration: DUR.standard, ease: "power3.out", immediateRender: false }, t);
           }
         }
-        if (a.color && o.words) o.words.forEach((w) => tl.to(w, { attr: { fill: real(color(a.color)) }, duration: DUR.standard }, t));
-        if (a.tag != null && o.tagEl) this._squashLabel(tl, o.tagEl, String(a.tag), t);
         if ((a.w || a.h) && o.type === "box") {
           o.w = a.w || o.w; o.h = a.h || o.h;
           tl.to(o.shape, { attr: { x: -o.w / 2, y: -o.h / 2, width: o.w, height: o.h }, duration: DUR.standard, ease: EASE.move }, t);
-        }
+        } else if ((a.w || a.h) && o.type !== "box") this._warn(a, `only a box takes a new width or height, not a ${o.type}`);
         if (a.r && o.type === "node") { o.r = a.r; tl.to(o.shape, { attr: { r: a.r }, duration: DUR.standard, ease: EASE.move }, t); }
+        // the small label under a node or box: made when it has none yet, and kept just under the
+        // shape when the shape changes size
+        if (a.tag != null && !o.tagEl && String(a.tag) !== "" && (o.type === "node" || o.type === "box")) this._tag(o, "\u00a0");
+        if (o.tagEl && (a.r || a.w || a.h)) tl.to(o.tagEl, { attr: { y: (o.h || o.r * 2 || 80) / 2 + 34 }, duration: DUR.standard, ease: EASE.move }, t);
+        if (a.tag != null && o.tagEl) this._squashLabel(tl, o.tagEl, String(a.tag), t);
+        else if (a.tag != null && String(a.tag) !== "") this._warn(a, `a ${o.type} has no small label under it`);
         if (a.x != null || a.y != null) { const p = this.toWorld(a.x ?? (this.pos(o.id).x - region(this.scene).x), a.y ?? (this.pos(o.id).y - region(this.scene).y)); this._arcMove(tl, o, p.x, p.y, t, size); }
         return t + DUR.standard;
       }
-      case "focus":
-        return this._focus(tl, a.ids || [a.id], t);
+      case "focus": {
+        // a part of an equation that isn't there any more (its term was rewritten) falls back to the
+        // whole equation, the nearest thing to what was meant
+        const ids = (a.ids || [a.id]).filter((id) => id != null).map((id) => {
+          if (this._resolve(id).length) return id;
+          const whole = String(id).split(".")[0];
+          if (whole !== String(id) && this._resolve(whole).length) { this._warn(a, `${id} isn't on screen; focused ${whole} instead`); return whole; }
+          return id;
+        });
+        const missing = ids.filter((id) => !this._resolve(id).length);
+        if (missing.length) this._warn(a, `not on screen: ${missing.join(", ")}`);
+        // none of them there: keep the focus as it is (focusing nothing would light everything up,
+        // the opposite of singling something out)
+        if (ids.length && missing.length === ids.length) return t;
+        // landing on one item of a list (an array cell, a tree node, or the next box in a row of them)
+        // is a step of a traversal: it ticks like the rest of the run (MAP "focus:item")
+        const here = ids.filter((id) => !missing.includes(id));
+        const one = here.length === 1 ? this._resolve(here[0])[0] : null;
+        const item = one && (/\[\d+\]$/.test(here[0]) || one.type === "node" || (one.type === "box" && this._lastFocusBox));
+        this._lastFocusBox = one?.type === "box";
+        if (item) this._kind = "item";
+        return this._focus(tl, here, t);
+      }
       case "unfocus":
         return this._focus(tl, [], t);
       case "camera": {
+        this.camAimed = !(a.reset || a.scene != null);
+        this._glide = a.scene != null ? PITCH.level : a.reset ? PITCH.zoomOut : PITCH.zoomIn;
         if (a.reset || a.scene != null) {
           // "scene" is the 1-based scene number, as storyboards count them
           const r = region(a.scene != null ? Math.max(0, Number(a.scene) - 1) : this.scene);
           return this._camTo(tl, r.x + W / 2, r.y + H / 2, 1, t, a.scene != null ? DUR.big : DUR.big * 0.8);
         }
         const ids = a.focus || a.ids || [];
-        if (!ids.some((id) => this._resolve(id).length)) return t;
+        if (!ids.some((id) => this._resolve(id).length)) { this._warn(a, `not on screen: ${ids.join(", ")}`); return t; }
         let b = null;
         const box = () => (b = this._bbox(ids) || b || { x0: this.cam.x - 200, x1: this.cam.x + 200, y0: this.cam.y - 200, y1: this.cam.y + 200 });
         return this._camTo(tl,
@@ -1023,14 +1899,21 @@ export class Motion {
       }
       case "math": {
         const o = this.objs.get(a.id);
-        if (!o || o.type !== "math") return t;
+        if (o && !o.removed && o.words && (a.terms || []).length) // a text block: it takes the new words as text
+          return this.act(tl, { do: "morph", id: o.id, text: (a.terms || []).map((x) => plainTex(x.tex)).join(" ").replace(/\s+/g, " ").trim(), at: a.at }, t);
+        if (!o || o.type !== "math") { this._warn(a, o ? `a ${o.type} isn't an equation` : "nothing by that id is on screen"); return t; }
         const keep = new Set((a.terms || []).map((x) => `${o.id}.${x.id}`));
         const plan = this._mathLayout(o, a.terms || [], false);
         for (const [tid, term] of o.terms) if (!keep.has(tid)) { this._exit(tl, term, t); term.removed = true; o.terms.delete(tid); }
         let k = 0;
+        const staged = this.floating.find((f) => f.parts.has(o));
         for (const p of plan) {
+          if (p.fresh && staged) this._float(tl, staged, p.term, t + DUR.small + STAGGER * k); // laid out from the home spot: the plain offset
           if (p.fresh) this._enter(tl, [p.term], t + DUR.small + STAGGER * k++);
-          else this._arcMove(tl, p.term, p.fx, p.fy, t + STAGGER * k++, DUR.big * 0.8, 0.3);
+          else {
+            if (p.term.fit !== plan.fit) { tl.to(p.term.g, { scale: plan.fit, duration: DUR.big * 0.8, ease: EASE.move }, t + STAGGER * k); p.term.fit = plan.fit; }
+            this._arcMove(tl, p.term, p.fx, p.fy, t + STAGGER * k++, DUR.big * 0.8, 0.3);
+          }
         }
         for (const r of plan.retex || []) {
           // same term, new content (c becomes 13): squash, swap the glyphs, spring back
@@ -1057,13 +1940,15 @@ export class Motion {
       }
       case "param": {
         const o = this.objs.get(a.id);
-        if (!o || o.type !== "plot") return t;
+        if (!o || o.type !== "plot") { this._warn(a, o ? `a ${o.type} isn't a plot` : "nothing by that id is on screen"); return t; }
         tl.to(o.params, { ...a.params, duration: a.duration || DUR.big * 1.4, ease: "power2.inOut", onUpdate: () => this._drawPlot(o) }, t);
         return t + (a.duration || DUR.big * 1.4);
       }
       case "relayout": {
+        t = this._settle(tl, t);
+        for (const m of this.objs.get(a.id)?.members || []) if (this.objs.get(m)) delete this.objs.get(m).home;
         const ref = this.objs.get(a.id);
-        if (!ref) return t;
+        if (!ref) { this._warn(a, "no tree by that id"); return t; }
         const spec = { ...ref.spec, root: a.root };
         const L = this._treeLayout(spec);
         const want = new Set(L.nodes.map((n) => n.id));
@@ -1074,7 +1959,7 @@ export class Motion {
           if (ex && !ex.removed) {
             const p = this.toWorld(n.x, n.y);
             this._arcMove(tl, ex, p.x, p.y, t + STAGGER * k++, DUR.big * 0.85, 0.25);
-            if (ex.text && ex.text.textContent !== n.label) this._squashLabel(tl, ex.text, n.label, t);
+            if (ex.text && ex.text.textContent !== plainOf(n.label)) this._squashLabel(tl, ex.text, n.label, t);
           } else this._enter(tl, this.create({ type: "node", id: n.id, x: n.x, y: n.y, label: n.label, color: n.color || spec.color }), t + DUR.small);
         }
         for (const m of ref.members) {
@@ -1092,22 +1977,44 @@ export class Motion {
       }
       case "pointer": {
         const p = this.objs.get(a.id);
-        if (!p || p.type !== "pointer") return t;
-        const st = p;
-        tl.call(() => { st.prev = st.target; st.target = a.target; st.k = 0; }, null, t);
-        tl.to(st, { k: 1, duration: DUR.standard, ease: EASE.move }, t);
+        if (!p || p.type !== "pointer") { this._warn(a, p ? `a ${p.type} isn't a pointer` : "no pointer by that id"); return t; }
+        this._slotPast(tl, a.target, t);
+        if (!this._resolve(a.target).length) this._warn(a, `its target ${a.target} isn't on screen`);
+        this._movePointer(tl, p, a.target, t);
+        // a pointer that follows this one ("j follows i, one to the right") moves with it, the pair
+        // side by side, even off the end of the array (where it points at an empty slot)
+        const cell = /^(.*)\[(-?\d+)\]$/.exec(a.target);
+        if (cell) for (const q of this.objs.values()) {
+          if (q.type !== "pointer" || q.removed || q.spec?.follow !== p.id) continue;
+          const to = `${cell[1]}[${Number(cell[2]) + (Number(q.spec.offset) || 1)}]`;
+          this._slotPast(tl, to, t);
+          if (this._resolve(to).length) this._movePointer(tl, q, to, t);
+        }
         return t + DUR.standard;
       }
       case "payoff": {
         const o = this._resolve(a.id)[0];
-        if (!o) return t;
-        tl.to(o.inner, { scale: 1.32, duration: 7 * FR, ease: "power3.out", transformOrigin: "50% 50%" }, t);
-        tl.to(o.inner, { scale: 1, duration: 28 * FR, ease: EASE.snap }, t + 7 * FR);
+        if (!o) { this._warn(a, "nothing by that id is on screen"); return t; }
+        this._glide = PITCH.level;
+        // The point lands: the thing lifts a touch and settles, its glow comes up, and an accent stroke
+        // draws in (an underline under words, a trace around a shape or along a line: see _mark), then
+        // fades. (Two expanding rings and a 32% swell read as noise, not emphasis.)
         const pc = COLOR_KEYS.includes(a.color) ? a.color : "c3";
-        if (o.shape) tl.to(o.shape, { attr: { fill: real(o.dot ? color(pc) : `var(--m-${pc}-soft)`) }, duration: 8 * FR }, t);
-        for (const m of o.type === "math" ? [...o.terms.values()] : [o]) if (m.halo) tl.to(m.halo, { opacity: GLOW, duration: 6 * FR }, t);
-        this._burst(tl, o, t + 4 * FR);
-        return t + 35 * FR;
+        // a payoff on something still arriving waits until it has landed: its entrance, the lift, and
+        // the settle all ran into each other (grow, grow, shrink in half a second), and read as the
+        // animation restarting
+        // (a time counts only on the timeline it was recorded on: the player builds each beat on its own
+        // timeline from 0, but a seek rebuilds everything before it on one long one, and a recap's payoff on
+        // an object from scene 3 waited five minutes into a beat for its scene-3 entrance)
+        const landed = Math.max(...(o.type === "math" ? [o, ...o.terms.values()] : [o]).map((m) =>
+          Math.max(m.enterTl === tl ? m.enterEnd ?? 0 : 0, m.revealTl === tl ? m.revealEnd ?? 0 : 0)));
+        t = Math.max(t, landed - 9 * FR); // an entrance eases out: by here it has visibly settled
+        tl.to(o.inner, { scale: 1.06, duration: 0.28, ease: "sine.out", transformOrigin: "50% 50%" }, t);
+        tl.to(o.inner, { scale: 1, duration: 0.5, ease: "sine.inOut" }, t + 0.28);
+        if (o.shape) tl.to(o.shape, { attr: { fill: real(o.dot ? color(pc) : `var(--m-${pc}-soft)`) }, duration: 0.35, ease: "power2.out" }, t);
+        for (const m of o.type === "math" ? [...o.terms.values()] : [o]) if (m.halo) this._glowTo(tl, m, GLOW, t, 0.3);
+        this._mark(tl, o, pc, t + 0.08);
+        return t + 0.65; // the narration may go on once the mark is drawn (it holds and fades over what follows)
       }
       case "exit": {
         // a composite's parts are objects of their own (an equation's terms, an array's slots and
@@ -1117,19 +2024,30 @@ export class Motion {
         const os = ref?.type === "treeref" && !ref.removed
           ? [ref, ...ref.members.map((m) => this.objs.get(m)).filter((m) => m && !m.removed)]
           : this._resolve(a.id).flatMap((o) => this._group(o.id)?.parts || [o]);
-        if (!os.length) return t;
+        if (!os.length) { this._warn(a, "nothing by that id is on screen"); return t; }
+        this._glide = PITCH.leave; // it shrinks away
+        const drawn = this._intoExits?.has(a); // the add on this word turns it into the new thing (_grow)
         for (const o of new Set(os)) {
-          if (o.type !== "treeref") this._exit(tl, o, t); // its g is its first node's, exited with the members
+          if (o.type !== "treeref" && !drawn) this._exit(tl, o, t); // its g is its first node's, exited with the members
           o.removed = true;
+        }
+        // what was attached to them goes too: a pointer at a removed box, a line to a removed node
+        // (left behind, it pointed at empty space)
+        for (const x of this.objs.values()) {
+          if (x.removed) continue;
+          const gone = (id) => this.objs.get(id)?.removed;
+          if ((x.type === "pointer" && gone(x.target)) || (x.type === "edge" && (gone(x.from) || gone(x.to)))) { this._exit(tl, x, t); x.removed = true; }
         }
         return t + DUR.standard;
       }
       default:
+        this._warn(a, `the engine has no "${a.do}" action`);
         return t;
     }
   }
 
   _exit(tl, o, t) {
+    if (o.marks?.length) tl.to(o.marks, { opacity: 0, duration: 8 * FR, ease: "power1.in" }, t); // its payoff mark goes with it
     const target = o.type === "edge" || o.type === "arrow" ? o.g : o.inner;
     tl.to(target, { scale: 1.06, duration: 4 * FR, ease: "power1.out", transformOrigin: "50% 50%" }, t); // anticipation
     tl.to(target, { scale: 0, opacity: 0, duration: 10 * FR, ease: EASE.exit }, t + 4 * FR);
@@ -1140,13 +2058,15 @@ export class Motion {
   // The camera moves to the scene's region. With a heading, it's a section break: the heading
   // whips through in kinetic type while parallax layers slide. Returns the timeline end time.
   enterScene(tl, si, t = 0, { instant = false } = {}) {
+    this._settle(tl, t, true);
+    this.camAimed = false;
     const prev = this.scene;
     this.scene = si;
     const r = region(si);
     // the focus state belongs to the scene that's ending
     for (const o of this.objs.values()) if (o.g && o.type !== "treeref") tl.set(o.g, { opacity: 1 }, t);
-    for (const o of this.objs.values()) if (o.halo) tl.set(o.halo, { opacity: 0 }, t);
-    this.focused.clear();
+    for (const o of this.objs.values()) if (o.halo) this._glowTo(tl, o, 0, t, 0);
+    this.focused.clear(); this.focusIds = [];
     if (instant || si === 0 && prev === 0) {
       tl.set(this.cam, { x: r.x + W / 2, y: r.y + H / 2, s: 1, onComplete: () => this.applyCam() }, t);
       tl.call(() => this.applyCam(), null, t);
@@ -1162,14 +2082,22 @@ export class Motion {
     const label = this._label(card, heading, size, "var(--m-ink)", 750, "var(--m-display)");
     label.setAttribute("x", W / 2); label.setAttribute("y", H / 2 - 12);
     const ruleW = Math.min(W * 0.5, Math.max(160, this._textWidth(heading, size, 750, "var(--m-display)") * 0.35));
-    const rule = el("rect", { x: W / 2 - ruleW / 2, y: H / 2 + size * 0.55 + 10, width: ruleW, height: 8, rx: 4, fill: "var(--m-c1)" }, card);
+    // the rule is one pen stroke growing out from its middle, hidden until it draws (a bar stretched
+    // from nothing showed at full width for a few frames first, then snapped to nothing and grew
+    // again: it played twice; two half-strokes left a darker seam where they overlapped as it faded)
+    const ry = H / 2 + size * 0.55 + 14, half = ruleW / 2 - 4;
+    const rule = el("line", { x1: W / 2 - half, y1: ry, x2: W / 2 + half, y2: ry, stroke: "var(--m-c1)", "stroke-width": 8, "stroke-linecap": "round",
+      pathLength: 1, "stroke-dasharray": "0 1", "stroke-dashoffset": -0.5, opacity: 0 }, card);
+    const grow = { k: 0 }; // the dash's share of the line, kept centered
+    const drawRule = () => { rule.setAttribute("stroke-dasharray", `${grow.k} 1`); rule.setAttribute("stroke-dashoffset", grow.k / 2 - 0.5); };
     const travel = 30 * FR, land = t + 20 * FR;
     tl.to(this.cam, { keyframes: [{ s: 0.9, duration: travel / 2, ease: "sine.in" }, { s: 1, duration: travel / 2, ease: "sine.out" }], onUpdate: () => this.applyCam() }, t);
     tl.to(this.cam, { x: r.x + W / 2, y: r.y + H / 2, duration: travel, ease: "power3.inOut", onUpdate: () => this.applyCam() }, t);
     tl.set(card, { opacity: 1 }, land);
     tl.fromTo(label, { y: 36, opacity: 0 }, { y: 0, opacity: 1, duration: 16 * FR, ease: EASE.enter, immediateRender: false }, land);
-    tl.fromTo(rule, { scaleX: 0, transformOrigin: "50% 50%" }, { scaleX: 1, duration: 14 * FR, ease: EASE.enter, immediateRender: false }, land + 5 * FR);
-    tl.to([label, rule], { y: -24, opacity: 0, duration: 10 * FR, ease: EASE.exit, stagger: 2 * FR }, land + 34 * FR);
+    tl.set(rule, { opacity: 1 }, land + 5 * FR);
+    tl.fromTo(grow, { k: 0 }, { k: 1, duration: 14 * FR, ease: EASE.enter, immediateRender: false, onUpdate: drawRule }, land + 5 * FR);
+    tl.to([label, rule], { y: -24, opacity: 0, duration: 10 * FR, ease: EASE.exit }, land + 34 * FR); // they leave as one
     tl.set(card, { opacity: 0 }, land + 47 * FR);
     tl.call(() => card.remove(), null, land + 48 * FR);
     this.events.push({ at: t, beat: -1, do: "section", ids: [], word: heading });
@@ -1181,6 +2109,58 @@ export class Motion {
 // ---------------------------------------------------------------- timing helpers
 
 const norm = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+
+// An equation is laid out as separate terms so they can move, and a term like "+1" or "T(n)=" was
+// typeset on its own: TeX read the + as a sign stuck to the 1 and gave = no space after it, while
+// the fixed gap between terms fell on the other side ("1 +1 +n"). A term that starts with an
+// operator after a finished term gets "{}" before it, one that ends with an operator before the next
+// term gets "{}" after it, so TeX spaces the operator evenly on both sides, and the gap there goes
+// (tight). A minus right after another operator ("= -3") stays a sign.
+const OP = "[+\\-=<>−]|\\\\(?:cdot|times|pm|mp|le|leq|ge|geq|ne|neq|approx|equiv|in|notin|to|div|sim|cup|cap|subset|subseteq|lt|gt)(?![A-Za-z])";
+const LEADS = new RegExp(`^\\s*(?:${OP})`), ENDS = new RegExp(`(?:${OP})\\s*$`), ONLY = new RegExp(`^\\s*(?:${OP})\\s*$`);
+function spaceOps(terms) {
+  const out = terms.map((t) => ({ ...t }));
+  out.forEach((t, i) => {
+    const tex = String(t.tex ?? "");
+    if (ONLY.test(tex)) return; // a bare "=" or "+": the gaps on either side space it
+    const next = terms[i + 1];
+    if (i > 0 && LEADS.test(tex) && !ENDS.test(String(terms[i - 1].tex ?? ""))) { t.tex = `{}${tex}`; t.tight = true; }
+    if (next && ENDS.test(tex) && !LEADS.test(String(next.tex ?? ""))) { t.tex = `${t.tex}{}`; out[i + 1].tight = true; }
+  });
+  return out;
+}
+
+// things simple enough to turn into one another (an exit and an add on the same word: _grow)
+const MORPHS = new Set(["box", "node", "text", "title"]);
+
+// A list being shown: three or more things of one kind added together (boxes, labels, dots). They
+// come in one at a time, each with the step tik, like an array building. Lines and the values that
+// ride inside a box ("a#0") aren't items of their own.
+function listOf(objs) {
+  const items = objs.filter((o) => o && !["edge", "arrow", "treeref", "pointer", "caption", "title"].includes(o.type) && !/#\d+$/.test(o.id));
+  const count = {};
+  for (const o of items) count[o.type] = (count[o.type] || 0) + 1;
+  return new Set(items.filter((o) => count[o.type] >= 3));
+}
+
+// Matching words on screen to words in the narration: numbers as the narrator says them ("4" is
+// "four"), and a word matches its plural or other simple endings ("input" in "inputs").
+const NUMBER_WORDS = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(" ");
+const TENS = "_ _ twenty thirty forty fifty sixty seventy eighty ninety".split(" ");
+const SKIP_WORDS = new Set(["a", "an", "the", "of", "to", "and", "or", "in", "on", "is", "are", "by", "for", "with"]);
+// up to 99, run together the way norm() leaves a spoken "thirty-one": "31" is "thirtyone"
+function spokenKey(w) {
+  const k = norm(String(w));
+  if (!/^\d+$/.test(k) || Number(k) > 99) return k;
+  const n = Number(k);
+  return n < 20 ? NUMBER_WORDS[n] : TENS[Math.floor(n / 10)] + (n % 10 ? NUMBER_WORDS[n % 10] : "");
+}
+function sameWord(said, shown) {
+  if (!said || !shown) return false;
+  if (said === shown) return true;
+  const [short, long] = said.length < shown.length ? [said, shown] : [shown, said];
+  return short.length >= 4 && long.startsWith(short) && long.length - short.length <= 3;
+}
 
 // Word start times (s) for a narration when the voice gave none: ~150 words/min, longer words
 // and punctuation take longer.
@@ -1194,19 +2174,37 @@ export function estimateWords(narration, wpm = 150) {
   return { starts, duration };
 }
 
+// The index of the narration word an `at` phrase starts on (-1 when it isn't there).
+export function atIndex(words, at) {
+  const phrase = String(at || "").split(/\s+/).map(norm).filter(Boolean);
+  for (let i = 0; phrase.length && i + phrase.length <= words.length; i++) if (phrase.every((p, k) => words[i + k] === p)) return i;
+  return phrase.length ? words.indexOf(phrase[0]) : -1;
+}
+
+// When each narration word starts, in seconds: the voice's own timings when it gave them, else an
+// estimate stretched over the clip's real length. (Qwen and a VoiceStudio line not yet timed give
+// none; an empty list made every action fire at the start of its line.)
+export function spokenStarts(narration, timing) {
+  narration = narration || "";
+  const n = narration.split(/\s+/).filter(Boolean).length;
+  if (timing?.starts?.length === n) return timing.starts;
+  const est = estimateWords(narration);
+  const k = timing?.duration ? timing.duration / est.duration : 1;
+  return est.starts.map((s) => s * k);
+}
+
 // When each action fires: the first word of its `at` phrase, plus an optional offset.
 export function actionTimes(beat, starts) {
-  const words = beat.narration.split(/\s+/).filter(Boolean).map(norm);
+  const words = (beat.narration || "").split(/\s+/).filter(Boolean).map(norm);
   return (beat.actions || []).map((a) => {
     if (!a.at) return NaN;
-    const phrase = String(a.at).split(/\s+/).map(norm).filter(Boolean);
-    let at = -1;
-    for (let i = 0; phrase.length && i + phrase.length <= words.length && at < 0; i++) if (phrase.every((p, k) => words[i + k] === p)) at = i;
-    if (at < 0 && phrase.length) at = words.indexOf(phrase[0]);
+    let at = atIndex(words, a.at);
     if (at < 0) return NaN;
+    // emphasis lands when the point is made: on the last word of its phrase, not the first
+    if (a.do === "payoff") at = Math.min(words.length - 1, at + String(a.at).split(/\s+/).filter(Boolean).length - 1);
     return Math.max(0, (starts[at] ?? 0) + Number(a.offset || 0));
   });
 }
 
-export const POST_REVEAL = 0.8;
+export const POST_REVEAL = 0.3; // a breath after the payoff's mark is drawn, before the next line
 export const SCENE_GAP = 0.25;

@@ -19,6 +19,11 @@ cd ~/Desktop/engram
 ```
 
 Requires [uv](https://docs.astral.sh/uv/) (it installs Python 3.12 and the dependencies on first run).
+The first screen sets up your vault: pick it, and engram works out how it's organized from its structure
+(folders, frontmatter, headings, links; never what the notes say). Turn off any course, project or folder you
+don't want in engram, adjust how groups, hubs, units and lectures are found (the counts and example headings
+update as you go), then pick a narrator voice and a model in Settings. Reopen it any time from the vault name
+in the sidebar.
 Pick a note in the sidebar, choose the whole note or one section, and press **Make lesson**.
 A built-in demo lesson on heap insertion is ready to play right away.
 
@@ -134,13 +139,55 @@ app opens the session. engram never writes to the calendar; the skills book bloc
 Every run writes `~/.engram.json` (`home`, `url`, `data`) so skills and other tools can find this install.
 The plan and exam formats are the Pydantic models in `engram/schema.py`.
 
-## Claude
+## Models
 
-Lessons are written by Claude from the note's text. Two backends; `auto` picks the first that works:
+Lessons are written by a model from the note's text. `ENGRAM_LLM` picks the backend; `auto` uses the
+Anthropic API if a key is set, else Claude Code:
 
-- **Anthropic API**: set `ANTHROPIC_API_KEY` in `.env`. Uses `claude-opus-5-5` with adaptive thinking.
-- **Claude Code**: if there's no key, engram runs `claude -p` and uses whatever subscription
-  Claude Code is logged into, on `claude-opus-5-5` (`ENGRAM_CLI_MODEL` to change). No API key needed.
+| Backend | Runs on | Setup |
+|---|---|---|
+| `api` | Anthropic API key | `ANTHROPIC_API_KEY` in `.env`; `claude-opus-5-5` with adaptive thinking |
+| `cli` | your Claude subscription | Claude Code installed and logged in (`claude`); `ENGRAM_CLI_MODEL` to change the model |
+| `codex` | your ChatGPT plan | OpenAI's Codex CLI installed and logged in (`codex login`) |
+| `agy` | your Google AI plan (Gemini) | Google's Antigravity CLI installed and logged in (run `agy` once) |
+| `openai` | any OpenAI-compatible server | `ENGRAM_OPENAI_URL`: a local model (llama.cpp `http://127.0.0.1:8080/v1`, LM Studio, Ollama), OpenRouter, or Gemini's API, plus `ENGRAM_OPENAI_KEY` if it needs one |
+
+**List several to keep going past a usage limit**: `ENGRAM_LLM=cli,codex,agy` writes with Claude
+Code until its limit hits, then carries on with Codex, then Antigravity, and goes back to each one
+when its limit resets. A lesson only pauses when every backend is out.
+
+**Route each kind of work to its own models.** Every call belongs to one of four groups, and each
+group can have its own list (a group without one uses `ENGRAM_LLM`; repairs without one follow the video's):
+
+| Group | Steps | Setting |
+|---|---|---|
+| video | outline, storyboard, visual review | `ENGRAM_LLM_VIDEO` |
+| repair | small fixes to a storyboard the checker flagged | `ENGRAM_LLM_REPAIR` |
+| writing | lesson text, worked problems, practice, unit exam | `ENGRAM_LLM_WRITING` |
+| checks | grading, read-throughs, pronunciation, small fix-ups | `ENGRAM_LLM_CHECKS` |
+
+For example, keep the storyboards on Claude and hand the rest to Gemini first:
+`ENGRAM_LLM_VIDEO=cli,agy`, `ENGRAM_LLM_WRITING=agy,cli`, `ENGRAM_LLM_CHECKS=agy,cli`.
+Repairs are many short patches, so they can go to Gemini first too (`ENGRAM_LLM_REPAIR=agy,cli`)
+while the storyboard and the visual review (Antigravity can't see images) stay on Claude.
+`data/usage.jsonl` records each call's step and model, so you can see where the usage goes.
+Storyboard repairs are the biggest cost after the storyboard itself, and most come from the pacing
+check: `ENGRAM_WORD_GAP` (default 9) is the most spoken words allowed without something new on screen (twice that in the beat right after a payoff, which holds the result still).
+Raising it to 12 spends fewer repairs on pacing.
+
+Each backend has a model per tier: the video outline (`plan`), the bulk of the writing (`bulk`), and
+small checks (`light`). Set them with `ENGRAM_CODEX_MODEL`, `ENGRAM_CODEX_MODEL_BULK`,
+`ENGRAM_CODEX_MODEL_LIGHT` (the same for `AGY` and `OPENAI`); blank uses the tool's own default.
+Antigravity defaults to Gemini 4 Neon (`gemini-4-neon-high`, `-medium`) with Hydrogen for checks.
+
+The video's visual review needs a model that sees images: Claude, Codex, or an `openai` model with
+`ENGRAM_OPENAI_VISION=1`. Antigravity can't take images headless, so with only `agy` left the
+review is skipped and the pixel checks still run.
+
+The prompts were tuned on Claude. Other models get engram's JSON repair and one retry with the error
+attached, but expect more retries, and check a lesson or two before generating a whole unit.
+Each service's own terms apply to using it from engram: using a subscription CLI from another
+program is allowed by some and limited by others, so read the one you use.
 
 A lesson takes about 20–30 minutes to generate, most of it the storyboard → render → repair rounds
 for the video. A plan makes `ENGRAM_JOBS` lessons at once (default 3). It's saved to `data/lessons/`, so you only generate it once.
@@ -148,13 +195,29 @@ for the video. A plan makes `ENGRAM_JOBS` lessons at once (default 3). It's save
 ## Voices
 
 Choose a voice from the menu at the bottom of the sidebar, and switch between a **female and a male
-narrator** with the toggle there or in the lesson player's controls. Audio is cached per sentence and
+narrator** with the toggle there or in the lesson player's controls. With VoiceStudio, a menu of
+all its voices replaces the toggle: its default voice, the voice profiles you've made in it, and
+the preset voices of each engine it has ready (an engine whose model fails to load drops out of the
+menu until VoiceStudio restarts). Exports use the voice you picked. Audio is cached per sentence and
 voice in `data/audio/`.
+
+VoiceStudio takes 20–45 seconds a line, far too slow to speak a lesson live, so its narration is
+**rendered ahead**. Pick its voice in the **narrator menu next to "Make lesson"** (on a note, a class or a
+unit page), and once the lesson is made, every line is rendered once in the background and reused from
+then on. Opening a lesson in a VoiceStudio voice it hasn't been rendered in queues that voice, and
+the line under the lesson's title shows the progress. Until a line is ready, Kokoro (or the browser
+voice) reads it, so playback never waits. Switching between voices a lesson has been rendered in, or to
+Kokoro or the browser voice, is instant. Rendering makes all the speech first and then times all the
+words, so VoiceStudio keeps one model loaded per pass instead of swapping models on every line.
+
+VoiceStudio is the one voice that needs another app: it doesn't come with engram, so install it
+separately. Once it's installed and running, engram picks it up with no other setup.
 
 | Voice | Cost | Setup |
 |---|---|---|
 | **ElevenLabs** | paid | `ELEVENLABS_API_KEY=...` in `.env` (optional: `ELEVENLABS_VOICE_ID`) |
-| **VoiceStudio** | free, open source (AGPL-3.0), runs locally as a separate app | Install and start [VoiceStudio](https://github.com/debpalash/VoiceStudio); engram uses it while it's running (`VOICESTUDIO_URL`, default `http://127.0.0.1:3900`). Word timings come from transcribing each take, so its WhisperX recognizer should be active (`voicestudio engines select --type asr whisperx`). The first line after launch waits while its models load |
+| **VoiceStudio** | free, open source (AGPL-3.0), runs locally as a separate app | Not included with engram: download and install [VoiceStudio](https://github.com/debpalash/VoiceStudio/releases) yourself (Mac, Windows and Linux builds), then start it. Engram is compatible with it and adds it to the voice menu, within about 30 seconds, whenever it's running (`VOICESTUDIO_URL`, default `http://127.0.0.1:3900`); while it's closed, it isn't listed. Word timings come from transcribing each take, so its WhisperX recognizer should be active (`voicestudio engines select --type asr whisperx`). The first line after launch waits while its models load |
+| **Qwen3-TTS** | free, open source (Apache-2.0), runs locally on Apple Silicon or an NVIDIA GPU | Mac: `./scripts/get-qwen.sh` (two 0.6B models, about 1 GB each, through [mlx-audio](https://github.com/Blaizzy/mlx-audio)). Windows: `scripts\get-qwen.ps1`; Linux: `./scripts/get-qwen.sh` (Qwen's own [qwen-tts](https://github.com/QwenLM/Qwen3-TTS) on PyTorch CUDA 12.8, two 0.6B models, about 2.4 GB each, ~2.6 GB of VRAM; start engram with `uv run --extra qwen python -m engram`). Speaks live, faster than real time once loaded (an M2, or an RTX 5070 Ti at ~0.9x a line's length with CUDA graphs; the first line after picking it waits a few seconds for the model). On a GPU, `./engram.sh lesson narrate <lesson-id ...> [--plan P] --voice ryan` renders a lesson's narration ahead, 8 lines at a time (`QWEN_BATCH`), at ~0.16x real time. A menu of its preset speakers (Ryan and Aiden are its native English ones) and of **cloned voices**: put a 5-15 second clip in `data/voices/<name>.wav` and what it says in `data/voices/<name>.txt`, and it's listed under "Your voices". Built for one consistent narrator across a whole video: each preset speaker gets one reference clip (made the first time it's used, in `data/voices/.anchors/`), every line is cloned from it with a fixed seed, a take whose pitch drifts is redone, and every line is evened out to one loudness and a brisk ~160 words a minute (pitch kept, some natural variation left in). No word timings, so captions are paced by estimate |
 | **Kokoro** | free, open source (Apache-2.0), runs locally | `./scripts/get-kokoro.sh` (about 350 MB). Female `af_heart`, male `am_michael` by default. Reports word timings, so motion lands on the spoken word |
 | **macOS voice** | free, built in | nothing; uses `say` |
 | **Browser voice** | free | nothing; uses the browser's speech engine |
@@ -164,16 +227,18 @@ and runs on the CPU. If a voice fails mid-lesson, the player falls back to the b
 
 ## Configuration
 
-Copy `.env.example` to `.env`. The main settings:
+Open **Settings** in the sidebar to set everything below in the app: voice providers and their keys (ElevenLabs can check a key and list your account's voices to pick from), model backends, per-step routing and generation limits. It saves to `.env` and applies most changes at once; the few marked *restart* take effect when engram restarts. A key set in the shell that starts engram wins over `.env` and shows as locked. The page only answers requests from the computer engram runs on.
+
+Or copy `.env.example` to `.env` and edit it. The main settings:
 
 - `ENGRAM_VAULT`: vault path (defaults to the iCloud vault `Notes`)
-- `ENGRAM_LLM`: `auto` | `api` | `cli`
+- `ENGRAM_LLM`: `auto` | `api` | `cli` | `codex` | `agy` | `openai`, or several in order (see Models)
 - `ENGRAM_TTS`: default voice provider
 - `KOKORO_VOICE_FEMALE` / `KOKORO_VOICE_MALE` (and the same pair for `SAY_`, `ELEVENLABS_` and `VOICESTUDIO_`): which
-  voice the female/male toggle uses for each provider
+  female and male voice each provider offers in the sidebar's narrator menu
 
-The vault is read-only to engram: it never writes to your notes. `Daily/`, `Attachments/`, and
-`Templates/` are skipped.
+The vault is read-only to engram: it never writes to your notes. Folders and groups turned off in vault setup
+(saved to `data/vault.json`) are skipped.
 
 ## Keyboard
 
@@ -188,7 +253,8 @@ engram/
   lessons.py   prompt + validation for lesson generation, grading, fresh practice
   schema.py    the lesson format (visualize → guided → practice)
   llm.py       Anthropic API or `claude -p`
-  tts.py       ElevenLabs / VoiceStudio / Kokoro / say, cached
+  tts.py       ElevenLabs / VoiceStudio / Qwen3-TTS / Kokoro / say, cached
+  narration.py VoiceStudio narration rendered ahead in the background, one lesson at a time
   srs.py       SM-2 scheduling (exam-aware), progress, sessions, exam attempts in SQLite
   plans.py     study plans, session resolution against the calendar, practice exam grading
   secretary.py read-only bridge to the secretary's calendar

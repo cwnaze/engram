@@ -54,6 +54,19 @@ def test_vault_tree(tmp_path):
     assert note["links"] == ["COP3530"]
 
 
+
+def test_hidden_groups_leave_the_tree_but_setup_still_sees_them(tmp_path):
+    from engram.analyze import preview
+    from engram.profile import Profile
+
+    (tmp_path / "COP3530.md").write_text("---\ntype: hub\ncourse: cop3530\n---\n# Hub\n", encoding="utf-8")
+    (tmp_path / "Recipes.md").write_text("---\ncourse: recipes\n---\n# Pie\n", encoding="utf-8")
+    p = Profile(vault=str(tmp_path), hidden_groups=["recipes"])
+    assert [g["key"] for g in Vault(profile=p).tree()] == ["cop3530"]
+    pv = preview(p)
+    assert pv["groups"] == 1 and {g["key"]: g["hidden"] for g in pv["list"]} == {"cop3530": False, "recipes": True}
+
+
 def test_schedule():
     ease, interval, reps = schedule(2.5, 0, 0, 2)
     assert (interval, reps) == (1, 1)
@@ -429,3 +442,377 @@ def test_tutor_is_grounded_in_the_lesson_and_hides_practice_answers(monkeypatch)
     assert "don't give the answer to the card they're on" in sent["system"]
     with pytest.raises(ValueError):
         chat.answer(lesson, [{"role": "assistant", "text": "hi"}])  # nothing asked
+
+
+def test_voicestudio_lists_profiles_and_presets_and_speaks_the_chosen_voice(tmp_path, monkeypatch):
+    import io
+
+    from engram import tts
+
+    listing = {"voices": [{"voice_id": "alloy", "name": "Alloy", "type": "openai_alias"},
+                          {"voice_id": "demo0001", "name": "Demo Voice", "type": "profile"}],
+               "engines": [{"id": "omnivoice", "display_name": "VoiceStudio (k2-fsa/OmniVoice)", "available": True,
+                            "preset_voices": []},
+                           {"id": "kittentts", "display_name": "KittenTTS (English, 8 preset voices)", "available": True,
+                            "preset_voices": ["expr-voice-3-m"]},
+                           {"id": "supertonic3", "display_name": "Supertonic-3", "available": False, "preset_voices": ["M1"]}]}
+    monkeypatch.setattr(tts.urllib.request, "urlopen", lambda req, timeout=5: io.BytesIO(json.dumps(listing).encode()))
+    monkeypatch.setattr(tts, "_vs_list", (0.0, []))
+    monkeypatch.setattr(tts, "_vs_broken", set())
+    voices = tts.voicestudio_voices()
+    # the OpenAI names all play the default voice and an unavailable engine's presets can't play: neither is offered
+    assert [(v["id"], v["group"]) for v in voices] == [(f"design:{k}", "Narrators") for k, _, _ in tts.VOICESTUDIO_NARRATORS] + [
+        ("default", "VoiceStudio"), ("demo0001", "Your voices"), ("kittentts:expr-voice-3-m", "KittenTTS")]
+    sent = []
+
+    def post(path, data, content_type, timeout=300):
+        if path.endswith("/speech"):
+            sent.append(json.loads(data))
+            return _mp3(20)
+        raise tts.TTSError("no recognizer")
+
+    monkeypatch.setattr(tts, "_vs_post", post)
+    monkeypatch.setattr(tts, "available", lambda: ["voicestudio"])
+    monkeypatch.setattr(tts, "CACHE", tmp_path)
+    tts.synthesize("One line.", "voicestudio", voice="kittentts:expr-voice-3-m")
+    tts.synthesize("One line.", "voicestudio", voice="demo0001")
+    tts.synthesize("One line.", "voicestudio", voice="deleted-profile")  # gone: falls back to the gender's voice
+    tts.synthesize("One line.", "voicestudio", voice="design:librarian")
+    tts.synthesize("Another line.", "voicestudio", voice="design:librarian")
+    assert [(s["model"], s["voice"]) for s in sent[:3]] == [("kittentts", "expr-voice-3-m"), ("tts-1", "demo0001"),
+                                                            ("tts-1", "default")]
+    # a designed narrator is OmniVoice's voice shaped by its description, with the same seed on every line
+    assert sent[3]["model"] == "omnivoice" and sent[3]["instruct"] == "female, middle-aged, low pitch, british accent"
+    assert sent[3]["seed"] == sent[4]["seed"]
+
+
+def test_voicestudio_narration_renders_ahead_in_two_passes(tmp_path, monkeypatch):
+    """Playback never waits on VoiceStudio: a line it hasn't rendered is refused (the player speaks it
+    with a fast voice), and the background render makes every line's speech before any transcription,
+    so VoiceStudio isn't swapping models on each line."""
+    import pytest
+
+    from engram import narration, tts
+
+    calls = []
+
+    def post(path, data, content_type, timeout=300):
+        calls.append(path.rsplit("/", 1)[-1])
+        if path.endswith("/speech"):
+            return _mp3(50)
+        return json.dumps({"words": [{"word": "the", "start": 0.1, "end": 0.3}], "duration": 1.3, "text": "the"}).encode()
+
+    monkeypatch.setattr(tts, "_vs_post", post)
+    monkeypatch.setattr(tts, "available", lambda: ["voicestudio", "browser"])
+    monkeypatch.setattr(tts, "CACHE", tmp_path / "audio")
+    monkeypatch.setattr(narration, "STATE", tmp_path / "narration")
+    lesson = Lesson.model_validate_json(next((ROOT / "examples").glob("*.json")).read_text(encoding="utf-8"))
+    monkeypatch.setattr(narration.store, "get", lambda lesson_id: lesson)
+    lines = narration.lesson_lines(lesson)
+    assert lines
+
+    with pytest.raises(tts.NotRendered):
+        tts.synthesize(lines[0], "voicestudio", cached_only=True)
+    assert calls == []
+
+    narration._render(lesson.id, "default", {"Not quite. Check the root."})
+    n = len(lines) + 1
+    assert calls == ["speech"] * n + ["transcriptions"] * n
+    assert narration.status(lesson.id)["default"] == {"status": "ready", "total": n, "spoken": n, "timed": n}
+    path, timing = tts.synthesize(lines[0], "voicestudio", cached_only=True)
+    assert path.exists() and timing["duration"] == 1.3 and "untimed" not in timing
+
+    calls.clear()
+    narration._render(lesson.id, "default", set())  # asking again only fills gaps
+    assert calls == []
+
+
+def test_qwen_lists_presets_and_cloned_voices_and_keeps_the_chosen_one(tmp_path, monkeypatch):
+    from engram import tts
+
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    (voices / "the-explainer.wav").write_bytes(b"RIFF")
+    monkeypatch.setattr(tts, "VOICES_DIR", voices)
+    monkeypatch.setattr(tts, "CACHE", tmp_path / "audio")
+    ids = [v["id"] for v in tts.qwen_voices()]
+    assert ids[:2] == ["ryan", "aiden"] and "clone:the-explainer" in ids
+    assert {"id": "clone:the-explainer", "name": "The Explainer", "group": "Cloned voices"} in tts.qwen_voices()
+
+    spoken = []
+    monkeypatch.setattr(tts, "available", lambda: ["qwen", "browser"])
+    monkeypatch.setattr(tts, "_qwen_tts", lambda text, voice, out: (spoken.append(voice), out.write_bytes(b"wav"), {"starts": [], "duration": 1.0})[2])
+    tts.synthesize("One line.", "qwen", voice="clone:the-explainer")
+    tts.synthesize("One line.", "qwen", voice="nobody")  # not a Qwen voice: the gender's default
+    tts.synthesize("One line.", "qwen", gender="male")
+    assert spoken == ["clone:the-explainer", "serena", "ryan"]
+
+
+def test_qwen_on_cuda_speaks_presets_and_reuses_a_clips_clone_prompt(tmp_path):
+    """The CUDA adapter answers the mlx-audio calls: presets by speaker, clones from one prompt per clip."""
+    from engram import tts
+
+    calls = []
+
+    class FakeQwen:  # stands in for qwen_tts.Qwen3TTSModel
+        def generate_custom_voice(self, text, speaker, **kw):
+            calls.append(("preset", speaker, kw))
+            return [[0.1, 0.2]], 24000
+
+        def create_voice_clone_prompt(self, ref_audio, ref_text, x_vector_only_mode):
+            calls.append(("prompt", ref_text, x_vector_only_mode))
+            return {"clip": ref_audio}
+
+        def generate_voice_clone(self, text, voice_clone_prompt, **kw):
+            calls.append(("clone", voice_clone_prompt["clip"], kw))
+            return [[0.3]], 24000
+
+    ref = tmp_path / "the-explainer.wav"
+    ref.write_bytes(b"RIFF")
+    model = tts._CudaQwen.__new__(tts._CudaQwen)  # skip loading weights onto a GPU
+    model.tts, model.sample_rate, model._prompts = FakeQwen(), 24000, {}
+
+    parts = model.generate(text="Hi.", voice="ryan", lang_code="english", temperature=0.5)
+    assert list(parts[0].audio) == [0.1, 0.2] and parts[0].audio.dtype.name == "float32"
+    for _ in range(2):
+        model.generate(text="Hi.", ref_audio=str(ref), ref_text="What it says.", lang_code="english", temperature=0.5)
+    assert calls[0] == ("preset", "ryan", {"language": "English", "temperature": 0.5, "max_new_tokens": tts._qwen_cap("Hi.")})
+    assert [c[0] for c in calls[1:]] == ["prompt", "clone", "clone"]  # the prompt is worked out once
+    assert calls[1] == ("prompt", "What it says.", False)
+    model.generate(text="Hi.", ref_audio=str(ref), ref_text=None)  # no transcript: voice features only
+    assert calls[-2] == ("prompt", None, True)
+
+
+def test_rendering_qwen_ahead_batches_uncached_lines_into_the_playback_cache(tmp_path, monkeypatch):
+    import numpy as np
+
+    from engram import tts
+
+    monkeypatch.setattr(tts, "CACHE", tmp_path / "audio")
+    monkeypatch.setattr(tts, "available", lambda: ["qwen", "browser"])
+    monkeypatch.setattr(tts, "QWEN_BATCH", 2)
+    batches = []
+    monkeypatch.setattr(tts, "_qwen_batch", lambda texts, voice: (batches.append((list(texts), voice)),
+                                                                  ([np.full(2400, 0.1, np.float32) for _ in texts], 24000))[1])
+    lines = ["One.", "Two.", "One.", "Three.", "  "]
+    assert tts.render_qwen(lines, voice="ryan") == {"made": 3, "already": 0, "failed": 0}
+    assert batches == [(["One.", "Two."], "ryan"), (["Three."], "ryan")]  # duplicates and blanks skipped
+    path, timing = tts.synthesize("Two.", "qwen", voice="ryan", cached_only=True)  # playback finds it
+    assert path.exists() and timing == {"starts": [], "duration": 0.1}
+    assert tts.render_qwen(lines + ["Four."], voice="ryan") == {"made": 1, "already": 3, "failed": 0}
+
+
+def test_links_by_path_name_the_same_note():
+    from engram.vault import link_name
+
+    assert link_name("Fall 26/MAS3114/Notes/Lesson 01 - Systems") == "Lesson 01 - Systems"
+    assert link_name(" Notes/Lesson 02.md ") == "Lesson 02"
+    assert link_name("Lesson 03") == "Lesson 03"
+
+
+def test_a_qwen_take_that_runs_on_is_capped_and_caught():
+    import numpy as np
+
+    from engram import tts
+
+    line = "Six words make up this line."
+    cap = tts._qwen_cap(line)  # frames: 4 s plus three times the line at 120 words a minute
+    assert cap == 12 * (4 + 9)
+    rate = 24000
+    assert not tts._qwen_ran_on(line, np.zeros(3 * rate), rate)  # a normal 3 s take
+    assert tts._qwen_ran_on(line, np.zeros(cap // 12 * rate), rate)  # ran to the cap
+
+
+# ---------------------------------------------------------------- model backends
+
+
+def _backends(monkeypatch, llm_value: str, **extra):
+    import dataclasses
+
+    from engram import llm
+
+    # routes start empty so a developer's own ENGRAM_LLM_VIDEO/_WRITING/_CHECKS can't leak into a test
+    extra.setdefault("routes", {g: "" for g in ("video", "repair", "writing", "checks")})
+    monkeypatch.setattr(llm, "settings", dataclasses.replace(llm.settings, llm=llm_value, **extra))
+    monkeypatch.setattr(llm, "_resting", {})
+    monkeypatch.setattr(llm, "available", lambda name: True)
+    monkeypatch.setattr(llm, "_log_usage", lambda *a, **k: None)
+    return llm
+
+
+def test_a_usage_limit_hands_the_work_to_the_next_backend_until_it_resets(monkeypatch):
+    from datetime import datetime, timedelta
+
+    llm = _backends(monkeypatch, "cli,codex")
+    reset = datetime.now().astimezone() + timedelta(hours=2)
+    calls = []
+
+    def cli(*a, **k):
+        calls.append("cli")
+        raise llm.LimitError("Claude usage limit reached", reset)
+
+    monkeypatch.setattr(llm, "_complete_cli", cli)
+    monkeypatch.setattr(llm, "_complete_codex", lambda *a, **k: calls.append("codex") or "from codex")
+    assert llm.complete("sys", "prompt") == "from codex"
+    assert llm.backend_name() == "codex"  # Claude is resting until its reset
+    assert llm.complete("sys", "prompt") == "from codex"
+    assert calls == ["cli", "codex", "codex"]  # the resting backend isn't asked again
+
+    llm._resting["cli"] = datetime.now().astimezone() - timedelta(minutes=1)  # the reset has passed
+    monkeypatch.setattr(llm, "_complete_cli", lambda *a, **k: "from claude")
+    assert llm.complete("sys", "prompt") == "from claude"
+
+
+def test_every_backend_at_its_limit_pauses_until_the_soonest_reset(monkeypatch):
+    from datetime import datetime, timedelta
+
+    import pytest
+
+    llm = _backends(monkeypatch, "cli,agy")
+    now = datetime.now().astimezone()
+    monkeypatch.setattr(llm, "_complete_cli", lambda *a, **k: (_ for _ in ()).throw(llm.LimitError("x", now + timedelta(hours=3))))
+    monkeypatch.setattr(llm, "_complete_agy", lambda *a, **k: (_ for _ in ()).throw(llm.LimitError("y", now + timedelta(hours=1))))
+    with pytest.raises(llm.LimitError) as e:
+        llm.complete("sys", "prompt")
+    assert abs((e.value.reset - (now + timedelta(hours=1))).total_seconds()) < 1
+
+
+def test_codex_backend_reads_the_final_message_and_catches_its_limit(monkeypatch):
+    import subprocess
+    from datetime import datetime, timedelta
+    from pathlib import Path
+
+    import pytest
+
+    llm = _backends(monkeypatch, "codex", codex_models={"plan": "gpt-x", "bulk": "gpt-x-mini", "light": ""})
+    monkeypatch.setattr(llm.shutil, "which", lambda name: f"/bin/{name}")
+    seen = {}
+
+    def run(cmd, stdin, timeout, cwd=None):
+        seen.update(cmd=cmd, stdin=stdin)
+        Path(cmd[cmd.index("-o") + 1]).write_text('{"ok": 1}', encoding="utf-8")
+        events = ['{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}']
+        return subprocess.CompletedProcess(cmd, 0, "\n".join(events), "")
+
+    monkeypatch.setattr(llm, "_run_awake", run)
+    assert llm.complete("be brief", "the note", tier="bulk") == '{"ok": 1}'
+    cmd = seen["cmd"]
+    assert cmd[:2] == ["/bin/codex", "exec"] and cmd[-1] == "-" and "read-only" in cmd
+    assert cmd[cmd.index("-m") + 1] == "gpt-x-mini"  # the bulk tier's model
+    assert "<instructions>\nbe brief\n</instructions>" in seen["stdin"] and "the note" in seen["stdin"]
+
+    def limited(cmd, stdin, timeout, cwd=None):
+        Path(cmd[cmd.index("-o") + 1]).write_text("", encoding="utf-8")
+        err = '{"type":"error","message":"You\'ve hit your usage limit. Try again in 2 hours 5 minutes."}'
+        return subprocess.CompletedProcess(cmd, 1, err, "")
+
+    monkeypatch.setattr(llm, "_run_awake", limited)
+    with pytest.raises(llm.LimitError) as e:
+        llm.complete("s", "p")
+    want = datetime.now().astimezone() + timedelta(hours=2, minutes=5)
+    assert abs((e.value.reset - want).total_seconds()) < 5
+
+
+def test_agy_backend_parses_its_json_and_streams_long_prompts(monkeypatch):
+    import json
+    import subprocess
+
+    import pytest
+
+    llm = _backends(monkeypatch, "agy")
+    monkeypatch.setattr(llm, "_agy_path", lambda: "agy")
+    seen = []
+
+    def run(cmd, stdin, timeout, cwd=None):
+        seen.append((cmd, stdin))
+        if "stream-json" in cmd:  # the real stream: step updates, then the result wrapped in an event
+            return subprocess.CompletedProcess(cmd, 0, '{"event":"step_update","step_update":{}}\n' + json.dumps(
+                {"event": "result", "result": {"status": "SUCCESS", "response": "hi", "usage": {}}}), "")
+        return subprocess.CompletedProcess(cmd, 0, json.dumps({"status": "SUCCESS", "response": "hi", "usage": {}}), "")
+
+    monkeypatch.setattr(llm, "_run_awake", run)
+    assert llm.complete("s", "short") == "hi"
+    cmd, stdin = seen[-1]
+    assert cmd[cmd.index("--model") + 1] == llm.settings.agy_models["plan"] and cmd[cmd.index("-p") + 1].endswith("</task>")
+    assert llm.complete("s", "x" * 30000) == "hi"
+    cmd, stdin = seen[-1]
+    assert cmd[cmd.index("--input-format") + 1] == cmd[cmd.index("--output-format") + 1] == "stream-json"
+    assert cmd[cmd.index("-p") + 1] == ""  # -p needs a value; the prompt comes on stdin
+    assert json.loads(stdin)["message"]["content"].endswith("</task>")
+    assert json.loads(cmd[cmd.index("--settings") + 1]) == {"toolPermission": "strict"}
+
+    monkeypatch.setattr(llm, "_run_awake", lambda cmd, stdin, timeout, cwd=None: subprocess.CompletedProcess(
+        cmd, 1, json.dumps({"status": "ERROR", "error": "RESOURCE_EXHAUSTED: quota exceeded, resets in 3 hours"}), ""))
+    with pytest.raises(llm.LimitError):
+        llm.complete("s", "p")
+
+
+def test_openai_backend_talks_to_a_local_server(monkeypatch):
+    import io
+    import json
+
+    llm = _backends(monkeypatch, "openai", openai_url="http://127.0.0.1:8080/v1",
+                    openai_models={"plan": "qwen", "bulk": "qwen", "light": "qwen"})
+    sent = {}
+
+    def urlopen(req, timeout=0):
+        sent.update(url=req.full_url, body=json.loads(req.data))
+        reply = {"choices": [{"message": {"content": "<think>hmm</think>{\"a\": 1}"}, "finish_reason": "stop"}],
+                 "usage": {"prompt_tokens": 3, "completion_tokens": 2}}
+
+        class R(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        return R(json.dumps(reply).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    assert llm.complete("sys", "prompt") == '{"a": 1}'  # the thinking block is dropped
+    assert sent["url"] == "http://127.0.0.1:8080/v1/chat/completions"
+    assert sent["body"]["model"] == "qwen" and sent["body"]["messages"][0] == {"role": "system", "content": "sys"}
+
+
+def test_image_review_skips_models_that_cant_see(monkeypatch, tmp_path):
+    import pytest
+
+    llm = _backends(monkeypatch, "agy,codex")
+    got = {}
+    monkeypatch.setattr(llm, "_complete_codex", lambda s, p, e=None, m=None, images=(): got.update(images=images) or '{"issues": []}')
+    monkeypatch.setattr(llm, "_complete_agy", lambda *a, **k: pytest.fail("Antigravity can't take images"))
+    assert llm.complete_json_with_images("s", "p", ["a.png"]) == {"issues": []}
+    assert got["images"] == ["a.png"]
+
+    llm = _backends(monkeypatch, "agy")
+    with pytest.raises(llm.LLMError):
+        llm.complete_json_with_images("s", "p", ["a.png"])
+
+
+def test_limit_reset_reads_codex_and_gemini_wording():
+    from datetime import datetime
+
+    from engram import llm
+
+    now = datetime(2026, 12, 5, 14, 0).astimezone()
+    assert llm.limit_reset("Try again at 5:43 PM.", now).strftime("%H:%M") == "17:43"
+    assert (llm.limit_reset("quota exceeded, resets in 1 day 2 hours", now) - now).total_seconds() == 26 * 3600
+
+
+def test_each_step_group_routes_to_its_own_backends(monkeypatch):
+    llm = _backends(monkeypatch, "cli", routes={"video": "cli", "writing": "cli,agy", "checks": "agy,cli"})
+    used = []
+    monkeypatch.setattr(llm, "_complete_cli", lambda *a, **k: used.append("cli") or "c")
+    monkeypatch.setattr(llm, "_complete_agy", lambda *a, **k: used.append("agy") or "g")
+    llm.complete("s", "p", step="storyboard")
+    llm.complete("s", "p", step="practice")
+    llm.complete("s", "p", step="grade")
+    llm.complete("s", "p")  # no step: ENGRAM_LLM
+    assert used == ["cli", "cli", "agy", "cli"]
+    assert llm.chain("latexify") == ["agy", "cli"] and llm.chain("repair") == ["cli"]  # repairs follow the video
+
+
+def test_repairs_can_have_their_own_backends(monkeypatch):
+    llm = _backends(monkeypatch, "cli", routes={"video": "cli", "repair": "agy,cli"})
+    assert llm.chain("repair") == ["agy", "cli"] and llm.chain("storyboard") == ["cli"] and llm.chain("review") == ["cli"]

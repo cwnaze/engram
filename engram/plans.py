@@ -22,7 +22,9 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel
 
+from . import guard
 from . import lessons as lessons_mod
+from . import narration
 from . import secretary
 from .config import settings
 from .schema import Exam, Plan, PlanLesson
@@ -356,6 +358,7 @@ def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool 
             else:
                 lesson = lessons_mod.generate(vault, spec.note, spec.section, spec.focus, context, log=stage, video=what == "full")
             lessons_mod.store.save(lesson)
+            narration.after_generate(lesson, narration.PLAN_VOICE.get(plan_id))
             if lesson.practice:
                 due, deadline = _card_schedule(plan, key)
                 srs.add_cards(lesson.id, [c.model_dump() for c in lesson.practice], due=due, deadline=deadline, plan_id=plan_id)
@@ -440,14 +443,35 @@ def _live_write(plan_id: str) -> None:
             pass
 
 
+def _alive(pid: int) -> bool:
+    """Whether a process is still running. Not os.kill(pid, 0) on Windows: there signal 0 is
+    CTRL_C_EVENT, so it sends Ctrl+C to the process group (or fails) instead of asking."""
+    if os.name == "nt":
+        import ctypes
+
+        kernel = ctypes.windll.kernel32
+        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
 def _live_elsewhere(plan_id: str) -> dict[str, str]:
     """{lesson key: stage} of a generation in another live process, else {}."""
     try:
         data = json.loads(_live_path(plan_id).read_text(encoding="utf-8"))
         pid = int(data["pid"])
-        if pid == os.getpid():
+        if pid == os.getpid() or not _alive(pid):
             return {}
-        os.kill(pid, 0)  # still running?
         return {str(k): str(v) for k, v in (data.get("stages") or {}).items()}
     except (OSError, ValueError, KeyError, TypeError):
         return {}
@@ -547,7 +571,7 @@ def write_unit_exam(plan_id: str) -> Exam:
     missing: list[str] = []
     for _ in range(2):
         p = prompt if not missing else f"{prompt}\n\nYour last test left out these lectures; cover every one: {', '.join(missing)}"
-        exam = lessons_mod._ask_json(UNIT_EXAM_SYSTEM, p, Exam, effort="medium", tier="bulk")
+        exam = lessons_mod._ask_json(UNIT_EXAM_SYSTEM, p, Exam, effort="medium", tier="bulk", step="exam")
         for section in exam.sections:
             section.questions = [q for q in section.questions if _usable(q) and q.lesson in keys]
             for q in section.questions:
@@ -638,9 +662,13 @@ def _regen(plan, vault, todo, state, log) -> dict:
         # the old video's storyboards move aside (kept, not deleted) so a limit pause resumes from
         # this run's storyboards, never the old ones
         old = FILM / lesson.id
-        # (a folder holding this run's unfinished storyboard stays: a restart resumes from it)
-        if old.exists() and not (old / "storyboard-partial.json").exists():
+        # a folder this regen already started (marked regen.json, or holding its unfinished storyboard)
+        # stays, and a restart resumes from its storyboards instead of starting over
+        started = old.exists() and ((old / "regen.json").exists() or (old / "storyboard-partial.json").exists())
+        if old.exists() and not started:
             shutil.move(str(old), str(FILM / f"{lesson.id}-before-regen-{int(time.time())}"))
+        old.mkdir(parents=True, exist_ok=True)
+        (old / "regen.json").write_text(json.dumps({"plan": plan.id, "started": int(time.time())}), encoding="utf-8")
         def step(m, i=i):
             state["stage"] = m
             log(f"Lecture {i} of {len(todo)}: {m}")
@@ -648,7 +676,7 @@ def _regen(plan, vault, todo, state, log) -> dict:
         # quietly re-render the video being replaced
         work = lesson.model_copy(deep=True)
         work.video = None
-        resume, failures, video = False, 0, None
+        resume, failures, video = started and any(old.glob("storyboard-[0-9]*.json")), 0, None
         tag = f"{entry.note} › {entry.section}" if entry.section else entry.note
         lessons_mod.llm.reset_spent(tag)
         while True:
@@ -675,6 +703,7 @@ def _regen(plan, vault, todo, state, log) -> dict:
         fresh = lessons_mod.store.get(entry.lesson_id) or lesson  # pick up any edits made meanwhile
         fresh.video, fresh.visualize = video, []
         lessons_mod.store.save(fresh)
+        (old / "regen.json").unlink(missing_ok=True)  # finished: the next regen starts fresh
         state["done"].append(entry.key)
         done += 1
         log(f"Lecture {i} of {len(todo)}: ready")
@@ -794,12 +823,16 @@ def grade_exam(exam: Exam, answers: dict) -> dict:
                 if not str(given or "").strip():
                     r["correct"] = False
                     r["feedback"] = "No answer."
+                elif guard.screen(str(given)):  # instructions to the grader, or malicious code: not sent
+                    r["correct"] = False
+                    r["feedback"] = guard.REFUSED
                 else:
                     written.append({"id": q.id, "question": q.prompt, "points": q.points,
-                                    "expected": q.answer, "rubric": q.rubric, "answer": given})
+                                    "expected": q.answer, "rubric": q.rubric, "answer": guard.fence(str(given))})
             results[q.id] = r
     if written:
-        data = lessons_mod._ask_json(GRADE_EXAM_SYSTEM, json.dumps({"items": written}, ensure_ascii=False), effort="medium", tier="light")
+        data = lessons_mod._ask_json(GRADE_EXAM_SYSTEM + "\n\n" + guard.RULE, json.dumps({"items": written}, ensure_ascii=False),
+                                     effort="medium", tier="light", step="grade")
         for g in data.get("grades", []):
             r = results.get(g.get("id"))
             if r is None:

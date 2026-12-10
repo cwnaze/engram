@@ -2,8 +2,8 @@
 
 The video is the same motion graphics the player shows, rendered frame by frame in a headless
 browser (web/film.html) on the voice's real word timings, with the narration mixed under it. A
-scene's quick check becomes a pause-and-think card: the question and its choices stay on screen
-for CHECK_HOLD seconds with a countdown, then the answer is revealed and the narrator says why
+scene's quick check becomes a pause-and-think card: the narrator reads the question, then the
+choices stay on screen for a CHECK_HOLD-second countdown, then the answer is revealed and the narrator says why
 it's right and, briefly, why each other choice isn't. Claude writes those reveal lines once per
 lesson (cached next to the export).
 
@@ -33,8 +33,13 @@ EXPORTS = settings.data / "exports"
 DRAFTS = settings.data / "drafts"
 FPS = 30
 RATE = 48000  # audio sample rate of the mixed track
+# the themes web/util.js defines (THEMES there); an export renders in one of them
+THEMES = ("night", "paper", "chalkboard", "blueprint", "notebook", "studio")
 CHECK_HOLD = 10.0  # seconds a quick check stays up before its answer is revealed
 REVEAL_TAIL = 1.2  # seconds the revealed answer stays up after the narrator finishes
+# An exported video plays this much faster than the film's own clock (picture, voice, captions and
+# chapters together; the voice keeps its pitch). At 1.0 the YouTube render felt a hair slow.
+SPEED = float(os.environ.get("ENGRAM_VIDEO_SPEED", "1.07"))
 
 
 class ExportError(RuntimeError):
@@ -86,6 +91,64 @@ Reply with one JSON object and nothing else: {"checks": [{"scene": <scene number
 "reveal": str, "why": {"<letter>": str}}]}"""
 
 
+# The reveals are written to be spoken: a variable is spelled the way the voice says it ("en minus
+# one", "eye less than en"). On screen (captions, the reasons under wrong choices) it goes back to
+# the letter. Word for word, so a caption still lines up with the voice's word timings.
+SAID_LETTERS = {"en": "n", "ex": "x", "zee": "z", "vee": "v", "kay": "k", "jay": "j", "em": "m", "pee": "p", "cue": "q"}
+# real words too ("why does...", "keep an eye on"): a letter only next to math
+SAID_IF_MATH = {"eye": "i", "why": "y", "you": "u"}
+MATH_WORDS = {"equals", "plus", "minus", "times", "over", "squared", "cubed", "sub", "less", "greater", "prime", "log",
+              "divided", "zero", "one", "two", "three"} | set(SAID_LETTERS) | set(SAID_IF_MATH)
+
+
+CAPTION_SYSTEM = """\
+These lines were written for a text-to-speech voice, so single letters are spelled the way they're
+said. Rewrite each line for the screen by changing ONLY those spelled letters back to the letter:
+en -> n, ex -> x, why -> y, zee -> z, eye -> i, jay -> j, kay -> k, em -> m, pee -> p, cue -> q,
+tee -> t, ess -> s, vee -> v, see -> c, you -> u, Ay -> A (a matrix), and "cap F" -> F (the word
+cap before a capital letter goes). Change a word only when it IS a variable ("eye less than en" ->
+"i less than n", "the constant see" -> "the constant c"); leave it when it's the ordinary word
+("why does it work", "keep an eye on", "you can see"). Everything else stays word for word:
+operations stay words ("x squared", "f sub x", "square root of", "plus"), nothing is rephrased,
+added, dropped or turned into symbols like ^ _ sqrt. Lines marked "(math)" write each such letter
+as $x$; the others write the plain letter.
+Reply with one JSON object and nothing else: {"lines": {"<id>": "<the line for the screen>"}}"""
+
+GAP = "\u2060"  # an invisible word: a spoken word that shows as nothing, keeping the caption aligned
+
+
+def shown(text: str, math: bool = False) -> str:
+    """Spoken text as it should read on screen: "eye less than en" -> "i less than n" (with `math`,
+    each letter as $n$ for the card's KaTeX)."""
+    words = text.split(" ")
+    bare = [re.sub(r"^[^\w]+|[^\w]+$", "", w) for w in words]
+    out = []
+    for k, (w, b) in enumerate(zip(words, bare)):
+        letter = "A" if b == "Ay" else SAID_LETTERS.get(b.lower())  # "Ay" is the matrix A
+        if b.lower() == "cap" and k + 1 < len(bare) and re.fullmatch(r"[A-Z]", bare[k + 1]):
+            out.append(GAP)  # "cap F" is how the voice says capital F: on screen just F (keeping its word slot)
+            continue
+        if letter is None and b.lower() in SAID_IF_MATH:
+            # its neighbors in the same phrase (a comma or full stop ends the math: "eye plus plus,
+            # why does..." is the word why), or "ex and why"
+            said = set(SAID_LETTERS) | set(SAID_IF_MATH)
+            # a comma ends the math, except in a list of variables ("ex, why")
+            prev = bare[k - 1].lower() if k and (not re.search(r"[,.;:?!]$", words[k - 1]) or bare[k - 1].lower() in said) else ""
+            nxt = bare[k + 1].lower() if k + 1 < len(bare) and not re.search(r"[,.;:?!]$", w) else ""
+            pair = prev == "and" and k > 1 and bare[k - 2].lower() in said
+            respect = prev == "to" and k > 1 and bare[k - 2].lower() == "respect"  # "with respect to why"
+            # past a comma after math ("ex squared, why."): the variable, if the phrase ends or the math goes on
+            listed = k and re.search(r",$", words[k - 1]) and bare[k - 1].lower() in MATH_WORDS and (not nxt or nxt in MATH_WORDS)
+            if {prev, nxt} & MATH_WORDS or pair or respect or listed:
+                letter = SAID_IF_MATH[b.lower()]
+        if letter is None or "$" in w:
+            out.append(w)
+            continue
+        out.append(w.replace(b, f"${letter}$" if math else letter, 1))
+    text = " ".join(out)
+    return text.replace(f"{GAP} ", "").replace(GAP, "") if math else text
+
+
 def _order(lesson: Lesson, si: int, choices: list[str]) -> list[str]:
     """The checks' choices in a fixed shuffled order (the answer isn't always first), the same
     every export so the narration's letters match the card."""
@@ -114,11 +177,15 @@ def reveals(lesson: Lesson, log=print) -> dict[int, dict]:
         try:
             data = json.loads(cache.read_text(encoding="utf-8"))
             if data.get("key") == key:
-                return {int(k): v for k, v in data["checks"].items()}
+                checks_ = data["checks"]
+                # reveals saved before screen versions existed get them once, saved with the rest
+                if any("ask_shown" not in c for c in checks_.values()) and _captions(checks_):
+                    cache.write_text(json.dumps({"key": key, "checks": checks_}, indent=2), encoding="utf-8")
+                return {int(k): _for_screen(v) for k, v in checks_.items()}
         except (ValueError, KeyError):
             pass
     log("Writing the quick-check reveals")
-    reply = _ask_json(REVEAL_SYSTEM, prompt, effort="low", tier="light")
+    reply = _ask_json(REVEAL_SYSTEM, prompt, effort="low", tier="light", step="reveal")
     by_scene = {int(c.get("scene", 0)) - 1: c for c in reply.get("checks") or [] if isinstance(c, dict)}
     out = {}
     for si, ck in checks.items():
@@ -131,25 +198,67 @@ def reveals(lesson: Lesson, log=print) -> dict[int, dict]:
             "reveal": str(got.get("reveal") or f"The answer is {letter}. {ck.explanation}"),
             "why": {str(k): str(v) for k, v in (got.get("why") or {}).items()},
         }
+    _captions(out)
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps({"key": key, "checks": out}, indent=2), encoding="utf-8")
-    return out
+    return {si: _for_screen(v) for si, v in out.items()}
+
+
+def _for_screen(ck: dict) -> dict:
+    """A check's reveal with its on-screen text in letters, not spellings: captions for the spoken
+    ask and reveal, and the reasons under the wrong choices. The AI's screen versions (_captions)
+    when there are; the rule-based shown() when that step failed."""
+    why = ck.get("why") or {}
+    return {**ck, "ask_caption": ck.get("ask_shown") or shown(ck["ask"]),
+            "reveal_caption": ck.get("reveal_shown") or shown(ck["reveal"]),
+            "why": {k: (ck.get("why_shown") or {}).get(k) or shown(v, math=True) for k, v in why.items()}}
+
+
+def _captions(checks: dict) -> bool:
+    """Write each check's on-screen versions of its spoken lines (ask_shown, reveal_shown,
+    why_shown) with one AI call; the voice keeps the spoken ones. Changes `checks` in place; False
+    when the call failed (shown() covers the screen then)."""
+    lines = {}
+    for si, ck in checks.items():
+        lines[f"{si}.ask"] = ck["ask"]
+        lines[f"{si}.reveal"] = ck["reveal"]
+        for k, v in (ck.get("why") or {}).items():
+            lines[f"{si}.why.{k} (math)"] = v
+    try:
+        got = (_ask_json(CAPTION_SYSTEM, json.dumps(lines, ensure_ascii=False, indent=1), effort="low", tier="light",
+                         step="reveal-captions").get("lines") or {})
+    except Exception:
+        return False
+    def fits(spoken, screen):
+        # word for word: the same count, less one for each "cap F" that became F; anything else was
+        # rephrased, and shown() takes the line instead
+        if not isinstance(screen, str) or not screen.strip():
+            return None
+        caps = len(re.findall(r"\bcap [A-Z]\b", spoken))
+        return screen if len(screen.split()) == len(spoken.split()) - caps else None
+
+    for si, ck in checks.items():
+        ck["ask_shown"] = fits(ck["ask"], got.get(f"{si}.ask"))
+        ck["reveal_shown"] = fits(ck["reveal"], got.get(f"{si}.reveal"))
+        ck["why_shown"] = {k: v for k, w in (ck.get("why") or {}).items() if (v := fits(w, got.get(f"{si}.why.{k} (math)")))}
+    return True
 
 
 # ---------------------------------------------------------------- audio
 
 
-def _decode(path: Path):
-    """A clip as mono float samples at RATE."""
+def _decode(path: Path, tempo: float = 1.0):
+    """A clip as mono float samples at RATE, slowed or sped by `tempo` (keeping its pitch)."""
     import numpy as np
 
-    raw = subprocess.run([ffmpeg(), "-v", "error", "-i", str(path), "-f", "f32le", "-ac", "1", "-ar", str(RATE), "-"],
+    slow = ["-af", f"atempo={tempo}"] if tempo != 1.0 else []
+    raw = subprocess.run([ffmpeg(), "-v", "error", "-i", str(path), *slow, "-f", "f32le", "-ac", "1", "-ar", str(RATE), "-"],
                          capture_output=True, check=True).stdout
     return np.frombuffer(raw, dtype=np.float32)
 
 
-def _voice(text: str, provider: str, gender: str) -> dict:
-    path, timing = tts.synthesize(text, provider, gender)
+def _voice(text: str, provider: str, gender: str, voicestudio_voice: str = "") -> dict:
+    path, timing = tts.synthesize(text, provider, gender, voicestudio_voice)
     samples = _decode(path)
     duration = len(samples) / RATE
     starts = (timing or {}).get("starts") or []
@@ -190,13 +299,13 @@ def _mix_sfx(track, events: list[dict], checks: dict, seed: str) -> None:
 
     rng = random.Random(seed)
     voice = track.copy()  # the narration alone: each sound ducks under it where it's speaking
-    for at, name in sfx.cues(events, checks):
+    for at, name, glide in sfx.cues(events, checks):
         i = int(at * RATE)
         if not 0 <= i < len(track):
             continue
         around = voice[max(0, i - RATE // 20) : i + RATE // 6]
         level = float(np.sqrt(np.mean(around ** 2))) if len(around) else 0.0
-        s = take(name, rng.randrange(sfx.TAKES)) * sfx.GAIN.get(name, 0.15) * sfx.ducked(level)
+        s = sfx.bend(take(name, rng.randrange(sfx.TAKES)), glide) * sfx.GAIN.get(name, 0.15) * sfx.ducked(level)
         track[i : i + len(s)] += s[: len(track) - i]
 
 
@@ -229,7 +338,7 @@ def _cues(text: str, start: float, end: float, starts: list[float]) -> list[tupl
             cur, first = [], i
         cur.append(w)
     out.append((starts[first], end, " ".join(cur)))
-    return out
+    return [(a, b, c.replace(f"{GAP} ", "").replace(GAP, "")) for a, b, c in out]
 
 
 def srt(cues: list[tuple[float, float, str]]) -> str:
@@ -257,9 +366,59 @@ def _slug(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:60] or "lesson"
 
 
+def _tempo(samples, factor: float, exe: str):
+    """Play samples `factor` times faster without changing their pitch (ffmpeg's atempo)."""
+    import numpy as np
+
+    if abs(factor - 1) < 0.002 or not len(samples):
+        return samples
+    chain = []
+    while factor > 2.0:  # atempo takes 0.5..2 per stage
+        chain.append(2.0); factor /= 2.0
+    while factor < 0.5:
+        chain.append(0.5); factor /= 0.5
+    chain.append(factor)
+    run = subprocess.run([exe, "-v", "error", "-f", "f32le", "-ar", str(RATE), "-ac", "1", "-i", "-",
+                          "-af", ",".join(f"atempo={f:.5f}" for f in chain), "-f", "f32le", "-"],
+                         input=np.asarray(samples, dtype="<f4").tobytes(), capture_output=True)
+    if run.returncode != 0:
+        raise ExportError(f"ffmpeg couldn't change the tempo: {run.stderr.decode(errors='replace')[-300:]}")
+    return np.frombuffer(run.stdout, dtype="<f4").copy()
+
+
+def _soundtrack(lines: list[dict], duration: float, events: list, checks: dict, sound_effects: bool,
+                seed: str, exe: str, wav: Path, speed: float = SPEED, music: bool = False) -> None:
+    """Mix the narration (each line's samples at its start on the film clock), the sound effects and
+    the music bed (music.py), speed it all up by `speed`, and write it to `wav`."""
+    import numpy as np
+    import soundfile as sf
+
+    track = np.zeros(int((duration + 1) * RATE), dtype=np.float32)
+    for line in lines:
+        s, i = line["samples"], int(line["start"] * RATE)
+        track[i : i + len(s)] += s[: max(0, len(track) - i)]
+    if sound_effects:  # the player's sounds, on the same events
+        _mix_sfx(track, events or [], checks or {}, seed)
+    if music:  # quiet under the voice, a little fuller in the silences
+        from . import music as bed_music
+
+        b = bed_music.bed(seed, len(track), RATE, lines, _decode)
+        if b is not None:
+            track += b
+    peak = float(np.abs(track).max() or 1)
+    if peak > 0.98:
+        track *= 0.98 / peak
+    sf.write(str(wav), _tempo(track, speed, exe), RATE, subtype="PCM_16")
+
+
+def _plan_path(mp4: Path) -> Path:
+    """Where an export keeps the timing plan its voice can be swapped by (see revoice)."""
+    return mp4.with_suffix(".voice.json")
+
+
 def export(lesson_id: str, provider: str | None = None, gender: str = "female", log=print,
            progress=lambda pct: None, *, output_root: Path | None = None, theme: str = "night",
-           sound_effects: bool = True) -> dict:
+           sound_effects: bool = True, voicestudio_voice: str = "", music: bool = True) -> dict:
     """Render the lesson to EXPORTS/<id>/<title>.mp4 (+ .srt captions, + a description with chapters)."""
     import numpy as np
     from playwright.sync_api import sync_playwright
@@ -277,15 +436,16 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
     # 1. narration: every beat, and each check's question and reveal
     log(f"Recording the narration ({provider})")
     beats = [(si, bi, b) for si, sc in enumerate(video.scenes) for bi, b in enumerate(sc.beats)]
+    beats_by = {f"{si}.{bi}": b for si, bi, b in beats}
     voiced = {}
     for n, (si, bi, b) in enumerate(beats):
-        voiced[f"{si}.{bi}"] = _voice(spoken(b), provider, gender)
+        voiced[f"{si}.{bi}"] = _voice(spoken(b), provider, gender, voicestudio_voice)
         progress(round(25 * (n + 1) / len(beats)))
         if n % 10 == 9:
             log(f"Recording the narration ({provider}) · {n + 1} of {len(beats)} lines")
     for si, ck in checks.items():
-        voiced[f"ask.{si}"] = _voice(ck["ask"], provider, gender)
-        voiced[f"reveal.{si}"] = _voice(ck["reveal"], provider, gender)
+        voiced[f"ask.{si}"] = _voice(ck["ask"], provider, gender, voicestudio_voice)
+        voiced[f"reveal.{si}"] = _voice(ck["reveal"], provider, gender, voicestudio_voice)
 
     # 2. the film page lays the whole thing out on those timings
     timings = {k: {"starts": v["starts"], "duration": v["duration"]} for k, v in voiced.items() if not k.startswith(("ask", "reveal"))}
@@ -296,7 +456,7 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
     draft = DRAFTS / f"{token}.json"
     draft.write_text(json.dumps({"id": f"draft-{token}", "title": lesson.title, "summary": "",
                                  "video": video.model_dump(exclude_none=True),
-                                 "theme": theme if theme in ("night", "paper") else "night",
+                                 "theme": theme if theme in THEMES else "night",
                                  "export": {"timings": timings, "checks": film_checks}}), encoding="utf-8")
     out_dir = (output_root or EXPORTS) / lesson.id
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -312,45 +472,45 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
             err = page.evaluate("window.__filmError")
             if err:
                 raise ExportError(f"the film page failed: {err[:300]}")
-            info = page.evaluate("({duration: __film.duration, beats: __film.beats, checks: __film.checks, events: __film.events})")
+            info = page.evaluate("({duration: __film.duration, beats: __film.beats, checks: __film.checks, events: __film.events, warnings: __film.warnings || []})")
             duration = info["duration"]
+            # what the storyboard asked for that the engine couldn't show: listed in the job log and
+            # kept next to the video, so a picture that doesn't match its narration is never silent
+            warnings = info.get("warnings") or []
+            if warnings:
+                log(f"{len(warnings)} storyboard step{'s' if len(warnings) != 1 else ''} couldn't be shown: "
+                    + "; ".join(f"scene {w['scene']} {w['do']} {w['id']}: {w['why']}" for w in warnings[:3])
+                    + (" …" if len(warnings) > 3 else ""))
 
-            # 3. the soundtrack: each clip at its moment on the film's clock
-            track = np.zeros(int((duration + 1) * RATE), dtype=np.float32)
-
-            def place(key: str, at: float):
-                s = voiced[key]["samples"]
-                i = int(at * RATE)
-                track[i : i + len(s)] += s[: max(0, len(track) - i)]
-
-            cues = []
+            # 3. the soundtrack: each clip at its moment on the film's clock. The plan of where every
+            # line goes is kept next to the MP4, so the voice can be swapped later without
+            # rendering the picture again (revoice).
+            lines = []
             for b in info["beats"]:
                 key = f"{b['scene']}.{b['beat']}"
-                place(key, b["start"])
-                cues += _cues(b["narration"], b["start"], b["start"] + voiced[key]["duration"], voiced[key]["starts"])
+                lines.append({"key": key, "text": spoken(beats_by[key]), "caption": b["narration"], "start": b["start"]})
             for si, c in (info["checks"] or {}).items():
-                place(f"ask.{si}", c["start"] + 0.4)
-                place(f"reveal.{si}", c["reveal_at"])
-                cues += _cues(checks[int(si)]["ask"], c["start"] + 0.4, c["start"] + 0.4 + voiced[f"ask.{si}"]["duration"], [])
-                cues += _cues(checks[int(si)]["reveal"], c["reveal_at"], c["reveal_at"] + voiced[f"reveal.{si}"]["duration"], [])
-            if sound_effects:  # the player's sounds, on the same events
-                _mix_sfx(track, info.get("events") or [], info["checks"] or {}, lesson.id)
-            peak = float(np.abs(track).max() or 1)
-            if peak > 0.98:
-                track *= 0.98 / peak
-            import soundfile as sf
+                lines.append({"key": f"ask.{si}", "text": checks[int(si)]["ask"], "caption": checks[int(si)].get("ask_caption", checks[int(si)]["ask"]), "start": c.get("ask_at", c["start"] + 0.4)})
+                lines.append({"key": f"reveal.{si}", "text": checks[int(si)]["reveal"], "caption": checks[int(si)].get("reveal_caption", checks[int(si)]["reveal"]), "start": c["reveal_at"]})
+            for line in lines:
+                line.update(samples=voiced[line["key"]]["samples"], duration=voiced[line["key"]]["duration"], starts=voiced[line["key"]]["starts"])
+            cues = [cue for line in lines for cue in _cues(line["caption"], line["start"], line["start"] + line["duration"],
+                                                            line["starts"] if "." in line["key"] and not line["key"].startswith(("ask", "reveal")) else [])]
+            _soundtrack(lines, duration, info.get("events") or [], info["checks"] or {}, sound_effects, lesson.id, exe, wav, music=music)
+            _plan_path(mp4).write_text(json.dumps({
+                "duration": duration, "speed": SPEED, "sound_effects": sound_effects, "music": music, "events": info.get("events") or [],
+                "checks": info["checks"] or {}, "voice": {"provider": provider, "gender": gender, "id": voicestudio_voice},
+                "lines": [{k: line[k] for k in ("key", "text", "caption", "start", "duration")} for line in lines]}), encoding="utf-8")
 
-            sf.write(str(wav), track, RATE, subtype="PCM_16")
-
-            # 4. frames straight into the encoder
-            frames = int(duration * FPS) + 1
+            # 4. frames straight into the encoder, the film's clock sampled SPEED times faster
+            frames = int(duration / SPEED * FPS) + 1
             log(f"Rendering {frames} frames")
             enc = _encoder([exe, "-y", "-v", "error", "-f", "image2pipe", "-framerate", str(FPS), "-c:v", "mjpeg", "-i", "-",
                             "-i", str(wav), "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
                             "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(mp4)])
             try:
                 for f in range(frames):
-                    page.evaluate(f"__film.seek({f / FPS})")
+                    page.evaluate(f"__film.seek({f / FPS * SPEED})")
                     enc.stdin.write(page.screenshot(type="jpeg", quality=92))
                     if f % FPS == 0:
                         progress(27 + round(72 * f / frames))
@@ -369,23 +529,92 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
         if server is not None:
             server.should_exit = True
 
-    # 5. captions and a description with chapters, for the upload
-    cues.sort()
+    # 5. captions and a description with chapters, for the upload (on the sped-up clock)
+    cues = sorted((a / SPEED, b / SPEED, text) for a, b, text in cues)
     (out_dir / f"{name}.srt").write_text(srt(cues), encoding="utf-8")
-    scene_starts = [min((b["start"] for b in info["beats"] if b["scene"] == si), default=0) for si in range(len(video.scenes))]
+    scene_starts = [min((b["start"] for b in info["beats"] if b["scene"] == si), default=0) / SPEED for si in range(len(video.scenes))]
     chap = chapters(lesson, scene_starts)
     desc = f"{lesson.title}\n\n{lesson.summary}\n" + (f"\nChapters\n{chap}\n" if chap else "")
+    if music:  # the track's credit line, when credits.json gives one (ende.app's license makes it optional)
+        from . import music as bed_music
+
+        played = bed_music.pick(lesson.id)
+        if played and bed_music.credit(played):
+            desc += f"\nMusic: {bed_music.credit(played)}\n"
     (out_dir / f"{name}.txt").write_text(desc, encoding="utf-8")
-    log(f"Exported {mp4.name} ({duration / 60:.1f} min)")
+    skipped = out_dir / f"{name}.skipped.log"
+    if warnings:
+        skipped.write_text("Storyboard steps the video couldn't show:\n" + "\n".join(
+            f"scene {w['scene']}: {w['do']} {w['id']}" + (f" (at \"{w['at']}\")" if w.get("at") else "") + f": {w['why']}"
+            for w in warnings) + "\n", encoding="utf-8")
+    else:
+        skipped.unlink(missing_ok=True)
+    log(f"Exported {mp4.name} ({duration / SPEED / 60:.1f} min)"
+        + (f", {len(warnings)} storyboard steps not shown (see {skipped.name})" if warnings else ""))
     return {"mp4": str(mp4), "srt": str(out_dir / f"{name}.srt"), "description": str(out_dir / f"{name}.txt"),
-            "duration": round(duration, 1), "voice": provider}
+            "duration": round(duration / SPEED, 1), "voice": provider}
+
+
+def revoice(lesson_id: str, name: str, provider: str | None = None, gender: str = "female", voice: str = "",
+            log=print, progress=lambda pct: None) -> dict:
+    """Swap the voice of an exported MP4 without rendering its picture again: record every line in the
+    new voice, fit each one into the slot the old one had (its pace nudged, pitch kept), remix the
+    sound effects on the same events and copy the video stream as it is."""
+    out_dir = EXPORTS / lesson_id
+    mp4 = out_dir / name
+    plan_file = _plan_path(mp4)
+    if not mp4.exists() or not plan_file.exists():
+        raise ExportError("That video was exported before voices could be swapped: export it once more, "
+                          "and its voice can be changed without re-rendering after that.")
+    plan = json.loads(plan_file.read_text(encoding="utf-8"))
+    exe = ffmpeg()
+    provider = pick_provider(provider)
+    speed = float(plan.get("speed", 1.0))  # the picture's own speed
+    lines, cues = [], []
+    for n, line in enumerate(plan["lines"]):
+        got = _voice(line["text"], provider, gender, voice)
+        # fit the new take into the old slot: a little faster or slower (pitch kept); a take that
+        # would need more than that keeps the nearest pace and is trimmed or left short
+        fit = min(1.35, max(0.75, got["duration"] / line["duration"])) if line["duration"] else 1.0
+        samples = _tempo(got["samples"], fit, exe)
+        room = int(line["duration"] * RATE) + int(0.25 * RATE)  # up to a quarter second over
+        samples = samples[:room]
+        starts = [s / fit for s in got["starts"]] if got["starts"] else []
+        lines.append({**line, "samples": samples, "duration": len(samples) / RATE})
+        cues += _cues(line["caption"], line["start"], line["start"] + len(samples) / RATE,
+                      starts if not line["key"].startswith(("ask", "reveal")) else [])
+        progress(round(80 * (n + 1) / len(plan["lines"])))
+        if n % 10 == 9:
+            log(f"Recording the new voice ({provider}) · {n + 1} of {len(plan['lines'])} lines")
+    log("Mixing the new soundtrack")
+    wav, tmp = out_dir / f"{mp4.stem}.revoice.wav", out_dir / f"{mp4.stem}.revoice.mp4"
+    try:
+        _soundtrack(lines, plan["duration"], plan["events"], plan["checks"], plan["sound_effects"], lesson_id, exe, wav, speed,
+                    music=plan.get("music", False))
+        run = subprocess.run([exe, "-y", "-v", "error", "-i", str(mp4), "-i", str(wav), "-map", "0:v", "-map", "1:a",
+                              "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(tmp)],
+                             capture_output=True)
+        if run.returncode != 0:
+            raise ExportError(f"ffmpeg failed: {run.stderr.decode(errors='replace')[-400:]}")
+        tmp.replace(mp4)
+    finally:
+        wav.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)
+    progress(100)
+    cues = sorted((a / speed, b / speed, text) for a, b, text in cues)
+    mp4.with_suffix(".srt").write_text(srt(cues), encoding="utf-8")
+    plan["voice"] = {"provider": provider, "gender": gender, "id": voice}
+    plan_file.write_text(json.dumps(plan), encoding="utf-8")
+    log(f"New voice on {mp4.name}")
+    return {"mp4": str(mp4), "voice": provider}
 
 
 def unit_archive(plan_id: str) -> Path:
     return EXPORTS / "units" / f"{plan_id}.youtube.zip"
 
 
-def export_unit_videos(plan, voice: str, gender: str, job: dict, theme: str = "night", sound_effects: bool = True) -> None:
+def export_unit_videos(plan, voice: str, gender: str, job: dict, theme: str = "night", sound_effects: bool = True,
+                       voicestudio_voice: str = "", music: bool = True) -> None:
     archive = unit_archive(plan.id)
     archive.parent.mkdir(parents=True, exist_ok=True)
     count = len(plan.lessons)
@@ -398,6 +627,7 @@ def export_unit_videos(plan, voice: str, gender: str, job: dict, theme: str = "n
                 job["stage"] = prefix
                 job["pct"] = round(100 * index / count)
                 result = export(entry.lesson_id, voice, gender, output_root=work, theme=theme, sound_effects=sound_effects,
+                                voicestudio_voice=voicestudio_voice, music=music,
                                 log=lambda msg: job.update(stage=f"{prefix} · {msg}"),
                                 progress=lambda pct: job.update(pct=round((index * 100 + pct) / count)))
                 for key in ("mp4", "srt", "description"):

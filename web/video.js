@@ -1,13 +1,17 @@
 // Phase 1 player for motion-graphics lessons: voice and GSAP timeline play together, each
 // action fires on its word (exact when the voice reports word timings), scenes end with a check.
 /* global gsap */
-import { Motion, estimateWords, actionTimes, POST_REVEAL } from "./motion.js";
+import { Motion, estimateWords, actionTimes, spokenStarts, POST_REVEAL } from "./motion.js";
 import { buildFilm, checkOverlay } from "./film.js";
 import { sfx, loadSfx, playSound, soundFor, cardSound } from "./sfx.js";
 import { toSpeech } from "./speech.js";
 
+// the one music bed playing: a new player silences any earlier one, even one whose page re-rendered
+// without tearing it down (it would otherwise keep playing where no pause button reaches it)
+let liveBgm = null;
+
 export function runVideo(lesson, root, d) {
-  const { h, rich, shuffle, stripMd, narrator, onFinish, markDone, genderToggle, safeSet, VOICE_NAMES, resume, savePosition, videoTheme, setVideoTheme } = d;
+  const { h, rich, shuffle, stripMd, narrator, onFinish, markDone, safeSet, VOICE_NAMES, resume, savePosition } = d;
   // youtube: {reveals, hold} plays each quick check the way the exported video does (a countdown,
   // then the narrated answer) instead of asking the viewer to pick
   const yt = d.youtube || null;
@@ -22,17 +26,55 @@ export function runVideo(lesson, root, d) {
   loadSfx();
   // under speech the sounds duck to a subtle pointer; in a pause they carry the moment
   const talking = () => !narrator.muted && !!narrator.audio && !narrator.audio.paused;
-  const liveSfx = (action, kind) => { const s = soundFor(action, kind); if (s) playSound(s, narrator.rate, talking()); };
+  const liveSfx = (action, kind, glide) => { const s = soundFor(action, kind); if (s) playSound(s, narrator.rate, talking(), glide); };
   motion.sfx = liveSfx;
   const sfxBtn = h("button", { class: "ctl small", "aria-pressed": String(sfx.enabled), title: "Sound effects", onclick: () => {
     sfx.setEnabled(!sfx.enabled); sfxBtn.setAttribute("aria-pressed", String(sfx.enabled)); sfxBtn.textContent = sfx.enabled ? "♪ Sounds" : "♪ Off";
   } }, sfx.enabled ? "♪ Sounds" : "♪ Off");
+  // the music (data/music, see engram/music.py): the track the export would mix for this lesson, solo
+  // jazz piano, very quiet and steady while the video plays (no ducking around the voice)
+  const bgm = new Audio();
+  bgm.loop = true; bgm.preload = "auto"; bgm.volume = 0;
+  bgm.preservesPitch = true; bgm.playbackRate = 0.9; // a little slower, same pitch (music.TEMPO)
+  liveBgm?.pause(); liveBgm = bgm;
+  let musicOn = (() => { try { return localStorage.getItem("engram.music") !== "0"; } catch { return true; } })();
+  let musicRaf = 0;
+  fetch("/api/music").then((r) => r.json()).then(({ tracks }) => {
+    if (!tracks?.length) return noMusic();
+    const seed = [...new TextEncoder().encode(lesson.id)].reduce((a, b) => a + b, 0); // music.pick's choice
+    bgm.src = tracks[seed % tracks.length];
+  }).catch(() => noMusic());
+  const noMusic = () => {
+    musicBtn.disabled = true; musicBtn.textContent = "♫ No music";
+    musicBtn.title = "Add music files to data/music in the engram folder, then restart engram";
+  };
+  // it eases in when the video plays and out when it pauses, on an S-curve: in slowly, out quickly
+  // (a pause should sound like a pause)
+  const LEVEL = 0.03, RISE = 3, FALL = 0.35; // LEVEL as engram/music.py
+  let last = 0, level = 0; // level: 0..1 along the fade, eased into the volume
+  const music = (now) => {
+    // this player was replaced or taken off the page: its music stops for good
+    if (liveBgm !== bgm || (player && !player.isConnected)) { bgm.pause(); return; }
+    const dt = Math.min(0.1, (now - (last || now)) / 1000); last = now;
+    const want = musicOn && playing ? 1 : 0;
+    level = want > level ? Math.min(1, level + dt / RISE) : Math.max(0, level - dt / FALL);
+    bgm.volume = LEVEL * (1 - Math.cos(Math.PI * level)) / 2; // the same S-curve as the export
+    if (want > 0 && bgm.paused && bgm.src) bgm.play().catch(() => {});
+    if (want === 0 && level === 0 && !bgm.paused) bgm.pause();
+    musicRaf = requestAnimationFrame(music);
+  };
+  musicRaf = requestAnimationFrame(music);
+  const musicBtn = h("button", { class: "ctl small", "aria-pressed": String(musicOn), title: "Background music", onclick: () => {
+    musicOn = !musicOn;
+    try { localStorage.setItem("engram.music", musicOn ? "1" : "0"); } catch {}
+    musicBtn.setAttribute("aria-pressed", String(musicOn)); musicBtn.textContent = musicOn ? "♫ Music" : "♫ Off";
+  } }, musicOn ? "♫ Music" : "♫ Off");
   const caption = h("p", { class: "caption", "aria-live": "polite" });
   const playBtn = h("button", { class: "ctl play", "aria-label": "Play", onclick: () => toggle() }, "▶");
   const prevBtn = h("button", { class: "ctl", "aria-label": "Previous", onclick: () => jump(idx - 1) }, "⏮");
   const nextBtn = h("button", { class: "ctl", "aria-label": "Next", onclick: () => jump(idx + 1) }, "⏭");
   const rate = h("select", { class: "rate", "aria-label": "Speed", onchange: (e) => { narrator.rate = Number(e.target.value); safeSet("rate", e.target.value); tl?.timeScale(narrator.rate); } },
-    [0.8, 1, 1.15, 1.3, 1.5].map((r) => h("option", { value: r, selected: r === narrator.rate }, `${r}×`)));
+    (d.speeds?.() || [0.8, 1, 1.15, 1.3, 1.5]).map((r) => h("option", { value: r, selected: r === narrator.rate }, `${r}×`)));
   const mute = h("button", { class: "ctl small", "aria-pressed": String(narrator.muted), onclick: () => { narrator.muted = !narrator.muted; mute.setAttribute("aria-pressed", String(narrator.muted)); mute.textContent = narrator.muted ? "Captions only" : "Voice on"; } }, narrator.muted ? "Captions only" : "Voice on");
   const scrub = h("div", { class: "scrub" }, video.scenes.map((sc, si) =>
     h("button", { class: "scrub-seg", style: `flex:${sc.beats.length}`, title: sc.heading, "aria-label": `Scene ${si + 1}: ${sc.heading}`, onclick: () => jump(flat.findIndex((x) => x.si === si)) }, h("i"))));
@@ -49,17 +91,11 @@ export function runVideo(lesson, root, d) {
     h("button", { class: "btn ghost", onclick: () => { finish.hidden = true; jump(0); play(); } }, "Watch again"));
   stage.append(overlay, finish);
   if (restart) stage.append(restart);
-  // the video's look (Night: dark serif; Paper: light sans). Switching redraws the page, and the
-  // saved watch position brings the learner back to where they were.
-  const themeBtn = videoTheme ? h("button", { class: "ctl small", title: "Switch the video's look", onclick: () => {
-    setVideoTheme(videoTheme() === "night" ? "paper" : "night");
-    d.onTheme?.();
-  } }, videoTheme() === "night" ? "☾ Night" : "☀ Paper") : null;
   // fullscreen takes the whole player (stage, captions, controls). iPhone Safari only fullscreens
   // <video> elements, so there the player fills the window instead.
   const fsBtn = h("button", { class: "ctl", "aria-label": "Full screen", title: "Full screen (F)", onclick: () => toggleFullscreen() }, "⛶");
   const player = h("div", { class: "player" }, stage, caption,
-    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, genderToggle(), rate, mute, sfxBtn, themeBtn, fsBtn));
+    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, rate, mute, sfxBtn, musicBtn, fsBtn));
   root.replaceChildren(player);
   const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
   const isFull = () => fsElement() === player || player.classList.contains("filled");
@@ -103,7 +139,8 @@ export function runVideo(lesson, root, d) {
   function showCaption(text, upto) {
     if (caption.dataset.text !== text) {
       caption.dataset.text = text;
-      caption.replaceChildren(...text.split(/\s+/).filter(Boolean).flatMap((w) => [h("span", {}, w), " "]));
+      // "\u2060" is a spoken word that shows as nothing ("cap" of "cap F"): its slot keeps the timing
+      caption.replaceChildren(...text.split(/\s+/).filter(Boolean).flatMap((w) => w === "\u2060" ? [h("span", {})] : [h("span", {}, w), " "]));
     }
     [...caption.querySelectorAll("span")].forEach((s, i) => s.classList.toggle("said", i <= upto));
   }
@@ -140,7 +177,9 @@ export function runVideo(lesson, root, d) {
     const ck = video.scenes[si].check;
     if (ck && flat[i + 3]?.si !== si) narrator.prefetch(checkLines(ck));
     const t = gsap.timeline({ paused: true });
-    const { payoff } = motion.addActions(t, b, actionTimes(b, timing.starts), i, 0);
+    // the voice's word timings, or an estimate over the clip when it gave none (Qwen)
+    const starts = spokenStarts(b.narration, timing);
+    const { payoff } = motion.addActions(t, b, actionTimes(b, starts), i, 0, starts);
     speaking = true;
     const done = runTl(t);
     await narrator.speak(spoken(b), (w) => showCaption(b.narration, w));
@@ -181,6 +220,8 @@ export function runVideo(lesson, root, d) {
     overlay.hidden = true; finish.hidden = true; started = true; restart?.remove();
     playing = true; finished = false;
     paintPlay();
+    // Safari only lets audio start inside a click: start the bed here (silent; it rises in the loop)
+    if (musicOn && bgm.src && bgm.paused) { bgm.playbackRate = 0.9; bgm.play().catch(() => {}); }
     if (closeCheck) { if (yt) narrator.resume(); return; }
     if (speaking && tl && tl.paused()) { tl.resume(); narrator.resume(); }
     else playFrom(resumeAt);
@@ -232,20 +273,25 @@ export function runVideo(lesson, root, d) {
     return [toSpeech(check.question), toSpeech(`Right. ${why}`), toSpeech(`Not quite. ${why}`)];
   }
 
-  // The exported video's pause-and-think segment, played live: the card holds for the countdown
-  // while the question is read, then the reveal is narrated. It runs on its own clock that stops
+  // The exported video's pause-and-think segment, played live: the question is read, then the
+  // countdown runs, then the reveal is narrated. It runs on its own clock that stops
   // while paused, and follows the speed setting.
   function youtubeCheck(si) {
     return new Promise((resolve) => {
       const r = yt.reveals?.[si];
       if (!r) return resolve("continue");
-      const c = { ...r, hold: yt.hold, start: 0, reveal_at: yt.hold, end: Infinity };
+      // the countdown is set once the question has been read (it ran during the question, and a long
+      // one was cut off by the reveal)
+      const c = { ...r, hold: yt.hold, start: 0, timer_at: Infinity, reveal_at: Infinity, end: Infinity };
       const card = checkOverlay(stage, { [si]: c });
       let t = 0, last = performance.now(), raf = 0, revealed = false, over = false, counted = 99;
       const cue = (k) => { const s = cardSound(k); if (s) playSound(s, 1, talking()); };
       cue("appear");
       caption.replaceChildren(); caption.dataset.text = "";
-      narrator.speak(r.ask, (w) => showCaption(r.ask, w));
+      narrator.speak(r.ask, (w) => showCaption(r.ask_caption || r.ask, w)).then(() => {
+        if (over || revealed) return;
+        c.timer_at = t + 0.4; c.reveal_at = c.timer_at + c.hold;
+      });
       const finish = (outcome) => {
         if (over) return;
         over = true; cancelAnimationFrame(raf); card.remove(); closeCheck = null; narrator.stop(); resolve(outcome);
@@ -255,12 +301,13 @@ export function runVideo(lesson, root, d) {
         if (playing) t += ((now - last) / 1000) * narrator.rate;
         last = now;
         const left = Math.ceil(c.reveal_at - t);
-        if (!revealed && left <= 3 && left < counted) { counted = left; cue("count"); } // the last seconds tick down
+        // the last seconds tick down: 3, 2, 1 (the frame it reaches zero is the reveal's chime, alone)
+        if (!revealed && left >= 1 && left <= 3 && left < counted) { counted = left; cue("count"); }
         if (!revealed && t >= c.reveal_at) {
           revealed = true;
           cue("reveal");
           narrator.stop();
-          narrator.speak(r.reveal, (w) => showCaption(r.reveal, w)).then(() => { if (!over) c.end = t + 1.2; });
+          narrator.speak(r.reveal, (w) => showCaption(r.reveal_caption || r.reveal, w)).then(() => { if (!over) c.end = t + 1.2; });
         }
         card.at(t);
         if (t >= c.end) return finish("continue");
@@ -322,7 +369,8 @@ export function runVideo(lesson, root, d) {
   entered = 0;
   paintScrub();
   return () => {
-    token++; playing = false; closeCheck?.(); narrator.stop(); tl?.kill(); motion.destroy(); document.removeEventListener("keydown", onKey);
+    token++; playing = false; closeCheck?.(); narrator.stop(); tl?.kill(); motion.destroy();
+    cancelAnimationFrame(musicRaf); bgm.pause(); bgm.removeAttribute("src"); bgm.load(); document.removeEventListener("keydown", onKey);
     document.removeEventListener("fullscreenchange", paintFs); document.removeEventListener("webkitfullscreenchange", paintFs);
     if (fsElement() === player) (document.exitFullscreen || document.webkitExitFullscreen)?.call(document)?.catch?.(() => {});
     document.body.classList.remove("player-filled");
