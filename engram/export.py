@@ -272,6 +272,58 @@ def _voice(text: str, provider: str, gender: str, voicestudio_voice: str = "") -
     return {"samples": samples, "duration": round(duration, 3), "starts": starts}
 
 
+def _voice_passage(texts: list[str], gender: str, previous: str = "") -> list[dict]:
+    """Several lines read by ElevenLabs as one passage, then cut back into one clip per line (each
+    _voice's shape). A cut falls in the middle of the pause between two sentences, so every clip keeps
+    its own breath, and each line's word starts are taken from the passage's character timings. The
+    voice reads the passage with its natural pace and intonation; the lines still land on their
+    beats, since each clip is placed on the film's clock like a single line."""
+    path, info = tts.synthesize_passage(texts, gender, "", previous)
+    samples = _decode(path)
+    total = len(samples) / RATE
+    starts, ends, text = info["starts"], info["ends"], info["text"]
+    if len(starts) != len(text) or len(ends) != len(text):
+        raise tts.TTSError("the passage's timing doesn't match its text")
+    first = [starts[a] for a, _ in info["spans"]]
+    last = [ends[b - 1] for _, b in info["spans"]]
+    out = []
+    for i, (a, b) in enumerate(info["spans"]):
+        cut0 = 0.0 if i == 0 else (last[i - 1] + first[i]) / 2
+        cut1 = total if i == len(info["spans"]) - 1 else (last[i] + first[i + 1]) / 2
+        clip = samples[int(cut0 * RATE):int(cut1 * RATE)]
+        line = text[a:b]
+        offsets = [0] + [k + 1 for k, ch in enumerate(line) if ch == " " and k + 1 < len(line)]
+        out.append({"samples": clip, "duration": round(len(clip) / RATE, 3),
+                    "starts": [round(max(0.0, starts[a + k] - cut0), 3) for k in offsets]})
+    return out
+
+
+def _passages(texts: list[str], limit: int = 0) -> list[list[int]]:
+    """Indexes of `texts`, grouped into runs short enough for one request."""
+    limit = limit or tts.PASSAGE_CHARS
+    groups, cur, size = [], [], 0
+    for i, t in enumerate(texts):
+        if cur and size + len(t) + 1 > limit:
+            groups.append(cur); cur, size = [], 0
+        cur.append(i); size += len(t) + 1
+    return groups + ([cur] if cur else [])
+
+
+def _voice_scene(texts: list[str], provider: str, gender: str, voicestudio_voice: str, previous: str = "") -> list[dict]:
+    """A scene's lines: ElevenLabs reads them as passages (see _voice_passage); the other voices, and
+    a passage ElevenLabs can't time, line by line."""
+    if provider == "elevenlabs":
+        try:
+            out = []
+            for group in _passages(texts):
+                prev = texts[group[0] - 1] if group[0] else previous
+                out += _voice_passage([texts[i] for i in group], gender, prev)
+            return out
+        except tts.TTSError:
+            pass
+    return [_voice(t, provider, gender, voicestudio_voice) for t in texts]
+
+
 def _encoder(cmd: list[str]) -> subprocess.Popen:
     """ffmpeg, reading JPEG frames on stdin."""
     return subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -446,11 +498,16 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
     beats = [(si, bi, b) for si, sc in enumerate(video.scenes) for bi, b in enumerate(sc.beats)]
     beats_by = {f"{si}.{bi}": b for si, bi, b in beats}
     voiced = {}
-    for n, (si, bi, b) in enumerate(beats):
-        voiced[f"{si}.{bi}"] = _voice(spoken(b), provider, gender, voicestudio_voice)
-        progress(round(25 * (n + 1) / len(beats)))
-        if n % 10 == 9:
-            log(f"Recording the narration ({provider}) · {n + 1} of {len(beats)} lines")
+    # scene by scene: ElevenLabs reads each scene as one passage (its natural pacing), the rest line by line
+    done, previous = 0, ""
+    for si, sc in enumerate(video.scenes):
+        texts = [spoken(b) for b in sc.beats]
+        for bi, got in enumerate(_voice_scene(texts, provider, gender, voicestudio_voice, previous)):
+            voiced[f"{si}.{bi}"] = got
+        previous = texts[-1] if texts else previous
+        done += len(texts)
+        progress(round(25 * done / len(beats)))
+        log(f"Recording the narration ({provider}) · scene {si + 1} of {len(video.scenes)}")
     for si, ck in checks.items():
         voiced[f"ask.{si}"] = _voice(ck["ask"], provider, gender, voicestudio_voice)
         voiced[f"reveal.{si}"] = _voice(ck["reveal"], provider, gender, voicestudio_voice)
@@ -578,22 +635,38 @@ def revoice(lesson_id: str, name: str, provider: str | None = None, gender: str 
     exe = ffmpeg()
     provider = pick_provider(provider)
     speed = float(plan.get("speed", 1.0))  # the picture's own speed
+    # the new voice, scene by scene (ElevenLabs reads each scene as a passage); the checks' lines alone
+    takes, scene, previous = {}, [], ""
+    beat_lines = [ln for ln in plan["lines"] if not ln["key"].startswith(("ask", "reveal"))]
+    for n, ln in enumerate(beat_lines):
+        scene.append(ln)
+        nxt = beat_lines[n + 1]["key"].split(".")[0] if n + 1 < len(beat_lines) else None
+        if nxt != ln["key"].split(".")[0]:
+            texts = [x["text"] for x in scene]
+            for x, got in zip(scene, _voice_scene(texts, provider, gender, voice, previous)):
+                takes[x["key"]] = got
+            previous, scene = texts[-1], []
+            progress(round(60 * (n + 1) / max(1, len(beat_lines))))
+            log(f"Recording the new voice ({provider}) · {n + 1} of {len(beat_lines)} lines")
+    order = sorted(plan["lines"], key=lambda x: x["start"])
     lines, cues = [], []
     for n, line in enumerate(plan["lines"]):
-        got = _voice(line["text"], provider, gender, voice)
-        # fit the new take into the old slot: a little faster or slower (pitch kept); a take that
-        # would need more than that keeps the nearest pace and is trimmed or left short
-        fit = min(1.35, max(0.75, got["duration"] / line["duration"])) if line["duration"] else 1.0
-        samples = _tempo(got["samples"], fit, exe)
-        room = int(line["duration"] * RATE) + int(0.25 * RATE)  # up to a quarter second over
+        got = takes.get(line["key"]) or _voice(line["text"], provider, gender, voice)
+        # The new take keeps its own pace when it fits before the next line starts (slowing a short take
+        # down to fill the old slot, or speeding it up to the old length, made the read sound
+        # mechanical); only one that would run into the next line is sped up, at most 1.35 times.
+        later = [x["start"] for x in order if x["start"] > line["start"]]
+        room_s = (min(later) - line["start"] - 0.15) if later else (plan["duration"] - line["start"])
+        room_s = max(room_s, line["duration"])
+        fit = min(1.35, got["duration"] / room_s) if got["duration"] > room_s else 1.0
+        samples = _tempo(got["samples"], fit, exe) if fit != 1.0 else got["samples"]
+        room = int(room_s * RATE) + int(0.25 * RATE)  # up to a quarter second over
         samples = samples[:room]
         starts = [s / fit for s in got["starts"]] if got["starts"] else []
         lines.append({**line, "samples": samples, "duration": len(samples) / RATE})
         cues += _cues(line["caption"], line["start"], line["start"] + len(samples) / RATE,
                       starts if not line["key"].startswith(("ask", "reveal")) else [])
-        progress(round(80 * (n + 1) / len(plan["lines"])))
-        if n % 10 == 9:
-            log(f"Recording the new voice ({provider}) · {n + 1} of {len(plan['lines'])} lines")
+        progress(60 + round(20 * (n + 1) / len(plan["lines"])))
     log("Mixing the new soundtrack")
     wav, tmp = out_dir / f"{mp4.stem}.revoice.wav", out_dir / f"{mp4.stem}.revoice.mp4"
     try:

@@ -545,6 +545,8 @@ def _entry(text: str, provider: str, gender: str, voice: str) -> tuple[str, str,
     # a version tag where how a provider's clips are made changed, so older clips aren't served:
     # Kokoro's word timings matched on phonemes ("k2"); Qwen's anchored, evened-out voice ("q2")
     tag = {"kokoro": ["k2"], "qwen": ["q2"]}.get(provider, [])
+    if provider == "elevenlabs":  # its model and how it reads are part of the take
+        tag = [settings.elevenlabs_model, elevenlabs_voice_settings()]
     key = hashlib.sha256(json.dumps([provider, voice, said] + tag).encode()).hexdigest()[:32]
     return voice, text, CACHE / f"{key}.{ext}", CACHE / f"{key}.json"
 
@@ -640,6 +642,34 @@ def _align(text: str, group_starts: list[float]) -> list[float]:
     return [round(group_starts[min(m - 1, round(i * (m - 1) / max(1, n - 1)))], 3) for i in range(n)]
 
 
+# 192 kbps (Creator plan and up): 128 kbps MP3 smeared the voice's highs. A plan without it gets 128.
+_el_formats = ["mp3_44100_192", "mp3_44100_128"]
+
+
+def _el_format() -> str:
+    return _el_formats[0]
+
+
+def _el_downgrade(err: str) -> bool:
+    """After an ElevenLabs refusal: whether it was the audio format, and a lower one is left to try."""
+    if len(_el_formats) > 1 and "output_format" in err:
+        _el_formats.pop(0)
+        return True
+    return False
+
+
+def elevenlabs_voice_settings() -> dict:
+    """How ElevenLabs voices read: a little expressive (lower stability, some style), which sounded the
+    most natural in a side-by-side listen against the voices' own defaults (flat, even cadence)."""
+    def num(key, default):
+        try:
+            return float(os.environ.get(key) or default)
+        except ValueError:
+            return default
+    return {"stability": num("ELEVENLABS_STABILITY", 0.35), "similarity_boost": num("ELEVENLABS_SIMILARITY", 0.8),
+            "style": num("ELEVENLABS_STYLE", 0.25), "use_speaker_boost": True}
+
+
 def _with_timestamps(base: str, headers: dict, model: str, name: str, text: str, voice: str, out: Path,
                      timeout: int = 60) -> tuple[dict, dict]:
     """POST an ElevenLabs-style /with-timestamps request; write the audio, return (timing, response headers)."""
@@ -648,8 +678,10 @@ def _with_timestamps(base: str, headers: dict, model: str, name: str, text: str,
     body = {"text": text}
     if model:
         body["model_id"] = model
+    if "elevenlabs.io" in base:
+        body["voice_settings"] = elevenlabs_voice_settings()
     req = urllib.request.Request(
-        f"{base}/v1/text-to-speech/{voice}/with-timestamps?output_format=mp3_44100_128",
+        f"{base}/v1/text-to-speech/{voice}/with-timestamps?output_format={_el_format() if 'elevenlabs.io' in base else 'mp3_44100_128'}",
         data=json.dumps(body).encode(), headers=headers,
     )
     try:
@@ -657,7 +689,10 @@ def _with_timestamps(base: str, headers: dict, model: str, name: str, text: str,
             data = json.loads(resp.read())
             resp_headers = dict(resp.headers)
     except urllib.error.HTTPError as e:
-        raise TTSError(f"{name} error {e.code}: {e.read()[:300].decode(errors='replace')}") from e
+        detail = e.read()[:300].decode(errors="replace")
+        if "elevenlabs.io" in base and _el_downgrade(detail):
+            return _with_timestamps(base, headers, model, name, text, voice, out, timeout)
+        raise TTSError(f"{name} error {e.code}: {detail}") from e
     except urllib.error.URLError as e:
         raise TTSError(f"Could not reach {name}: {e.reason}") from e
     out.write_bytes(base64.b64decode(data["audio_base64"]))
@@ -702,6 +737,82 @@ def _elevenlabs_checked(text: str, voice: str, out: Path) -> dict | None:
             take.unlink(missing_ok=True)
     best[2].replace(out)
     return best[1]
+
+
+# A passage: a whole scene read in one request, so the voice carries its pace and intonation from
+# sentence to sentence instead of starting every sentence cold. ElevenLabs takes up to 10,000
+# characters at once; a passage stays well under that (export splits a longer scene).
+PASSAGE_CHARS = 4000
+
+
+def _el_passage(text: str, voice: str, out: Path, previous: str = "") -> dict:
+    """One ElevenLabs request with timestamps: writes the audio, returns its character alignment
+    ({"chars", "starts", "ends"}, one entry per character of `text`)."""
+    import base64
+
+    body = {"text": text, "model_id": settings.elevenlabs_model, "voice_settings": elevenlabs_voice_settings()}
+    if previous:
+        body["previous_text"] = previous  # the line before, so the first sentence follows on from it
+    req = urllib.request.Request(
+        f"https://api.elevenlabs.io/v1/text-to-speech/{voice}/with-timestamps?output_format={_el_format()}",
+        data=json.dumps(body).encode(), headers={"xi-api-key": settings.elevenlabs_key, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            data = json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        detail = e.read()[:300].decode(errors="replace")
+        if _el_downgrade(detail):
+            return _el_passage(text, voice, out, previous)
+        raise TTSError(f"ElevenLabs error {e.code}: {detail}") from e
+    except urllib.error.URLError as e:
+        raise TTSError(f"Could not reach ElevenLabs: {e.reason}") from e
+    out.write_bytes(base64.b64decode(data["audio_base64"]))
+    al = data.get("alignment") or {}
+    return {"chars": al.get("characters", []), "starts": al.get("character_start_times_seconds", []),
+            "ends": al.get("character_end_times_seconds", [])}
+
+
+def synthesize_passage(lines: list[str], gender: str = "female", voice: str = "", previous: str = "") -> tuple[Path, dict]:
+    """ElevenLabs audio for several lines read as one passage, plus where each line sits in it:
+    {"text", "spans": [[first char, end char] per line], "chars", "starts", "ends"}. The lines are
+    spelled as for a single line (speakable) and joined with spaces. Cached like a line; listened back
+    to and retaken like one (see _elevenlabs_checked)."""
+    from . import listen
+
+    provider = "elevenlabs"
+    if provider not in available():
+        raise TTSError("ElevenLabs isn't set up")
+    voice_id = _entry(lines[0], provider, gender, voice)[0]
+    said = [speakable(t, provider) for t in lines]
+    spans, at = [], 0
+    for t in said:
+        spans.append([at, at + len(t)])
+        at += len(t) + 1
+    text = " ".join(said)
+    key = hashlib.sha256(json.dumps(["passage", voice_id, settings.elevenlabs_model, elevenlabs_voice_settings(), said, previous]).encode()).hexdigest()[:32]
+    out, side = CACHE / f"{key}.mp3", CACHE / f"{key}.json"
+    if out.exists() and side.exists():
+        return out, json.loads(side.read_text(encoding="utf-8"))
+    CACHE.mkdir(parents=True, exist_ok=True)
+    check = os.environ.get("ELEVENLABS_CHECK", "true").strip().lower() not in ("false", "0", "no", "off")
+    best = None
+    for n in range(1 + (ELEVENLABS_RETAKES if check else 0)):
+        take = out.with_name(f"{out.stem}.take{n}.mp3")
+        al = _el_passage(text, voice_id, take, previous)
+        slips = listen.check(text, take) if check else []
+        if best is None or len(slips or []) < best[0]:
+            if best:
+                best[2].unlink(missing_ok=True)
+            best = (len(slips or []), al, take)
+        else:
+            take.unlink(missing_ok=True)
+        if not slips:
+            break
+    _, al, take = best
+    take.replace(out)
+    info = {"text": text, "spans": spans, **al}
+    side.write_text(json.dumps(info), encoding="utf-8")
+    return out, info
 
 
 def _elevenlabs(text: str, voice: str, out: Path) -> dict | None:

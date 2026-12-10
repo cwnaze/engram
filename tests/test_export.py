@@ -165,7 +165,7 @@ def test_revoice_swaps_only_the_audio(tmp_path, monkeypatch):
     monkeypatch.setattr(export, "EXPORTS", tmp_path)
     monkeypatch.setattr(export, "pick_provider", lambda p=None: "qwen")
     tone = lambda secs: (0.2 * np.sin(np.linspace(0, 440 * 2 * np.pi * secs, int(secs * export.RATE)))).astype(np.float32)
-    takes = {"One line.": 1.8, "Two lines here.": 1.6}  # one runs long, one short: both are fitted to their slots
+    takes = {"One line.": 1.8, "Two lines here.": 1.6}  # the first runs into the next line; the second has room
     fitted = []
     monkeypatch.setattr(export, "_voice", lambda text, *a: {"samples": tone(takes[text]), "duration": takes[text], "starts": []})
     real = export._tempo
@@ -175,8 +175,10 @@ def test_revoice_swaps_only_the_audio(tmp_path, monkeypatch):
 
     after = subprocess.run([exe, "-v", "error", "-i", str(mp4), "-map", "0:v", "-f", "md5", "-"], capture_output=True, text=True).stdout
     assert before and before == after  # the picture is copied, not re-encoded
-    assert fitted[:2] == [round(1.8 / 1.5, 3), round(1.6 / 1.8, 3)]  # each take fitted to the old slot
-    assert fitted[2] == 1.07  # then the whole soundtrack plays at the video's speed
+    # only a take that would run into the next line is sped up, and only enough to end 0.15 s before
+    # it (1.8 s into 2.0 - 0.2 - 0.15 = 1.65 s); a take with room keeps its own pace (stretching every
+    # take to its old slot made the voice sound metallic)
+    assert fitted == [round(1.8 / 1.65, 3), 1.07]  # then the whole soundtrack plays at the video's speed
     first = (out / "clip.srt").read_text().split("\n")[1]
     assert first.startswith("00:00:00,187")  # 0.2 s on the film clock is 0.187 s in the sped-up video
     assert json.loads(export._plan_path(mp4).read_text())["voice"]["provider"] == "qwen"
