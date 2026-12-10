@@ -901,3 +901,14 @@ a.status-row:hover { background: var(--card); }
 .linkish:hover { color: var(--accent); }
 .input.bad { border-color: var(--bad); }
 @media (max-width: 640px) { .vault-path { flex-wrap: wrap; } .vault-path .btn { width: 100%; justify-content: center; } }
+.setup-step.locked { opacity: .55; }
+.setup-step.locked .step-num { background: var(--paper-2); color: var(--ink-3); }
+.vault-chosen { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 12px 14px; border-radius: 12px; background: var(--paper-2); border: 1px solid var(--line); }
+.vault-chosen .vault-text { flex: 1; }
+.vault-chosen .btn { flex: none; }
+.vault-other { display: flex; flex-direction: column; gap: 6px; }
+.setup-loading { display: flex; align-items: center; gap: 16px; padding: 10px 0 4px 44px; }
+.setup-loading .orbit { flex: none; transform: scale(.7); }
+.setup-loading p { margin: 2px 0 0; }
+.error-text { color: var(--bad); margin: 0 0 0 44px; }
+@media (max-width: 640px) { .vault-chosen { flex-wrap: wrap; } .vault-chosen .vault-text { flex-basis: calc(100% - 50px); } .setup-loading { padding-left: 0; } .error-text { margin-left: 0; } }

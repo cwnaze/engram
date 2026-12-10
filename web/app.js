@@ -480,38 +480,64 @@ async function viewSetup() {
   let pv = null; // what `profile` makes of the vault
   let dirty = false;
 
+  let phase = profile ? "loading" : "empty"; // empty (nothing analyzed) · loading · ready · error
+  let problem = "";
+  let choosing = !profile; // step 1 shows the vault picker, else a one-line summary of the vault in use
+  const fill = (r) => ({ list: [], folders: [], keys: [], types: [], lecture_examples: [], unit_examples: [], ...r });
+
   const path = h("input", { class: "input", type: "text", placeholder: "/Users/you/Documents/My Vault", spellcheck: "false",
-    value: profile?.vault || info.known[0] || "", "aria-label": "Vault folder", onkeydown: (e) => { if (e.key === "Enter") analyze(); } });
-  const go = h("button", { class: "btn primary", onclick: analyze }, profile ? "Analyze again" : "Analyze my vault");
+    value: profile?.vault || "", "aria-label": "Vault folder", onkeydown: (e) => { if (e.key === "Enter") analyze(); } });
+  const go = h("button", { class: "btn", onclick: () => analyze() }, "Analyze");
   const working = h("div", { class: "setup-working" });
+  const vaultEl = h("div", { class: "panel setup-step" });
   const includeEl = h("div", { class: "panel setup-step", id: "setup-include" });
   const rulesEl = h("div", { class: "panel setup-step", id: "setup-rules" });
   const bar = h("div", { class: "settings-bar setup-bar", hidden: true });
   const live = { lecture: h("div", { class: "pattern-examples" }), unit: h("div", { class: "pattern-examples" }) };
 
   // ---- step 1: the vault
-  const vaults = info.known.length ? h("div", { class: "vault-cards" }, info.known.map((k) => h("button", {
-    class: `vault-card${path.value === k ? " on" : ""}`, type: "button", title: k,
-    onclick: (e) => { path.value = k; e.currentTarget.parentElement.querySelectorAll(".vault-card").forEach((c) => c.classList.toggle("on", c.title === k)); },
-  }, h("span", { class: "vault-icon", "aria-hidden": "true" }), h("span", { class: "vault-text" }, h("strong", {}, k.split("/").pop()), h("span", { class: "muted small truncate" }, k.replace(/^\/Users\/[^/]+/, "~")))))) : null;
+  function drawVault() {
+    const name = (k) => k.replace(/\/+$/, "").split("/").pop();
+    if (!choosing && profile) {
+      vaultEl.replaceChildren(
+        stepHead(1, "Your vault", ""),
+        h("div", { class: "vault-chosen" },
+          h("span", { class: "vault-icon", "aria-hidden": "true" }),
+          h("span", { class: "vault-text" }, h("strong", {}, name(profile.vault)), h("span", { class: "muted small truncate", title: profile.vault }, prettyPath(profile.vault))),
+          h("button", { class: "btn ghost small", disabled: phase === "loading", onclick: () => analyze(profile.vault) }, "Analyze again"),
+          h("button", { class: "btn ghost small", onclick: () => { choosing = true; drawVault(); } }, "Change")),
+        working);
+      return;
+    }
+    const known = info.known;
+    if (known.includes(path.value)) path.value = ""; // it has a card: the field is for somewhere else
+    vaultEl.replaceChildren(
+      stepHead(1, "Choose your vault", known.length ? "Pick one of the vaults Obsidian has opened on this computer, or point engram at another folder." : "The folder your Obsidian vault lives in."),
+      known.length ? h("div", { class: "vault-cards" }, known.map((k) => h("button", {
+        class: `vault-card${profile?.vault === k ? " on" : ""}`, type: "button", title: k, onclick: () => analyze(k),
+      }, h("span", { class: "vault-icon", "aria-hidden": "true" }),
+        h("span", { class: "vault-text" }, h("strong", {}, name(k)), h("span", { class: "muted small truncate" }, prettyPath(k)))))) : null,
+      h("div", { class: "vault-other" }, h("span", { class: "muted small" }, known.length ? "Somewhere else?" : "Folder"),
+        h("div", { class: "row gap vault-path" }, path, go)),
+      profile ? h("button", { class: "linkish", onclick: () => { choosing = false; drawVault(); } }, "Keep the current vault") : null,
+      working);
+  }
 
-  async function analyze() {
+  async function analyze(folder) {
+    if (folder) path.value = folder;
     if (!path.value.trim()) return toast("Pick or type your vault's folder first.");
     go.disabled = true;
-    working.replaceChildren(h("div", { class: "gen-progress" },
-      h("div", { class: "orbit", "aria-hidden": "true" }, h("i"), h("i"), h("i")),
-      h("strong", {}, "Reading how your vault is organized…"),
-      h("span", { class: "muted elapsed" }, "engram looks at folders, frontmatter, headings and links, not what your notes say.")));
+    choosing = false;
+    phase = "loading"; drawVault(); drawInclude(); drawRules(); drawBar();
+    const tick = (t) => { const e = includeEl.querySelector(".elapsed"); if (e) e.textContent = `${t}s`; };
     try {
       const { job } = await api("/api/setup/analyze", { method: "POST", body: { path: path.value } });
-      const r = await waitJob(job, (t) => { const e = working.querySelector(".elapsed"); if (e) e.textContent = `${t}s · engram looks at folders, frontmatter, headings and links, not what your notes say.`; });
+      const r = await waitJob(job, tick);
       if (location.hash !== here) return;
-      profile = r.profile; pv = r.preview; dirty = true;
-      working.replaceChildren();
-      drawAll();
-      includeEl.scrollIntoView({ behavior: "smooth", block: "start" });
-    } catch (e) { working.replaceChildren(h("p", { class: "error" }, e.message)); }
+      profile = r.profile; pv = fill(r.preview); dirty = true; phase = "ready";
+    } catch (e) { phase = profile ? "ready" : "error"; problem = e.message; if (!pv) phase = "error"; toast(e.message, 6000); }
     go.disabled = false;
+    drawAll();
   }
 
   // ---- live preview: every change re-reads the vault with the new rules (debounced)
@@ -524,15 +550,24 @@ async function viewSetup() {
       try {
         const r = await api("/api/setup/preview", { method: "POST", body: { profile } });
         if (n !== seq || location.hash !== here) return;
-        pv = r.preview; drawInclude(); drawExamples();
+        pv = fill(r.preview); drawInclude(); drawExamples();
       } catch (e) { toast(e.message); }
     }, 250);
   }
 
   // ---- step 2: what to include
+  // before there's anything to show: the step, dimmed, saying what it will hold
+  function placeholder(el, n, title, text) {
+    el.classList.toggle("locked", phase !== "error");
+    el.replaceChildren(stepHead(n, title, text),
+      phase === "loading" && n === 2 ? h("div", { class: "setup-loading" }, h("div", { class: "orbit", "aria-hidden": "true" }, h("i"), h("i"), h("i")),
+        h("div", {}, h("strong", {}, "Reading how your vault is organized…"), h("p", { class: "muted small" }, "Folders, frontmatter, headings and links only, never what your notes say. ", h("span", { class: "elapsed" }))))
+      : phase === "error" && n === 2 ? h("p", { class: "error-text" }, `Couldn't read the vault: ${problem}`) : null);
+  }
+
   function drawInclude() {
-    if (!pv) { includeEl.hidden = true; return; }
-    includeEl.hidden = false;
+    if (phase !== "ready" || !pv) return placeholder(includeEl, 2, "Choose what to include", "The courses, projects and folders engram finds, to keep or turn off.");
+    includeEl.classList.remove("locked");
     const hidden = new Set(profile.hidden_groups || []);
     const skip = new Set(profile.skip_dirs || []);
     const setGroups = (keys) => { profile.hidden_groups = keys; changed(); drawInclude(); };
@@ -566,8 +601,8 @@ async function viewSetup() {
 
   // ---- step 3: how the vault is organized, as controls rather than rules to type
   function drawRules() {
-    if (!pv) { rulesEl.hidden = true; return; }
-    rulesEl.hidden = false;
+    if (phase !== "ready" || !pv) return placeholder(rulesEl, 3, "How your notes are organized", "How engram finds courses, hubs, units and lectures, as settings you can adjust.");
+    rulesEl.classList.remove("locked");
     const keys = pv.keys.map((k) => k.key);
     const types = pv.types.map((t) => t.value);
     const set = (k) => (v) => { profile[k] = v; changed(); };
@@ -610,7 +645,7 @@ async function viewSetup() {
   }
 
   function drawBar() {
-    bar.hidden = !profile || !pv;
+    bar.hidden = phase !== "ready" || !profile || !pv;
     bar.replaceChildren(...[
       h("span", {}, first ? "Next: pick a narrator voice and check the model" : dirty ? "Unsaved changes" : "Saved"),
       !first && dirty ? h("button", { class: "btn ghost small", onclick: () => viewSetup() }, "Discard") : null,
@@ -629,21 +664,27 @@ async function viewSetup() {
     } catch (err) { toast(err.message); e.target.disabled = false; }
   }
 
-  function drawAll() { drawInclude(); drawRules(); drawBar(); }
+  function drawAll() { drawVault(); drawInclude(); drawRules(); drawBar(); }
 
   setMain(h("section", { class: "lesson setup-view" },
     h("header", { class: "lesson-head" }, h("div", {},
       h("div", { class: "eyebrow" }, first ? "Welcome to engram" : "Vault"),
       h("h1", { class: "display sm" }, first ? "Set up your vault" : "Your vault"),
       h("p", { class: "muted" }, "engram turns your Obsidian notes into lessons, organized the way you already organize them: your courses or projects, the hub notes that list their units, and the lectures inside them."))),
-    h("div", { class: "panel setup-step" },
-      stepHead(1, "Choose your vault", info.known.length ? "These are the vaults Obsidian has opened on this computer." : "The folder your Obsidian vault lives in."),
-      vaults, h("div", { class: "row gap vault-path" }, path, go), working),
-    includeEl, rulesEl, bar));
+    vaultEl, includeEl, rulesEl, bar));
+  drawAll();
   if (profile) {
-    try { const r = await api("/api/setup/preview", { method: "POST", body: { profile } }); pv = r.preview; profile = r.profile; } catch {}
+    try { const r = await api("/api/setup/preview", { method: "POST", body: { profile } }); pv = fill(r.preview); profile = r.profile; phase = "ready"; }
+    catch (e) { phase = "error"; problem = e.message; }
   }
   drawAll();
+}
+
+// a vault's folder, readable: iCloud's Obsidian folder by name, the home folder as ~
+function prettyPath(k) {
+  return k.replace(/^\/Users\/[^/]+\/Library\/Mobile Documents\/iCloud~md~obsidian\/Documents/, "iCloud/Obsidian")
+    .replace(/^\/Users\/[^/]+\/Library\/Mobile Documents\/com~apple~CloudDocs/, "iCloud Drive")
+    .replace(/^\/Users\/[^/]+/, "~").split("/").filter(Boolean).join(" › ");
 }
 
 function stepHead(n, title, text) {
