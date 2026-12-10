@@ -124,7 +124,7 @@ def test_sound_effects_land_on_the_video_events():
               {"at": 1.5, "do": "add", "kind": "arrow"}, {"at": 1.7, "do": "add", "kind": "caption"},
               {"at": 2.0, "do": "unfocus"}, {"at": 2.5, "do": "param"}, {"at": 3.0, "do": "payoff"}]
     checks = {"1": {"start": 10.0, "reveal_at": 20.0}}
-    assert [(t, name) for t, name, _ in sfx.cues(events, checks)] == [(0.0, "passage"), (1.0, "knock"), (1.5, "bell"), (2.5, "bell"),
+    assert [(t, name) for t, name, _ in sfx.cues(events, checks)] == [(0.0, "passage"), (1.0, "pip"), (1.5, "bell"), (2.5, "bell"),
                                         (3.0, "resolve"), (10.1, "tick"), (17.0, "tock"), (18.0, "tock"), (19.0, "tock"), (20.0, "chime")]
     # the spotlight moves on nearly every beat: a rhythm, not a signal, so it makes no sound
     focus = [{"at": t, "do": "focus"} for t in (0.0, 1.0, 2.0, 3.0, 6.0)]
@@ -189,7 +189,7 @@ def test_spoken_text_sounds_once_per_phrase():
     events = [{"at": 1.0, "do": "add", "kind": "text", "quiet": True},
               {"at": 1.0, "do": "reveal", "kind": "word"}, {"at": 2.6, "do": "reveal", "kind": "word"},
               {"at": 3.3, "do": "reveal", "kind": "word"}, {"at": 4.0, "do": "add", "kind": "box"}]
-    assert [(t, name) for t, name, _ in sfx.cues(events)] == [(1.0, "word"), (2.6, "word"), (3.3, "word"), (4.0, "knock")]
+    assert [(t, name) for t, name, _ in sfx.cues(events)] == [(1.0, "word"), (2.6, "word"), (3.3, "word"), (4.0, "pip")]
     assert sfx.GAIN["word"] < sfx.GAIN["tap"]  # subtler than a label appearing
 
 

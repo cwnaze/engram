@@ -21,7 +21,7 @@ from .config import settings
 
 RATE = 48000
 TAKES = 6
-VERSION = "23"  # bump to regenerate the files after changing a sound
+VERSION = "24"  # bump to regenerate the files after changing a sound
 DIR = settings.data / "sfx"
 
 # engine action -> sound. "do:kind" (the object it acts on) wins over "do"; actions not listed are
@@ -36,7 +36,7 @@ MAP = {
     # A sound marks a change worth watching, nothing else: an empty name is silence. Text and captions
     # simply appearing, lines drawing in, pointers arriving, things leaving and the spotlight shifting
     # (it moved on nearly every beat, a rhythm rather than a signal) make none.
-    "add": "knock", "add:text": "", "add:title": "", "add:caption": "", "add:code": "tap",
+    "add": "pip", "add:text": "", "add:title": "", "add:caption": "", "add:code": "tap",
     "add:math": "", "add:arrow": "bell", "add:edge": "", "add:plot": "bell", "add:axes": "bell", "add:pointer": "",
     "pointer": "peg", "focus": "", "focus:item": "peg", "unfocus": "", "morph": "blip", "payoff": "resolve", "exit": "",
     # an array value flipping to a new one: the detent (counting up ticks a touch higher, down lower)
@@ -55,7 +55,7 @@ MAP = {
 # (clicks 8 dB under, bells 8, the payoff chord 6, a new section 5, the camera swoosh 11: clear, never
 # over the words). The short detent clicks need far more gain than a long sound to be heard at all;
 # set by ear-level rather than peak, they had sunk 15-17 dB under the voice and went unheard.
-GAIN = {"passage": 0.26, "swoosh": 0.17, "resolve": 0.2, "bell": 0.12, "bell-up": 0.15, "bell-down": 0.15, "knock": 0.48, "tap": 0.49, "tick": 0.55, "peg": 0.51, "tock": 0.41, "thump": 0.27, "blip": 0.52, "chime": 0.23, "word": 0.046}
+GAIN = {"passage": 0.26, "swoosh": 0.17, "resolve": 0.2, "bell": 0.12, "bell-up": 0.15, "bell-down": 0.15, "pip": 0.42, "tap": 0.49, "tick": 0.55, "peg": 0.51, "tock": 0.41, "thump": 0.27, "blip": 0.52, "chime": 0.23, "word": 0.046}
 # seconds before the same sound may play again: focus happens constantly, so its thump is spaced out
 COOLDOWN = {"thump": 2.5, "bell": 0.35, "bell-up": 0.35, "bell-down": 0.35, "blip": 0.5}  # bells never pile up
 # A bell shows direction with its notes, not by sliding in pitch (a slide sounded like a "pew"): the
@@ -75,7 +75,7 @@ def bell_for(name: str, glide) -> tuple[str, tuple[float, float]]:
 # Two sounds at nearly the same moment blur into noise: within GAP seconds only the more important
 # one plays (lower is more important).
 GAP = 0.15
-PRIORITY = {"passage": 0, "resolve": 1, "bell-up": 2, "bell-down": 2, "bell": 3, "tick": 4, "peg": 4, "knock": 5, "word": 6, "blip": 7,
+PRIORITY = {"passage": 0, "resolve": 1, "bell-up": 2, "bell-down": 2, "bell": 3, "tick": 4, "peg": 4, "pip": 5, "word": 6, "blip": 7,
             "tap": 8, "swoosh": 9, "tock": 1, "chime": 0, "thump": 9}
 DUCK = 0.65  # most sounds land on a spoken word, so this is the level heard most: subtle, but there
 # the export's pause-and-think card: a tick when it appears, soft tocks for the last seconds, a chime at the answer
@@ -393,9 +393,15 @@ def word_chime(rng: random.Random) -> list[float]:
     return _norm(out, 0.8)
 
 
-def knock(rng: random.Random) -> list[float]:
-    """A shape landing: a weightier detent, more of the dial's body than the flapper's snap."""
-    return _norm(_detent(rng, snap=0.5, tok=note(rng.choice(["A5", "C6", "D6"])), body=0.9, weight=note("C4"), catch=0.35, length=0.075, soft=3300))
+# One thing appearing: the step tik's family (PEG), one rounded tap a fourth lower and softer, airy
+# rather than solid. It replaced a weighty detent (heard as too dense) after a side-by-side listen.
+PIP = {**PEG, "note": "A6", "decay": 700, "overtone": 0.3, "overtoneSteps": 2, "noise": 0.35, "noiseHz": 5000,
+       "noiseDecay": 3000, "clicks": 1, "attackMs": 2.6, "lowpass": 6500, "lengthMs": 38, "jitter": 0.4}
+
+
+def pip(rng: random.Random) -> list[float]:
+    """A shape landing: one soft, rounded tap (PIP)."""
+    return _dial(rng, PIP)
 
 
 def tap(rng: random.Random) -> list[float]:
@@ -409,7 +415,7 @@ def thump(rng: random.Random) -> list[float]:
 
 
 SOUNDS = {"passage": passage, "swoosh": swoosh, "resolve": resolve, "bell": bell, "bell-up": bell_up, "bell-down": bell_down,
-          "knock": knock, "tap": tap, "tick": tick, "peg": peg, "tock": tock, "thump": thump, "blip": blip, "chime": chime,
+          "pip": pip, "tap": tap, "tick": tick, "peg": peg, "tock": tock, "thump": thump, "blip": blip, "chime": chime,
           "word": word_chime}
 
 
