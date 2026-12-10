@@ -658,16 +658,17 @@ def _el_downgrade(err: str) -> bool:
     return False
 
 
-def elevenlabs_voice_settings() -> dict:
-    """How ElevenLabs voices read: a little expressive (lower stability, some style), which sounded the
-    most natural in a side-by-side listen against the voices' own defaults (flat, even cadence)."""
-    def num(key, default):
+def elevenlabs_voice_settings() -> dict | None:
+    """Voice settings to send ElevenLabs: none, unless overridden in Settings, so each voice reads with
+    its own settings from the ElevenLabs account (engram's tuned ones pushed the pitch up)."""
+    out = {}
+    for key, name in (("ELEVENLABS_STABILITY", "stability"), ("ELEVENLABS_SIMILARITY", "similarity_boost"), ("ELEVENLABS_STYLE", "style")):
         try:
-            return float(os.environ.get(key) or default)
+            if os.environ.get(key, "").strip():
+                out[name] = float(os.environ[key])
         except ValueError:
-            return default
-    return {"stability": num("ELEVENLABS_STABILITY", 0.35), "similarity_boost": num("ELEVENLABS_SIMILARITY", 0.8),
-            "style": num("ELEVENLABS_STYLE", 0.25), "use_speaker_boost": True}
+            pass
+    return out or None
 
 
 def _with_timestamps(base: str, headers: dict, model: str, name: str, text: str, voice: str, out: Path,
@@ -678,7 +679,7 @@ def _with_timestamps(base: str, headers: dict, model: str, name: str, text: str,
     body = {"text": text}
     if model:
         body["model_id"] = model
-    if "elevenlabs.io" in base:
+    if "elevenlabs.io" in base and elevenlabs_voice_settings():
         body["voice_settings"] = elevenlabs_voice_settings()
     req = urllib.request.Request(
         f"{base}/v1/text-to-speech/{voice}/with-timestamps?output_format={_el_format() if 'elevenlabs.io' in base else 'mp3_44100_128'}",
@@ -750,7 +751,9 @@ def _el_passage(text: str, voice: str, out: Path, previous: str = "") -> dict:
     ({"chars", "starts", "ends"}, one entry per character of `text`)."""
     import base64
 
-    body = {"text": text, "model_id": settings.elevenlabs_model, "voice_settings": elevenlabs_voice_settings()}
+    body = {"text": text, "model_id": settings.elevenlabs_model}
+    if elevenlabs_voice_settings():
+        body["voice_settings"] = elevenlabs_voice_settings()
     if previous:
         body["previous_text"] = previous  # the line before, so the first sentence follows on from it
     req = urllib.request.Request(
