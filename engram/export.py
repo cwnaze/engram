@@ -456,7 +456,7 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
     draft = DRAFTS / f"{token}.json"
     draft.write_text(json.dumps({"id": f"draft-{token}", "title": lesson.title, "summary": "",
                                  "video": video.model_dump(exclude_none=True),
-                                 "theme": theme if theme in THEMES else "night",
+                                 "theme": theme if theme.split("-")[0] in THEMES and theme.split("-")[1:] in ([], ["light"], ["dark"]) else "night",
                                  "export": {"timings": timings, "checks": film_checks}}), encoding="utf-8")
     out_dir = (output_root or EXPORTS) / lesson.id
     out_dir.mkdir(parents=True, exist_ok=True)

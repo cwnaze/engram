@@ -719,7 +719,7 @@ class ExportReq(BaseModel):
     voice: str = ""  # a narration provider; default: VoiceStudio while it's running, else the default voice
     gender: str = "female"
     voicestudio_voice: str = ""  # a voice id for a provider with a menu of voices (VoiceStudio, Qwen); else by gender
-    theme: str = "night"  # the theme to render in (export.THEMES): night, paper, chalkboard, blueprint, notebook, studio
+    theme: str = "night"  # the theme to render in (export.THEMES), optionally with its mode: "notebook-dark"
     sound_effects: bool = True  # whooshes, ticks and chimes on the video's events
     music: bool = True  # the quiet music bed from data/music (music.py), when there are tracks
 

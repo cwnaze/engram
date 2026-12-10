@@ -32,8 +32,9 @@ A built-in demo lesson on heap insertion is ready to play right away.
 Videos default to **Night**: typeset-math serif on a near-black ground, lots of empty space, pastel
 concept colors (teal, gold, coral, lavender) with a soft glow on what's in focus, and past material
 fading to a gray ghost instead of vanishing. Short italic **captions** sit under the picture with
-their key words in color. **☾ Night / ☀ Paper** in the player switches to the original light look;
-the YouTube export renders whichever one you're watching.
+their key words in color. Six themes (Night, Paper, Chalkboard, Blueprint, Notebook, Studio) each come in a
+light and a dark mode: pick the theme in the sidebar and flip it with the sun/moon button beside it (each theme
+remembers its own mode). The YouTube export renders in whichever theme and mode you're watching.
 
 Videos also have **sound effects**, synthesized by `engram/sfx.py` (nothing recorded, nothing to
 license), chosen by what's happening on screen: a whoosh on scene changes and a lighter one on camera

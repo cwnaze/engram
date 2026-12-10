@@ -100,8 +100,8 @@ export function rich(text) {
   return el;
 }
 
-// The themes: each styles the whole app and the videos (and the exported MP4) together. `mode` is
-// whether the app around the video is light or dark.
+// The themes: each styles the whole app and the videos (and the exported MP4) together, in a light
+// and a dark mode. `mode` is the one it comes in; the other is a switch away.
 export const THEMES = {
   night: { name: "Night", mode: "dark" },
   paper: { name: "Paper", mode: "light" },
@@ -111,11 +111,14 @@ export const THEMES = {
   studio: { name: "Studio", mode: "light" },
 };
 
-// Put a theme on the page: data-vtheme picks the colors, data-theme the light or dark app.
-export function applyTheme(t) {
-  const key = THEMES[t] ? t : "night";
+// Put a theme on the page: data-vtheme picks the colors, data-theme light or dark. A theme is a key
+// ("notebook") in its own mode, or key-mode ("notebook-dark"), the form an export carries.
+export function applyTheme(t, mode) {
+  const [name, suffix] = String(t || "").split("-");
+  const key = THEMES[name] ? name : "night";
+  const m = ["light", "dark"].includes(mode) ? mode : ["light", "dark"].includes(suffix) ? suffix : THEMES[key].mode;
   document.documentElement.dataset.vtheme = key;
-  document.documentElement.dataset.theme = THEMES[key].mode;
+  document.documentElement.dataset.theme = m;
   return key;
 }
 

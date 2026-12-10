@@ -147,7 +147,8 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .foot-select:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .status .ctl, .status .ctl.small { width: 34px; height: 34px; padding: 0; min-width: 0; border-radius: 50%; font-size: 12px; color: var(--ink-2); text-decoration: none; transition: border-color .15s, color .15s; }
 .status .ctl:hover { border-color: var(--ink-3); color: var(--ink); }
-.status .foot-icon { font-size: 16px; }
+.status .ctl svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.status .voice-preview svg path, .status .voice-preview svg rect { fill: currentColor; stroke: none; }
 .foot-status { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 3px 4px 0; font-size: 11.5px; color: var(--ink-3); }
 .foot-dot { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; color: inherit; text-decoration: none; }
 a.foot-dot:hover { color: var(--ink); }
@@ -594,7 +595,7 @@ h2.sub { font: 600 20px var(--display); margin: 28px 0 12px; }
    Neutral, lightly cool ground with a diagonal falloff; concept colors are for the few objects that
    are that concept, and the focus ring is ink so it never reads as one of them. */
 :root {
-  --m-bg-a: #f6f7f8; --m-bg-b: #e9ecef; --m-card: #ffffff; --m-ink: #15171a; --m-muted: #5e6570; --m-dot: #c9ced5; --m-dim: 0.3; --m-glow: #8a93a3; --m-halo: #f0f2f4;
+  --m-bg-a: #f6f7f8; --m-bg-b: #e9ecef; --m-card: #ffffff; --m-ink: #15171a; --m-muted: #5e6570; --m-dot: #dde1e6; --m-dim: 0.3; --m-glow: #8a93a3; --m-halo: #f0f2f4;
   --m-c1: #1650fa; --m-c1-soft: #d9e4ff; --m-c2: #009967; --m-c2-soft: #d3f3e5;
   --m-c3: #b86400; --m-c3-soft: #ffeccd; --m-c4: #bf2781; --m-c4-soft: #f9dbeb; --m-ink-soft: #e9ebee; --m-muted-soft: #e3e6ea;
   --m-focus: #15171a; --m-band: #15171a; --m-band-ink: #f6f7f8; --m-code-bg: #15171a; --m-code-ink: #e8ebef;
@@ -602,13 +603,13 @@ h2.sub { font: 600 20px var(--display); margin: 28px 0 12px; }
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --m-bg-a: #15181b; --m-bg-b: #0f1113; --m-card: #1e2126; --m-ink: #eceef1; --m-muted: #9aa1ab; --m-dot: #2a2f35; --m-dim: 0.55; --m-glow: #c7d2ff; --m-halo: #121417;
+    --m-bg-a: #15181b; --m-bg-b: #0f1113; --m-card: #1e2126; --m-ink: #eceef1; --m-muted: #9aa1ab; --m-dot: #212529; --m-dim: 0.55; --m-glow: #c7d2ff; --m-halo: #121417;
     --m-c1: #7497ff; --m-c1-soft: #192852; --m-c2: #2ed89a; --m-c2-soft: #0d352c; --m-c3: #ffac2e; --m-c3-soft: #3e2b0c;
     --m-c4: #f56cba; --m-c4-soft: #411631; --m-ink-soft: #2a2e34; --m-muted-soft: #2b3038; --m-focus: #eceef1; --m-band: #eceef1; --m-band-ink: #15181b; --m-code-bg: #0b0c0e;
   }
 }
 :root[data-theme="dark"] {
-  --m-bg-a: #15181b; --m-bg-b: #0f1113; --m-card: #1e2126; --m-ink: #eceef1; --m-muted: #9aa1ab; --m-dot: #2a2f35; --m-dim: 0.55; --m-glow: #c7d2ff; --m-halo: #121417;
+  --m-bg-a: #15181b; --m-bg-b: #0f1113; --m-card: #1e2126; --m-ink: #eceef1; --m-muted: #9aa1ab; --m-dot: #212529; --m-dim: 0.55; --m-glow: #c7d2ff; --m-halo: #121417;
   --m-c1: #7497ff; --m-c1-soft: #192852; --m-c2: #2ed89a; --m-c2-soft: #0d352c; --m-c3: #ffac2e; --m-c3-soft: #3e2b0c;
   --m-c4: #f56cba; --m-c4-soft: #411631; --m-ink-soft: #2a2e34; --m-muted-soft: #2b3038; --m-focus: #eceef1; --m-band: #eceef1; --m-band-ink: #15181b; --m-code-bg: #0b0c0e;
 }
@@ -733,7 +734,7 @@ a.status-row:hover { background: var(--card); }
    and what's no longer the point fading to a gray ghost. Set on the page root (data-vtheme), since
    the engine reads some colors from there; only videos and their check cards use these variables.
    After the light and dark palettes above, so it wins over both. */
-:root[data-vtheme="night"] {
+:root[data-vtheme="night"][data-theme="dark"] {
   --m-bg-a: #12151c; --m-bg-b: #0a0c10; --m-card: #181c25; --m-ink: #ece8e1; --m-muted: #8d929c; --m-dot: transparent; --m-dim: 0.32; --m-glow: #ffd98a; --m-halo: #0f1218;
   --m-c1: #47d2cd; --m-c1-soft: #103332; --m-c2: #fdc135; --m-c2-soft: #3a2c0e; --m-c3: #fc5f63; --m-c3-soft: #3d181b; --m-c4: #b49dfb; --m-c4-soft: #251f44;
   --m-ink-soft: #232833; --m-muted-soft: #1d222b; --m-focus: #ece8e1; --m-band: #ece8e1; --m-band-ink: #12151c; --m-code-bg: #0a0c10; --m-code-ink: #d9dee8;
@@ -764,7 +765,7 @@ a.status-row:hover { background: var(--card); }
    light and dark palettes. */
 
 /* Chalkboard: a dark green board, chalk-white writing, soft chalk colors, handwritten type. */
-:root[data-vtheme="chalkboard"] {
+:root[data-vtheme="chalkboard"][data-theme="dark"] {
   --paper: #17231e; --paper-2: #1d2b25; --card: #22322b; --ink: #eef0e8; --ink-2: #bcc6bd; --ink-3: #8f9c92;
   --line: #2f4239; --accent: #f2d57a; --accent-ink: #17231e; --accent-soft: #3a3a22; --teal: #7fd6b0; --teal-soft: #1b3a2e;
   --gold: #f2d57a; --gold-soft: #3a3420; --bad: #f4908a; --bad-soft: #42241f; --stage: #1a2722;
@@ -777,33 +778,33 @@ a.status-row:hover { background: var(--card); }
 }
 
 /* Blueprint: deep blue paper, white linework on a faint graph grid, technical type. */
-:root[data-vtheme="blueprint"] {
+:root[data-vtheme="blueprint"][data-theme="dark"] {
   --paper: #0f2340; --paper-2: #132a4c; --card: #173158; --ink: #eaf2ff; --ink-2: #b3c5e0; --ink-3: #8aa1c4;
   --line: #26436e; --accent: #7cc4ff; --accent-ink: #0f2340; --accent-soft: #1c3a63; --teal: #6fe0c0; --teal-soft: #16403f;
   --gold: #ffd479; --gold-soft: #3a3524; --bad: #ff8f86; --bad-soft: #44262f; --stage: #11284a;
   --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 10px 30px -14px rgb(0 0 0 / 60%);
   color-scheme: dark;
-  --m-bg-a: #17365f; --m-bg-b: #0e2444; --m-card: #1b3a66; --m-ink: #f2f7ff; --m-muted: #a3b8d8; --m-dot: transparent; --m-grid: rgb(170 205 255 / 11%); --m-dim: 0.35; --m-glow: #bfe3ff; --m-halo: #10284a;
+  --m-bg-a: #17365f; --m-bg-b: #0e2444; --m-card: #1b3a66; --m-ink: #f2f7ff; --m-muted: #a3b8d8; --m-dot: transparent; --m-grid: rgb(170 205 255 / 6%); --m-dim: 0.35; --m-glow: #bfe3ff; --m-halo: #10284a;
   --m-c1: #7fd8ff; --m-c1-soft: #14385a; --m-c2: #ffd166; --m-c2-soft: #3d3720; --m-c3: #ff8a80; --m-c3-soft: #45283a; --m-c4: #c8adff; --m-c4-soft: #2e2c5c;
   --m-ink-soft: #22406b; --m-muted-soft: #1d3a63; --m-focus: #f2f7ff; --m-band: #f2f7ff; --m-band-ink: #0f2340; --m-code-bg: #0b1c36; --m-code-ink: #dfe9fa;
   --m-font: "Space Grotesk", system-ui, sans-serif; --m-display: "Space Grotesk", system-ui, sans-serif;
 }
 
 /* Notebook: cream paper with faint blue rules, ink-blue writing, a handwritten title. */
-:root[data-vtheme="notebook"] {
+:root[data-vtheme="notebook"][data-theme="light"] {
   --paper: #f7f3e8; --paper-2: #efe9d9; --card: #fffdf6; --ink: #1d2433; --ink-2: #4b5468; --ink-3: #6b7386;
   --line: #e0d8c4; --accent: #2b4fa8; --accent-ink: #ffffff; --accent-soft: #e2e8f6; --teal: #1f7a5a; --teal-soft: #dcefe5;
   --gold: #c98a00; --gold-soft: #f6ebcd; --bad: #b8382c; --bad-soft: #f6dfda; --stage: #fffdf6;
   --shadow: 0 1px 2px rgb(60 50 20 / 6%), 0 8px 24px -12px rgb(60 50 20 / 18%);
   color-scheme: light;
-  --m-bg-a: #fbf7ec; --m-bg-b: #f1ead8; --m-card: #fffdf6; --m-ink: #1d2a4a; --m-muted: #586176; --m-dot: transparent; --m-rule: #d6deed; --m-dim: 0.3; --m-glow: #9aa8c7; --m-halo: #f6f1e3;
+  --m-bg-a: #fbf7ec; --m-bg-b: #f1ead8; --m-card: #fffdf6; --m-ink: #1d2a4a; --m-muted: #586176; --m-dot: transparent; --m-rule: #e6eaf0; --m-dim: 0.3; --m-glow: #9aa8c7; --m-halo: #f6f1e3;
   --m-c1: #2350c8; --m-c1-soft: #dde5f8; --m-c2: #157a50; --m-c2-soft: #d8efe2; --m-c3: #b8382c; --m-c3-soft: #f7dcd8; --m-c4: #a62c84; --m-c4-soft: #f4dcec;
   --m-ink-soft: #ece6d6; --m-muted-soft: #e6dfcd; --m-focus: #1d2a4a; --m-band: #1d2a4a; --m-band-ink: #fbf7ec; --m-code-bg: #1d2a4a; --m-code-ink: #eef1f7;
   --m-font: "Literata", Georgia, serif; --m-display: "Caveat", "Literata", Georgia, serif; --m-type: light;
 }
 
 /* Studio: neutral gray, clean sans, one bold orange accent. */
-:root[data-vtheme="studio"] {
+:root[data-vtheme="studio"][data-theme="light"] {
   --paper: #ececec; --paper-2: #e2e2e2; --card: #f8f8f8; --ink: #111111; --ink-2: #4a4a4a; --ink-3: #696969;
   --line: #d4d4d4; --accent: #e8501a; --accent-ink: #ffffff; --accent-soft: #fde2d6; --teal: #12805c; --teal-soft: #dbf0e7;
   --gold: #b97f00; --gold-soft: #f8ebcc; --bad: #c2362b; --bad-soft: #f9e0dd; --stage: #f8f8f8;
@@ -812,6 +813,68 @@ a.status-row:hover { background: var(--card); }
   --m-bg-a: #f1f1f1; --m-bg-b: #e4e4e4; --m-card: #fafafa; --m-ink: #121212; --m-muted: #646464; --m-dot: transparent; --m-dim: 0.28; --m-glow: #9a9a9a; --m-halo: #ededed;
   --m-c1: #c2410c; --m-c1-soft: #fde2d6; --m-c2: #1c62d6; --m-c2-soft: #dbe8fd; --m-c3: #0d7f56; --m-c3-soft: #d6f0e5; --m-c4: #7e36e8; --m-c4-soft: #e9ddfe;
   --m-ink-soft: #e4e4e4; --m-muted-soft: #dddddd; --m-focus: #121212; --m-band: #121212; --m-band-ink: #f2f2f2; --m-code-bg: #161616; --m-code-ink: #ececec;
+  --m-font: "Manrope", system-ui, sans-serif; --m-display: "Manrope", system-ui, sans-serif;
+}
+
+/* ---------- each theme's other mode ----------
+   Every theme comes light and dark (the sidebar's sun/moon switch); the native mode is above. The
+   other keeps the theme's type and character on the opposite ground: Night on warm paper, a
+   whiteboard for Chalkboard, a whiteprint for Blueprint, charcoal pages for Notebook, a dark studio.
+   Paper's dark mode is the base dark palette. tests/test_themes.py checks every palette. */
+
+:root[data-vtheme="night"][data-theme="light"] {
+  --m-bg-a: #f7f4ee; --m-bg-b: #ece6da; --m-card: #fffdf8; --m-ink: #1e1c19; --m-muted: #645e55; --m-dot: transparent; --m-dim: 0.3; --m-glow: #d8b25a; --m-halo: #f3efe7;
+  --m-c1: #0d7a75; --m-c1-soft: #d6efed; --m-c2: #9a6200; --m-c2-soft: #f6e7c8; --m-c3: #c0363c; --m-c3-soft: #f7dcdc; --m-c4: #6047c4; --m-c4-soft: #e6e0fa;
+  --m-ink-soft: #ebe5d9; --m-muted-soft: #e5dfd2; --m-focus: #1e1c19; --m-band: #1e1c19; --m-band-ink: #f7f4ee; --m-code-bg: #1e1c19; --m-code-ink: #efe9dd;
+  --m-font: "KaTeX_Main", "Latin Modern Roman", "CMU Serif", Georgia, serif; --m-display: "KaTeX_Main", "Latin Modern Roman", "CMU Serif", Georgia, serif;
+  --m-type: light;
+}
+
+:root[data-vtheme="chalkboard"][data-theme="light"] {
+  --paper: #eef1ed; --paper-2: #e4e9e4; --card: #fafcf9; --ink: #18231d; --ink-2: #45524a; --ink-3: #626e66;
+  --line: #d3dbd4; --accent: #2c6a4d; --accent-ink: #ffffff; --accent-soft: #dcebe2; --teal: #1d7a55; --teal-soft: #d9efe4;
+  --gold: #a87400; --gold-soft: #f5e8c6; --bad: #bf3a2f; --bad-soft: #f7e0dc; --stage: #fafcf9;
+  --shadow: 0 1px 2px rgb(20 40 30 / 6%), 0 8px 24px -12px rgb(20 40 30 / 18%);
+  color-scheme: light;
+  --m-bg-a: #f6f8f5; --m-bg-b: #e8ede7; --m-card: #ffffff; --m-ink: #17211b; --m-muted: #536057; --m-dot: transparent; --m-dim: 0.3; --m-glow: #9cb8a6; --m-halo: #eff3ee;
+  --m-c1: #1c5fc0; --m-c1-soft: #dce7f8; --m-c2: #9e5f00; --m-c2-soft: #f8e8cc; --m-c3: #c4372e; --m-c3-soft: #f8ddda; --m-c4: #7a3fc0; --m-c4-soft: #ece0f8;
+  --m-ink-soft: #e3e9e2; --m-muted-soft: #dde4dc; --m-focus: #17211b; --m-band: #17211b; --m-band-ink: #f6f8f5; --m-code-bg: #17211b; --m-code-ink: #e6ece4;
+  --m-font: "Patrick Hand", "Comic Neue", system-ui, sans-serif; --m-display: "Patrick Hand", "Comic Neue", system-ui, sans-serif; --m-type: light;
+}
+
+:root[data-vtheme="blueprint"][data-theme="light"] {
+  --paper: #edf2f8; --paper-2: #e3eaf3; --card: #fafcff; --ink: #0f2340; --ink-2: #3d5272; --ink-3: #5a6e8f;
+  --line: #d0dbea; --accent: #1c5fb8; --accent-ink: #ffffff; --accent-soft: #dde8f7; --teal: #12806a; --teal-soft: #d8efea;
+  --gold: #a86f00; --gold-soft: #f6e9c9; --bad: #c0392b; --bad-soft: #f8e0dc; --stage: #fafcff;
+  --shadow: 0 1px 2px rgb(15 35 64 / 6%), 0 8px 24px -12px rgb(15 35 64 / 18%);
+  color-scheme: light;
+  --m-bg-a: #f5f8fc; --m-bg-b: #e6edf6; --m-card: #ffffff; --m-ink: #0e2747; --m-muted: #4c6286; --m-dot: transparent; --m-grid: rgb(28 95 184 / 6%); --m-dim: 0.3; --m-glow: #8fb4e6; --m-halo: #eef3f9;
+  --m-c1: #0b62c4; --m-c1-soft: #dbe8f8; --m-c2: #9c5d00; --m-c2-soft: #f6e6c6; --m-c3: #c2362b; --m-c3-soft: #f8ddd9; --m-c4: #6a3dc8; --m-c4-soft: #e8e0fa;
+  --m-ink-soft: #e2e9f3; --m-muted-soft: #dce4ef; --m-focus: #0e2747; --m-band: #0e2747; --m-band-ink: #f5f8fc; --m-code-bg: #0e2747; --m-code-ink: #e3ebf7;
+  --m-font: "Space Grotesk", system-ui, sans-serif; --m-display: "Space Grotesk", system-ui, sans-serif;
+}
+
+:root[data-vtheme="notebook"][data-theme="dark"] {
+  --paper: #18191d; --paper-2: #1e2025; --card: #24262c; --ink: #ece6d6; --ink-2: #bdb6a6; --ink-3: #8f897c;
+  --line: #33353c; --accent: #93b1ff; --accent-ink: #18191d; --accent-soft: #252d45; --teal: #6fd0a0; --teal-soft: #173328;
+  --gold: #e9b949; --gold-soft: #382d14; --bad: #f08a7e; --bad-soft: #3d201d; --stage: #1c1d22;
+  --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 10px 30px -14px rgb(0 0 0 / 60%);
+  color-scheme: dark;
+  --m-bg-a: #1f2025; --m-bg-b: #17181c; --m-card: #26282e; --m-ink: #efe8d8; --m-muted: #a59f91; --m-dot: transparent; --m-rule: rgb(147 177 255 / 8%); --m-dim: 0.4; --m-glow: #c9d6ff; --m-halo: #1b1c20;
+  --m-c1: #8fb0ff; --m-c1-soft: #222c48; --m-c2: #6fd3a0; --m-c2-soft: #173628; --m-c3: #ff8f80; --m-c3-soft: #43221f; --m-c4: #e39ad0; --m-c4-soft: #3d2238;
+  --m-ink-soft: #2c2e35; --m-muted-soft: #282a30; --m-focus: #efe8d8; --m-band: #efe8d8; --m-band-ink: #1f2025; --m-code-bg: #121316; --m-code-ink: #e8e2d2;
+  --m-font: "Literata", Georgia, serif; --m-display: "Caveat", "Literata", Georgia, serif; --m-type: light;
+}
+
+:root[data-vtheme="studio"][data-theme="dark"] {
+  --paper: #141414; --paper-2: #1b1b1b; --card: #222222; --ink: #f0f0f0; --ink-2: #bdbdbd; --ink-3: #8c8c8c;
+  --line: #313131; --accent: #ff6a2b; --accent-ink: #141414; --accent-soft: #3a2014; --teal: #3fcf8e; --teal-soft: #12301f;
+  --gold: #f0b429; --gold-soft: #33290f; --bad: #f0736a; --bad-soft: #3a1d1b; --stage: #1a1a1a;
+  --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 10px 30px -14px rgb(0 0 0 / 60%);
+  color-scheme: dark;
+  --m-bg-a: #1c1c1c; --m-bg-b: #131313; --m-card: #242424; --m-ink: #f1f1f1; --m-muted: #a3a3a3; --m-dot: transparent; --m-dim: 0.45; --m-glow: #8a8a8a; --m-halo: #181818;
+  --m-c1: #ff7a3d; --m-c1-soft: #3d2012; --m-c2: #6aa7ff; --m-c2-soft: #182a45; --m-c3: #3fcf8e; --m-c3-soft: #12301f; --m-c4: #b48cff; --m-c4-soft: #2c2245;
+  --m-ink-soft: #2a2a2a; --m-muted-soft: #262626; --m-focus: #f1f1f1; --m-band: #f1f1f1; --m-band-ink: #1c1c1c; --m-code-bg: #0f0f0f; --m-code-ink: #ececec;
   --m-font: "Manrope", system-ui, sans-serif; --m-display: "Manrope", system-ui, sans-serif;
 }
 
@@ -930,3 +993,4 @@ a.status-row:hover { background: var(--card); }
 @keyframes saved-fade { 0%, 60% { opacity: 1; } 100% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .setting-saved { animation: none; } }
 @media (max-width: 640px) { .rules-body { margin-left: 0; } .rule { grid-template-columns: 1fr; gap: 6px; } .rule-label { padding-top: 0; } .rule-toggle > span:first-child { display: none; } }
+.icon-btn svg path[d^='M7 5.2'] { fill: currentColor; stroke: none; }

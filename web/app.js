@@ -15,8 +15,13 @@ let cleanup = () => {};
 // the video look: "night" (dark, serif, glowing pastels) or "paper" (light, sans); videos only
 // the theme styles the app and the videos together (and the MP4 an export renders)
 function videoTheme() { return THEMES[safeGet("vtheme")] ? safeGet("vtheme") : "night"; }
-function setVideoTheme(t) { safeSet("vtheme", applyTheme(t)); }
-applyTheme(videoTheme());
+// light or dark, remembered per theme (switching Notebook to dark leaves Night as it was)
+function themeMode(t = videoTheme()) { const m = safeGet(`vmode.${t}`); return m === "light" || m === "dark" ? m : THEMES[t].mode; }
+function setVideoTheme(t) { safeSet("vtheme", applyTheme(t, themeMode(t))); }
+function setThemeMode(m) { safeSet(`vmode.${videoTheme()}`, m); applyTheme(videoTheme(), m); }
+// what an export renders in: the theme and its mode
+const exportTheme = () => `${videoTheme()}-${themeMode()}`;
+applyTheme(videoTheme(), themeMode());
 
 function setupSidebar() {
   const side = document.querySelector(".sidebar"), root = document.documentElement;
@@ -190,14 +195,27 @@ function renderStatus() {
     h("div", { class: "side-label" }, "Narrator"),
     h("div", { class: "foot-row" }, narratorMenu(), previewButton()),
     h("div", { class: "foot-row" },
-      h("select", { class: "foot-select", "aria-label": "Theme", title: "Theme", onchange: (e) => { setVideoTheme(e.target.value); route(); } },
+      h("select", { class: "foot-select", "aria-label": "Theme", title: "Theme", onchange: (e) => { setVideoTheme(e.target.value); renderStatus(); route(); } },
         Object.entries(THEMES).map(([k, t]) => h("option", { value: k, selected: k === videoTheme() }, `${t.name} theme`))),
-      h("a", { class: "ctl foot-icon", href: "#/settings", title: "Settings", "aria-label": "Settings" }, "⚙")),
+      modeButton(),
+      h("a", { class: "ctl foot-icon", href: "#/settings", title: "Settings", "aria-label": "Settings", html: GEAR })),
     h("div", { class: "foot-status" },
       footDot("#/setup", s.vault_ok && !s.setup, s.setup ? "Set up vault" : s.vault_ok ? s.vault_name : "Vault missing", `${s.vault || "No vault yet"} · change how engram reads it`),
       s.secretary?.connected ? footDot(null, true, "Calendar", "Secretary calendar connected") : null,
       footDot("#/settings", s.llm !== "none", llm, s.llm === "none" ? "Set up a model in Settings" : `${llm}${s.model ? ` · ${s.model}` : ""} · change in Settings`)),
   );
+}
+
+// the theme's light / dark switch: shows the mode it switches to
+const GEAR = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.8l1.3 1.9 2.2-.6.6 2.2 2.1.9-.6 2.2 1.6 1.6-1.6 1.6.6 2.2-2.1.9-.6 2.2-2.2-.6L10 17.2l-1.3-1.9-2.2.6-.6-2.2-2.1-.9.6-2.2L2.8 9l1.6-1.6-.6-2.2 2.1-.9.6-2.2 2.2.6z"/></svg>';
+const STOP_ICON = '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5.5" y="5.5" width="9" height="9" rx="1.5"/></svg>';
+const SUN = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.6v1.8M10 15.6v1.8M2.6 10h1.8M15.6 10h1.8M4.8 4.8l1.3 1.3M13.9 13.9l1.3 1.3M4.8 15.2l1.3-1.3M13.9 6.1l1.3-1.3"/></svg>';
+const MOON = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.6 12.4A6.2 6.2 0 0 1 7.6 4.4a6.2 6.2 0 1 0 8 8z"/></svg>';
+function modeButton() {
+  const dark = themeMode() === "dark";
+  return h("button", { class: "ctl foot-icon mode-switch", type: "button", title: dark ? "Light mode" : "Dark mode",
+    "aria-label": dark ? "Switch to light mode" : "Switch to dark mode", html: dark ? SUN : MOON,
+    onclick: () => { setThemeMode(dark ? "light" : "dark"); renderStatus(); route(); } });
 }
 
 function footDot(href, ok, label, title) {
@@ -239,11 +257,11 @@ function previewButton() {
     if (narrator.provider === "voicestudio") toast("VoiceStudio takes up to a minute to make the sample the first time.", 3600);
     try {
       await narrator.preview(PREVIEW_LINE, () => {
-        btn.classList.remove("loading"); btn.textContent = "■"; btn.setAttribute("aria-label", "Stop the voice sample");
+        btn.classList.remove("loading"); btn.innerHTML = STOP_ICON; btn.setAttribute("aria-label", "Stop the voice sample");
       });
     } catch (e) { toast(`Couldn't play that voice: ${e.message}`); }
-    finally { btn.classList.remove("playing", "loading"); btn.textContent = "▶"; btn.setAttribute("aria-label", "Hear this voice"); }
-  } }, "▶");
+    finally { btn.classList.remove("playing", "loading"); btn.innerHTML = PLAY_ICON; btn.setAttribute("aria-label", "Hear this voice"); }
+  }, html: PLAY_ICON });
   return btn;
 }
 
@@ -1271,7 +1289,7 @@ function exportControls(id, unit, hasVideo) {
     starting = true;
     refresh();
     try {
-      const result = await api(base + (unit ? "/export/youtube" : "/export"), { method: "POST", body: { theme: videoTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") !== "0", ...exportVoice() } });
+      const result = await api(base + (unit ? "/export/youtube" : "/export"), { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") !== "0", ...exportVoice() } });
       jobSeen.set(result.job, "running");
       await watchJobs();
     } catch (e) { toast(e.message); }
@@ -1456,7 +1474,7 @@ async function viewStudio(lesson) {
   // render: the MP4, played here from the file itself before it's downloaded
   const renderBtn = h("button", { class: "btn primary", onclick: async () => {
     renderBtn.disabled = true;
-    try { const r = await api(`/api/lessons/${id}/export`, { method: "POST", body: { theme: videoTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") !== "0", ...exportVoice() } }); toast(`Rendering with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
+    try { const r = await api(`/api/lessons/${id}/export`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") !== "0", ...exportVoice() } }); toast(`Rendering with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
     catch (e) { toast(e.message, 5000); renderBtn.disabled = false; }
   } }, "Render the MP4");
   let files = await api(`/api/lessons/${id}/exports`).catch(() => []);

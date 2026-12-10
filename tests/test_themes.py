@@ -14,14 +14,28 @@ def _vars(block: str) -> dict[str, str]:
     return dict(re.findall(r"(--m-[\w-]+):\s*([^;]+);", block))
 
 
-def palette(theme: str) -> dict[str, str]:
-    """A theme's video colors: Paper is the base palette (light app); the rest are their own block."""
+MODES = ("light", "dark")
+CASES = [(t, m) for t in THEMES for m in MODES]
+
+
+def _blocks(selector: str) -> dict[str, str]:
+    out = {}
+    for block in re.findall(re.escape(selector) + r" \{[^}]*\}", CSS):
+        out.update(_vars(block))
+    return out
+
+
+def palette(theme: str, mode: str) -> dict[str, str]:
+    """A theme's video colors in a mode: the base palette (Paper light), the base dark palette for
+    dark mode, then the theme's own block for that mode. Paper has no block of its own."""
     base = _vars(re.search(r":root \{[^}]*--m-bg-a[^}]*\}", CSS).group(0))
+    if mode == "dark":
+        base = {**base, **_blocks(':root[data-theme="dark"]')}
     if theme == "paper":
         return base
-    block = re.search(r':root\[data-vtheme="%s"\] \{[^}]*\}' % theme, CSS)
-    assert block, f"no block for theme {theme}"
-    return {**base, **_vars(block.group(0))}
+    own = _blocks(f':root[data-vtheme="{theme}"][data-theme="{mode}"]')
+    assert own, f"no {mode} block for theme {theme}"
+    return {**base, **own}
 
 
 def _rgb(hex_: str) -> tuple[float, float, float]:
@@ -50,19 +64,19 @@ def distance(a: str, b: str) -> float:
     return sum((p - q) ** 2 for p, q in zip(_lab(a), _lab(b))) ** 0.5
 
 
-@pytest.mark.parametrize("theme", THEMES)
-def test_theme_is_readable(theme):
-    p = palette(theme)
+@pytest.mark.parametrize("theme,mode", CASES)
+def test_theme_is_readable(theme, mode):
+    p = palette(theme, mode)
     for ground in (p["--m-bg-a"], p["--m-bg-b"]):
-        assert contrast(p["--m-ink"], ground) >= 7, f"{theme}: ink on {ground}"
-        assert contrast(p["--m-muted"], ground) >= 4.5, f"{theme}: muted text on {ground}"
+        assert contrast(p["--m-ink"], ground) >= 7, f"{theme} {mode}: ink on {ground}"
+        assert contrast(p["--m-muted"], ground) >= 4.5, f"{theme} {mode}: muted text on {ground}"
         # concept colors mark large canvas type and strokes: WCAG's 3:1 for large text and graphics
         for c in ("--m-c1", "--m-c2", "--m-c3", "--m-c4"):
-            assert contrast(p[c], ground) >= 3, f"{theme}: {c} {p[c]} on {ground} is {contrast(p[c], ground):.2f}"
+            assert contrast(p[c], ground) >= 3, f"{theme} {mode}: {c} {p[c]} on {ground} is {contrast(p[c], ground):.2f}"
 
 
-@pytest.mark.parametrize("theme", THEMES)
-def test_concept_colors_are_distinct(theme):
-    p = palette(theme)
+@pytest.mark.parametrize("theme,mode", CASES)
+def test_concept_colors_are_distinct(theme, mode):
+    p = palette(theme, mode)
     for a, b in itertools.combinations(("--m-c1", "--m-c2", "--m-c3", "--m-c4"), 2):
-        assert distance(p[a], p[b]) >= 30, f"{theme}: {a} and {b} look alike ({distance(p[a], p[b]):.0f})"
+        assert distance(p[a], p[b]) >= 30, f"{theme} {mode}: {a} and {b} look alike ({distance(p[a], p[b]):.0f})"
