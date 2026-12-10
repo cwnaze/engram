@@ -43,47 +43,48 @@ function setupSidebar() {
     e.preventDefault(); setWidth(side.getBoundingClientRect().width + step); safeSet("side.width", String(side.getBoundingClientRect().width));
   });
 
-  // section weights: plans, lessons, vault. A hidden section (no plans yet) gives its share away.
-  const panes = [...side.querySelectorAll(".pane")];
-  let weights;
-  try { weights = JSON.parse(safeGet("side.panes") || "null"); } catch { weights = null; }
-  if (!weights || typeof weights !== "object") weights = {};
-  const apply = () => panes.forEach((p) => p.style.setProperty("--pane", String(weights[p.dataset.pane] ?? 1)));
-  // a divider shows only between two shown sections (the one right after it, and one above)
-  const paneAfter = (split) => { let n = split.nextElementSibling; while (n && !n.classList.contains("pane")) n = n.nextElementSibling; return n; };
-  const paneBefore = (split) => { let n = split.previousElementSibling; while (n && !(n.classList.contains("pane") && !n.hidden)) n = n.previousElementSibling; return n; };
-  const splits = [...side.querySelectorAll(".side-split")];
-  const syncSplits = () => splits.forEach((s) => {
-    const hide = !paneBefore(s) || !!paneAfter(s)?.hidden;
-    if (s.hidden !== hide) s.hidden = hide;
+  // Plans, Lessons and Notes: one list at a time, full height, remembered
+  for (const tab of side.querySelectorAll(".side-tab")) tab.addEventListener("click", () => setTab(tab.dataset.tab));
+  side.querySelector(".side-tabs").addEventListener("keydown", (e) => {
+    const tabs = [...side.querySelectorAll(".side-tab:not([hidden])")];
+    const i = tabs.findIndex((t) => t.dataset.tab === state.tab);
+    const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+    if (!step) return;
+    e.preventDefault(); const next = tabs[(i + step + tabs.length) % tabs.length]; setTab(next.dataset.tab); next.focus();
   });
-  // watch only the sections: a divider's own hidden flag changing must not re-run this
-  const watch = new MutationObserver(syncSplits);
-  panes.forEach((p) => watch.observe(p, { attributes: true, attributeFilter: ["hidden"] }));
-  apply(); syncSplits();
-  for (const split of splits) {
-    split.addEventListener("pointerdown", (e) => {
-      const a = paneBefore(split), b = paneAfter(split);
-      if (!a || !b) return;
-      e.preventDefault(); split.setPointerCapture(e.pointerId);
-      split.classList.add("dragging"); document.body.classList.add("resizing-rows");
-      // the two sections trade height; their weights scale with it, the others stay put
-      const ha = a.getBoundingClientRect().height, hb = b.getBoundingClientRect().height;
-      const wa = weights[a.dataset.pane] ?? 1, wb = weights[b.dataset.pane] ?? 1, per = (wa + wb) / (ha + hb), y0 = e.clientY;
-      const move = (ev) => {
-        const d = Math.max(64 - ha, Math.min(hb - 64, ev.clientY - y0));
-        weights[a.dataset.pane] = (ha + d) * per; weights[b.dataset.pane] = (hb - d) * per;
-        apply();
-      };
-      const up = () => {
-        split.removeEventListener("pointermove", move); split.classList.remove("dragging"); document.body.classList.remove("resizing-rows");
-        safeSet("side.panes", JSON.stringify(weights));
-      };
-      split.addEventListener("pointermove", move);
-      split.addEventListener("pointerup", up, { once: true });
-    });
-    split.addEventListener("dblclick", () => { weights = {}; apply(); safeSet("side.panes", ""); });
-  }
+  setTab(safeGet("side.tab") || "lessons", false);
+}
+
+const TAB_HINT = { plans: "Filter plans…", lessons: "Filter lessons…", notes: "Filter notes…" };
+function setTab(tab, remember = true) {
+  if (tab === "plans" && !state.plans.length) tab = "lessons";
+  state.tab = tab;
+  if (remember) safeSet("side.tab", tab);
+  document.querySelectorAll(".side-tab").forEach((t) => {
+    const on = t.dataset.tab === tab;
+    t.classList.toggle("on", on); t.setAttribute("aria-selected", String(on)); t.tabIndex = on ? 0 : -1;
+  });
+  document.querySelectorAll(".side-panel").forEach((p) => { p.hidden = p.dataset.panel !== tab; });
+  const search = document.getElementById("search");
+  search.placeholder = TAB_HINT[tab];
+  document.getElementById("import-lessons").hidden = tab === "notes";
+}
+
+// a lesson's three phases as a small ring: empty, a third, two thirds, then a check
+function progressRing(n) {
+  if (n >= 3) return h("span", { class: "ring done", title: "All three phases done", "aria-label": "Done", html: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7"/><path d="m5 8.3 2.1 2.1L11.2 6"/></svg>' });
+  const c = 2 * Math.PI * 6;
+  return h("span", { class: "ring", title: `${n} of 3 phases done`, "aria-label": `${n} of 3 phases done`,
+    html: `<svg viewBox="0 0 16 16"><circle class="track" cx="8" cy="8" r="6"/>${n ? `<circle class="arc" cx="8" cy="8" r="6" stroke-dasharray="${(c * n / 3).toFixed(2)} ${c.toFixed(2)}" transform="rotate(-90 8 8)"/>` : ""}</svg>` });
+}
+
+// what's open, marked in the sidebar: the nav item, and the lesson, plan or note link
+function markActive() {
+  const parts = location.hash.replace(/^#\/?/, "").split("/");
+  const nav = !parts[0] ? "home" : parts[0] === "review" ? "review" : "";
+  document.querySelectorAll(".nav-item").forEach((a) => a.classList.toggle("active", a.dataset.nav === nav));
+  const here = parts[1] ? `#/${parts[0]}/${parts[1]}` : "";
+  document.querySelectorAll("#lesson-list a, #plan-list a").forEach((a) => a.classList.toggle("active", !!here && a.getAttribute("href") === here));
 }
 
 function safeGet(k) { try { return localStorage.getItem(`engram.${k}`); } catch { return null; } }
@@ -125,17 +126,17 @@ async function boot() {
     const files = [...lessonFiles.files];
     if (!files.length) return;
     importBtn.disabled = true;
-    importBtn.textContent = "Importing…";
+    importBtn.classList.add("busy");
     try { await importLessons(files); }
     catch (e) { toast(e.message); }
     finally {
       lessonFiles.value = "";
       importBtn.disabled = false;
-      importBtn.textContent = "Import lessons or units";
+      importBtn.classList.remove("busy");
     }
   });
   importBtn.disabled = false;
-  document.getElementById("search").addEventListener("input", (e) => { state.filter = e.target.value.toLowerCase(); renderTree(); });
+  document.getElementById("search").addEventListener("input", (e) => { state.filter = e.target.value.toLowerCase(); renderTree(); renderLessonList(); renderPlanList(); });
   document.addEventListener("voicechange", renderStatus);
   window.addEventListener("hashchange", route);
   route();
@@ -388,13 +389,14 @@ function renderLessonList() {
   const el = document.getElementById("lesson-list");
   const due = state.lessons.reduce((a, l) => a + (l.srs?.due || 0), 0);
   document.getElementById("review-count").textContent = due ? String(due) : "";
-  if (!state.lessons.length) { el.replaceChildren(h("p", { class: "muted small pad" }, "Pick a note to make your first lesson.")); return; }
-  el.replaceChildren(...state.lessons.map((l) =>
-    h("a", { class: "lesson-link", href: `#/lesson/${l.id}` },
+  if (!state.lessons.length) { el.replaceChildren(h("p", { class: "muted small pad" }, "Open a note in Notes to make your first lesson.")); return; }
+  const shown = state.lessons.filter((l) => !state.filter || l.title.toLowerCase().includes(state.filter));
+  if (!shown.length) { el.replaceChildren(h("p", { class: "muted small pad" }, "No lessons match.")); return; }
+  el.replaceChildren(...shown.map((l) =>
+    h("a", { class: "lesson-link", href: `#/lesson/${l.id}`, title: l.title },
       h("span", { class: "truncate" }, l.title),
-      l.youtube ? h("span", { class: "yt-tag" }, "YouTube")
-        : h("span", { class: "pips", "aria-label": `${l.done.length} of 3 phases done` }, PHASES.map((p) => h("i", { class: l.done.includes(p.key) ? "on" : "" }))),
-    )));
+      l.youtube ? h("span", { class: "yt-tag" }, "YouTube") : progressRing(PHASES.filter((p) => l.done.includes(p.key)).length))));
+  markActive();
 }
 
 // ---------------------------------------------------------------- jobs in progress
@@ -886,6 +888,9 @@ function route() {
   cleanup(); cleanup = () => {};
   narrator.stop();
   const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
+  markActive();
+  const tab = { note: "notes", lesson: "lessons", plan: "plans", session: "plans" }[parts[0]];
+  if (tab && tab !== state.tab && !(tab === "plans" && !state.plans.length)) setTab(tab, false);
   document.querySelectorAll(".note-link").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === location.hash));
   if (parts[0] === "note" && parts[1]) return viewNote(parts.slice(1).join("/"));
   if (parts[0] === "lesson" && parts[1]) return viewLesson(parts[1], parts[2] || "", parts[3] === "in" ? { planId: parts[4], sid: parts[5] } : null);
@@ -2040,13 +2045,22 @@ const UNIT_LEARN = { label: "Lecture", blurb: "Watch the lecture, work the guide
 
 async function loadPlans() {
   try { state.plans = await api("/api/plans"); } catch { state.plans = []; }
-  const section = document.getElementById("plans-section");
-  section.hidden = !state.plans.length;
-  document.getElementById("plan-list").replaceChildren(...state.plans.map((p) =>
-    h("a", { class: "lesson-link", href: `#/plan/${p.id}` },
+  document.getElementById("tab-plans").hidden = !state.plans.length;
+  if (state.tab === "plans" && !state.plans.length) setTab("lessons", false);
+  // the plans tab was the one open last time: it can only show once the plans have loaded
+  else if (state.plans.length && state.tab !== "plans" && safeGet("side.tab") === "plans" && !/^#\/(lesson|note)\//.test(location.hash)) setTab("plans", false);
+  renderPlanList();
+}
+
+function renderPlanList() {
+  const shown = state.plans.filter((p) => !state.filter || p.title.toLowerCase().includes(state.filter));
+  document.getElementById("plan-list").replaceChildren(...(shown.length ? shown.map((p) =>
+    h("a", { class: "lesson-link", href: `#/plan/${p.id}`, title: p.title },
       h("span", { class: "truncate" }, p.title),
       p.overdue ? h("span", { class: "badge" }, `${p.overdue} late`)
-        : p.exam_days != null && p.exam_days >= 0 ? h("span", { class: "muted small" }, p.exam_days === 0 ? "today" : `${p.exam_days}d`) : null)));
+        : p.exam_days != null && p.exam_days >= 0 ? h("span", { class: "muted small" }, p.exam_days === 0 ? "today" : `${p.exam_days}d`) : null))
+    : [h("p", { class: "muted small pad" }, "No plans match.")]));
+  markActive();
 }
 
 const fmtDay = (iso) => new Date(iso).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });

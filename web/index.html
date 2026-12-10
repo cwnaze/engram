@@ -19,29 +19,35 @@
 <body>
   <aside class="sidebar">
     <a class="brand" href="#/"><span class="brand-mark" aria-hidden="true"></span>engram</a>
-    <a class="review-link" href="#/review">Review <span id="review-count" class="badge"></span></a>
-    <div class="side-section pane" id="plans-section" data-pane="plans" hidden>
-      <div class="side-label">Study plans</div>
-      <nav id="plan-list" class="lesson-list"></nav>
-    </div>
+    <nav class="side-nav" aria-label="Main">
+      <a class="nav-item" href="#/" data-nav="home">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 9.2 10 3.8l6.5 5.4V16a.8.8 0 0 1-.8.8h-3.4v-4.6H7.7v4.6H4.3a.8.8 0 0 1-.8-.8z"/></svg>
+        <span>Home</span></a>
+      <a class="nav-item" href="#/review" data-nav="review">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3.5" y="5.5" width="10" height="11" rx="1.6"/><path d="M6.5 3.5h8.4a1.6 1.6 0 0 1 1.6 1.6v9.4"/></svg>
+        <span>Review</span><span id="review-count" class="badge"></span></a>
+    </nav>
     <div class="side-section" id="jobs-section" hidden>
       <div class="side-label">Generating</div>
-      <nav id="job-list" class="lesson-list" aria-live="polite"></nav>
+      <nav id="job-list" class="job-list" aria-live="polite"></nav>
     </div>
-    <div class="side-split" role="separator" aria-orientation="horizontal" aria-label="Resize sections" tabindex="0"></div>
-    <div class="side-section pane" id="lessons-section" data-pane="lessons">
-      <div class="lesson-list-head">
-        <div class="side-label">Lessons</div>
-        <button id="import-lessons" class="btn ghost small" type="button" disabled>Import lessons or units</button>
+    <div class="side-browse">
+      <div class="side-tabs" role="tablist" aria-label="Browse">
+        <button class="side-tab" role="tab" type="button" data-tab="plans" id="tab-plans" hidden>Plans</button>
+        <button class="side-tab" role="tab" type="button" data-tab="lessons" id="tab-lessons">Lessons</button>
+        <button class="side-tab" role="tab" type="button" data-tab="notes" id="tab-notes">Notes</button>
+      </div>
+      <div class="side-search">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.8" cy="8.8" r="5"/><path d="m12.6 12.6 3.6 3.6"/></svg>
+        <input id="search" class="search" type="search" placeholder="Filter…" aria-label="Filter the list">
+        <button id="import-lessons" class="icon-btn" type="button" title="Import lessons or units" aria-label="Import lessons or units" disabled>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5v9M6.3 9 10 12.6 13.7 9M4 13.5v2a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-2"/></svg>
+        </button>
         <input id="lesson-files" type="file" accept=".json,application/json" multiple hidden>
       </div>
-      <nav id="lesson-list" class="lesson-list"></nav>
-    </div>
-    <div class="side-split" role="separator" aria-orientation="horizontal" aria-label="Resize sections" tabindex="0"></div>
-    <div class="side-section pane" id="vault-section" data-pane="vault">
-      <div class="side-label">Vault</div>
-      <input id="search" class="input search" type="search" placeholder="Filter notes…" aria-label="Filter notes">
-      <nav id="tree" class="tree"></nav>
+      <nav id="plan-list" class="side-panel lesson-list" data-panel="plans" role="tabpanel" aria-labelledby="tab-plans" hidden></nav>
+      <nav id="lesson-list" class="side-panel lesson-list" data-panel="lessons" role="tabpanel" aria-labelledby="tab-lessons" hidden></nav>
+      <nav id="tree" class="side-panel tree" data-panel="notes" role="tabpanel" aria-labelledby="tab-notes" hidden></nav>
     </div>
     <footer id="status" class="status"></footer>
     <div class="side-resize" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" title="Drag to resize · double-click to reset" tabindex="0"></div>
