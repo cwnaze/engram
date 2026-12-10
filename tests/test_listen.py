@@ -42,3 +42,18 @@ def test_listen_back_can_be_turned_off(tmp_path, monkeypatch):
     monkeypatch.setattr(tts, "_elevenlabs", lambda text, voice, out: out.write_text("x") and None)
     monkeypatch.setattr(listen, "check", lambda *a: (_ for _ in ()).throw(AssertionError("checked while off")))
     tts._elevenlabs_checked(LINE, "voice", tmp_path / "line.mp3")
+
+
+def test_a_reported_line_is_logged_dropped_and_recorded_again(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setattr(tts, "REPORTS", tmp_path / "voice-reports.jsonl")
+    old, side = tmp_path / "line.mp3", tmp_path / "line.json"
+    old.write_text("bad take"); side.write_text("{}")
+    monkeypatch.setattr(tts, "_entry", lambda text, provider, gender, voice: ("v1", text, old, side))
+    made = []
+    monkeypatch.setattr(tts, "synthesize", lambda text, provider, gender, voice: made.append(old.exists()) or (old, None))
+    tts.redo(LINE, "elevenlabs", caption=LINE, words=["computer,"], lesson="big-o")
+    assert made == [False]  # the old take was gone before the new one was asked for
+    report = json.loads((tmp_path / "voice-reports.jsonl").read_text())
+    assert report["words"] == ["computer,"] and report["voice"] == "v1" and report["lesson"] == "big-o"

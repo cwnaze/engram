@@ -74,6 +74,16 @@ export class Narrator {
     return this._playAudio(r.url, words, () => {}, alive, null);
   }
 
+  // A line heard misread: record it again on the server (logging what was wrong) and drop the old
+  // take here, so the next speak() plays the new one.
+  async redo(text, { caption = "", words = [], lesson = "" } = {}) {
+    const key = this._key(text);
+    const r = await api("/api/tts/redo", { method: "POST", body: { text, provider: this.provider, gender: this.gender, voice: this.voice, caption, words, lesson } });
+    this.urls.set(key, Promise.resolve(r.url || null));
+    if (r.timing) this.timings.set(key, r.timing); else this.timings.delete(key);
+    return r;
+  }
+
   prefetch(texts) {
     for (const t of texts) if (t) this._fetch(t).catch(() => {});
   }

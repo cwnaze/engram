@@ -70,6 +70,12 @@ export function runVideo(lesson, root, d) {
     musicBtn.setAttribute("aria-pressed", String(musicOn)); musicBtn.textContent = musicOn ? "♫ Music" : "♫ Off";
   } }, musicOn ? "♫ Music" : "♫ Off");
   const caption = h("p", { class: "caption", "aria-live": "polite" });
+  // a line read wrong: point at the words, and it's recorded again and replayed (and logged, so a
+  // word that keeps coming out wrong can get a lasting spelling)
+  const misread = h("div", { class: "misread", hidden: true, role: "group", "aria-label": "Report a misread line" });
+  const misreadBtn = h("button", { class: "ctl small misread-btn", title: "A word was read wrong: record this line again",
+    "aria-expanded": "false", onclick: () => (misread.hidden ? openMisread() : closeMisread()),
+    html: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 8 2a6 6 0 0 0 3.6-1.2 1 1 0 0 1 1.4.8v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.5"/></svg><span>Misread?</span>' });
   const playBtn = h("button", { class: "ctl play", "aria-label": "Play", onclick: () => toggle() }, "▶");
   const prevBtn = h("button", { class: "ctl", "aria-label": "Previous", onclick: () => jump(idx - 1) }, "⏮");
   const nextBtn = h("button", { class: "ctl", "aria-label": "Next", onclick: () => jump(idx + 1) }, "⏭");
@@ -95,7 +101,7 @@ export function runVideo(lesson, root, d) {
   // <video> elements, so there the player fills the window instead.
   const fsBtn = h("button", { class: "ctl", "aria-label": "Full screen", title: "Full screen (F)", onclick: () => toggleFullscreen() }, "⛶");
   const player = h("div", { class: "player" }, stage, caption,
-    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, rate, mute, sfxBtn, musicBtn, fsBtn));
+    misread, h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, rate, mute, misreadBtn, sfxBtn, musicBtn, fsBtn));
   root.replaceChildren(player);
   const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
   const isFull = () => fsElement() === player || player.classList.contains("filled");
@@ -257,6 +263,44 @@ export function runVideo(lesson, root, d) {
     paintPlay();
     if (playing) playFrom(i);
   }
+
+  function closeMisread() {
+    misread.hidden = true; misread.replaceChildren(); misreadBtn.setAttribute("aria-expanded", "false");
+  }
+  function openMisread() {
+    const cur = flat[idx];
+    if (!cur) return;
+    pause();
+    misreadBtn.setAttribute("aria-expanded", "true");
+    if (narrator.provider === "browser" || narrator.muted) {
+      misread.replaceChildren(h("p", { class: "misread-status" }, narrator.muted ? "The voice is off, so there's nothing to record again." :
+        "The browser's own voice can't be recorded again. Pick another voice in the sidebar."),
+        h("button", { class: "btn ghost small", onclick: closeMisread }, "Close"));
+      misread.hidden = false;
+      return;
+    }
+    const shown = cur.b.narration.split(/\s+/).filter(Boolean);
+    const said = spoken(cur.b).split(/\s+/).filter(Boolean);
+    const picked = new Set();
+    const status = h("p", { class: "misread-status" }, "Tap the words that came out wrong, if you can tell which, then record the line again.");
+    const go = h("button", { class: "btn primary small", onclick: async () => {
+      go.disabled = true; status.textContent = "Recording the line again…";
+      const words = [...picked].sort((a, b) => a - b).map((i) => shown[i] + (said[i] && said[i] !== shown[i] ? ` (sent as "${said[i]}")` : ""));
+      try {
+        await narrator.redo(spoken(cur.b), { caption: cur.b.narration, words, lesson: lesson.id });
+        if (flat[idx] !== cur) return closeMisread();
+        closeMisread(); jump(idx, false); play();
+      } catch (e) { status.textContent = `Couldn't record it again: ${e.message}`; go.disabled = false; }
+    } }, "Record it again");
+    misread.replaceChildren(
+      h("div", { class: "misread-words" }, shown.map((w, i) => w === "\u2060" ? null : h("button", { type: "button", class: "misread-word", "aria-pressed": "false",
+        onclick: (e) => { picked.has(i) ? picked.delete(i) : picked.add(i); e.currentTarget.setAttribute("aria-pressed", String(picked.has(i))); } }, w))),
+      status,
+      h("div", { class: "misread-actions" }, go, h("button", { class: "btn ghost small", onclick: closeMisread }, "Cancel")));
+    misread.hidden = false;
+    misread.querySelector(".misread-word")?.focus();
+  }
+  misread.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); closeMisread(); misreadBtn.focus(); } });
 
   function end() {
     playing = false; finished = true;

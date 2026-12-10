@@ -1056,3 +1056,17 @@ input[type="checkbox"]:disabled { opacity: .45; cursor: default; }
 .override strong { color: var(--ink); font-weight: 650; }
 .override-on { display: flex; flex-direction: column; gap: 8px; }
 .override-on .override { min-height: 0; }
+
+/* the player's misread report: the line's words to point at, between the captions and the controls */
+.misread-btn { display: inline-flex; align-items: center; gap: 6px; }
+.misread-btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.misread-btn[aria-expanded="true"] { background: var(--paper-2); }
+.misread { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: var(--radius); background: var(--card); border: 1px solid var(--line); }
+.misread[hidden] { display: none; }
+.misread-words { display: flex; flex-wrap: wrap; gap: 4px; }
+.misread-word { border: 1px solid transparent; background: var(--paper-2); color: var(--ink); border-radius: 7px; padding: 3px 8px; font: inherit; font-size: 15px; cursor: pointer; transition: background .15s, border-color .15s; }
+.misread-word:hover { border-color: var(--ink-3); }
+.misread-word[aria-pressed="true"] { background: var(--bad-soft); border-color: var(--bad); }
+.misread-word:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.misread-status { margin: 0; font-size: 13px; color: var(--ink-2); }
+.misread-actions { display: flex; gap: 8px; }

@@ -932,6 +932,30 @@ def speak(req: Speak):
     return {"provider": provider, "url": f"/api/audio/{path.name}", "timing": timing}
 
 
+class Redo(BaseModel):
+    text: str  # the line as the voice was given it
+    provider: str
+    gender: str = "female"
+    voice: str = ""
+    caption: str = ""  # the line as shown
+    words: list[str] = []  # the words that came out wrong, if they were pointed out
+    lesson: str = ""
+
+
+@app.post("/api/tts/redo")
+def redo_line(req: Redo):
+    """Someone heard this line misread: record it again and log what went wrong."""
+    if req.provider == "browser" or req.provider not in tts.available():
+        raise HTTPException(400, "That voice can't record lines again")
+    try:
+        path, timing = tts.redo(req.text, req.provider, "male" if req.gender == "male" else "female", req.voice,
+                                caption=req.caption, words=req.words, lesson=req.lesson)
+    except tts.TTSError as e:
+        raise HTTPException(503, str(e))
+    # a new file name each time, so the browser doesn't play the old take from its cache
+    return {"provider": req.provider, "url": f"/api/audio/{path.name}?take={int(time.time())}", "timing": timing}
+
+
 class Narrate(BaseModel):
     voice: str  # a VoiceStudio voice id
     lines: list[str] = []  # lines the player speaks that the server can't name (questions, guided steps)

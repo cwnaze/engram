@@ -549,6 +549,25 @@ def _entry(text: str, provider: str, gender: str, voice: str) -> tuple[str, str,
     return voice, text, CACHE / f"{key}.{ext}", CACHE / f"{key}.json"
 
 
+REPORTS = settings.data / "voice-reports.jsonl"
+
+
+def redo(text: str, provider: str, gender: str = "female", voice: str = "", *, caption: str = "",
+         words: list[str] | None = None, lesson: str = "") -> tuple[Path, dict | None]:
+    """A line someone heard misread: its take is dropped and recorded again (ElevenLabs gives a fresh
+    take each time, through the listen-back), and the report is kept in data/voice-reports.jsonl, so
+    a word that keeps coming out wrong can get a lasting spelling (see speakable)."""
+    import time
+
+    voice_id, said, out, side = _entry(text, provider, gender, voice)
+    with REPORTS.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "provider": provider, "voice": voice_id,
+                            "spoken": said, "caption": caption or text, "words": words or [], "lesson": lesson}) + "\n")
+    out.unlink(missing_ok=True)
+    side.unlink(missing_ok=True)
+    return synthesize(text, provider, gender, voice)
+
+
 def cached(text: str, provider: str, gender: str = "female", voice: str = "") -> bool:
     """Whether this line's audio is already made."""
     _, _, out, side = _entry(text, provider, gender, voice)
