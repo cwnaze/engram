@@ -12,6 +12,7 @@ def test_differences_catch_slips_and_ignore_how_a_recognizer_writes():
 
 
 def test_a_bad_take_is_recorded_again_and_a_good_one_kept(tmp_path, monkeypatch):
+    monkeypatch.setenv("ELEVENLABS_CHECK", "true")
     takes = iter(["stunt", "", "never"])
     calls = []
 
@@ -29,6 +30,7 @@ def test_a_bad_take_is_recorded_again_and_a_good_one_kept(tmp_path, monkeypatch)
 
 
 def test_the_best_take_is_kept_when_none_is_right(tmp_path, monkeypatch):
+    monkeypatch.setenv("ELEVENLABS_CHECK", "true")
     takes = iter(["two slips", "one slip", "two slips again"])
     monkeypatch.setattr(tts, "_elevenlabs", lambda text, voice, out: out.write_text(next(takes)) and {"duration": 1.0})
     monkeypatch.setattr(listen, "check", lambda meant, audio: ["+a"] if audio.read_text() == "one slip" else ["+a", "+b"])
@@ -57,3 +59,13 @@ def test_a_reported_line_is_logged_dropped_and_recorded_again(tmp_path, monkeypa
     assert made == [False]  # the old take was gone before the new one was asked for
     report = json.loads((tmp_path / "voice-reports.jsonl").read_text())
     assert report["words"] == ["computer,"] and report["voice"] == "v1" and report["lesson"] == "big-o"
+
+
+def test_retakes_are_off_unless_asked_for(tmp_path, monkeypatch):
+    """Retakes cost credits on every false alarm (about one line in five), so they're opt-in."""
+    monkeypatch.delenv("ELEVENLABS_CHECK", raising=False)
+    calls = []
+    monkeypatch.setattr(tts, "_elevenlabs", lambda text, voice, out: calls.append(1) or out.write_text("x") and None)
+    monkeypatch.setattr(listen, "check", lambda *a: ["+stunt"])
+    tts._elevenlabs_checked(LINE, "voice", tmp_path / "line.mp3")
+    assert calls == [1]

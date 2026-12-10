@@ -715,10 +715,12 @@ ELEVENLABS_RETAKES = 2
 def _elevenlabs_checked(text: str, voice: str, out: Path) -> dict | None:
     """An ElevenLabs line, listened back to (listen.py): a take that adds, drops or garbles a word
     is recorded again, up to ELEVENLABS_RETAKES more times, keeping the take with the fewest slips.
-    Only a bad take costs another; ELEVENLABS_CHECK=false turns it off."""
+    Off unless ELEVENLABS_CHECK=true: the recognizer misheard about one correctly read line in five
+    (math especially: "three N" written "3n"), and each of those was recorded three times, which used
+    up a month of credits in a day. The player's Misread button re-records a line when it's wrong."""
     from . import listen
 
-    if os.environ.get("ELEVENLABS_CHECK", "true").strip().lower() in ("false", "0", "no", "off"):
+    if os.environ.get("ELEVENLABS_CHECK", "false").strip().lower() not in ("true", "1", "yes", "on"):
         return _elevenlabs(text, voice, out)
     best = None
     for n in range(1 + ELEVENLABS_RETAKES):
@@ -797,7 +799,7 @@ def synthesize_passage(lines: list[str], gender: str = "female", voice: str = ""
     if out.exists() and side.exists():
         return out, json.loads(side.read_text(encoding="utf-8"))
     CACHE.mkdir(parents=True, exist_ok=True)
-    check = os.environ.get("ELEVENLABS_CHECK", "true").strip().lower() not in ("false", "0", "no", "off")
+    check = os.environ.get("ELEVENLABS_CHECK", "false").strip().lower() in ("true", "1", "yes", "on")
     best = None
     for n in range(1 + (ELEVENLABS_RETAKES if check else 0)):
         take = out.with_name(f"{out.stem}.take{n}.mp3")
