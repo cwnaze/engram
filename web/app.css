@@ -836,11 +836,11 @@ a.status-row:hover { background: var(--card); }
 .setting .row.tight .input { flex: 1; min-width: 0; }
 .chip.static { cursor: default; }
 .chip.off { opacity: .45; text-decoration: line-through; }
-/* floats over the page, so it's inverted (ink on paper flipped) to read as its own layer */
-.settings-bar { position: sticky; bottom: 16px; z-index: 10; max-width: 860px; margin-top: 24px; display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 20px; border-radius: 99px; background: var(--ink); color: var(--paper); box-shadow: 0 12px 32px rgb(0 0 0 / 30%), 0 2px 6px rgb(0 0 0 / 18%); font-weight: 600; font-size: 14px; }
+/* floats over the page: an accent-tinted surface with an accent edge and a deep shadow, so it reads as
+   its own layer without the glare of an inverted bar on the dark themes */
+.settings-bar { position: sticky; bottom: 16px; z-index: 10; max-width: 860px; margin-top: 24px; display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 20px; border-radius: 99px; background: color-mix(in srgb, var(--accent) 14%, var(--card)); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); box-shadow: 0 14px 36px rgb(0 0 0 / 32%), 0 2px 6px rgb(0 0 0 / 16%); font-weight: 600; font-size: 14px; }
 .settings-bar .btn { box-shadow: none; }
-.settings-bar .btn.ghost { color: var(--paper); border-color: color-mix(in srgb, var(--paper) 35%, transparent); }
-.settings-bar .btn.ghost:hover { background: color-mix(in srgb, var(--paper) 12%, transparent); }
+.settings-bar .btn.ghost { background: transparent; }
 .settings-bar .btn.primary:disabled { opacity: .45; }
 .settings-bar[hidden] { display: none; }
 .settings-bar span { margin-right: auto; }
