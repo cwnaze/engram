@@ -42,6 +42,8 @@ SECTIONS = [
                  "Turbo and Flash: faster and half the credits, a little flatter."),
          _f("ELEVENLABS_VOICE_FEMALE", "Female voice", "elevenlabs-voice", "EXAVITQu4vr4xnSDxMaL", help="Default: Sarah."),
          _f("ELEVENLABS_VOICE_MALE", "Male voice", "elevenlabs-voice", "JBFqnCBsd6RMkjVDRZzb", help="Default: George."),
+         _f("ELEVENLABS_CHECK", "Listen back to each line", "bool", "true",
+            help="engram transcribes each new line on this computer and records it again if a word came out wrong. Only a bad take uses more credits."),
      ]},
     {"id": "voicestudio", "title": "VoiceStudio", "link": "https://github.com/debpalash/VoiceStudio",
      "intro": "Free, runs locally as a separate app. Slow on a small machine.",

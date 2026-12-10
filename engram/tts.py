@@ -568,7 +568,7 @@ def synthesize(text: str, provider: str, gender: str = "female", voice: str = ""
     if cached_only:
         raise NotRendered("This line hasn't been rendered in that voice yet.")
     tmp = out.with_suffix(f".tmp.{out.suffix[1:]}")
-    timing = {"elevenlabs": _elevenlabs, "voicestudio": _voicestudio, "qwen": _qwen_tts, "kokoro": _kokoro_tts, "say": _say}[provider](text, voice, tmp)
+    timing = {"elevenlabs": _elevenlabs_checked, "voicestudio": _voicestudio, "qwen": _qwen_tts, "kokoro": _kokoro_tts, "say": _say}[provider](text, voice, tmp)
     tmp.replace(out)
     if timing:
         side.write_text(json.dumps(timing), encoding="utf-8")
@@ -646,6 +646,38 @@ def _with_timestamps(base: str, headers: dict, model: str, name: str, text: str,
             word_starts.append(st)
         prev_space = ch.isspace()
     return {"starts": _align(text, word_starts), "duration": round(ends[-1], 3) if ends else None}, resp_headers
+
+
+# how many more takes a line gets when the listen-back hears something other than the text
+ELEVENLABS_RETAKES = 2
+
+
+def _elevenlabs_checked(text: str, voice: str, out: Path) -> dict | None:
+    """An ElevenLabs line, listened back to (listen.py): a take that adds, drops or garbles a word
+    is recorded again, up to ELEVENLABS_RETAKES more times, keeping the take with the fewest slips.
+    Only a bad take costs another; ELEVENLABS_CHECK=false turns it off."""
+    from . import listen
+
+    if os.environ.get("ELEVENLABS_CHECK", "true").strip().lower() in ("false", "0", "no", "off"):
+        return _elevenlabs(text, voice, out)
+    best = None
+    for n in range(1 + ELEVENLABS_RETAKES):
+        take = out.with_name(f"{out.stem}.take{n}{out.suffix}")
+        timing = _elevenlabs(text, voice, take)
+        slips = listen.check(text, take)
+        if not slips:  # right, or nothing here to check with
+            take.replace(out)
+            if best:
+                best[2].unlink(missing_ok=True)
+            return timing
+        if best is None or len(slips) < best[0]:
+            if best:
+                best[2].unlink(missing_ok=True)
+            best = (len(slips), timing, take)
+        else:
+            take.unlink(missing_ok=True)
+    best[2].replace(out)
+    return best[1]
 
 
 def _elevenlabs(text: str, voice: str, out: Path) -> dict | None:

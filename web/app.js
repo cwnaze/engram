@@ -901,7 +901,9 @@ async function viewSettings(tab) {
     }
     if (f.kind === "bool") {
       const on = (current || f.default) === "true";
-      return h("input", { id, type: "checkbox", class: "toggle", checked: on, disabled: locked, onchange: (e) => set(f, e.target.checked ? "true" : "") });
+      // saved only when it differs from the default, so an on-by-default switch can be turned off
+      return h("input", { id, type: "checkbox", class: "toggle", checked: on, disabled: locked,
+        onchange: (e) => set(f, String(e.target.checked) === f.default ? "" : String(e.target.checked)) });
     }
     if (f.kind === "elevenlabs-voice") {
       // a key that can't list voices (no Voices permission): the id can still be pasted
