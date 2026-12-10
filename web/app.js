@@ -822,6 +822,7 @@ async function viewSettings(tab) {
   try { info = await api("/api/settings"); } catch (e) { return setMain(h("p", { class: "error" }, e.message)); }
   const here = location.hash;
   let elVoices = null; // the ElevenLabs account's voices, once loaded
+  let elState = "idle", elError = ""; // idle · loading · ready · error
   const panels = new Map(); // section id -> its panel, redrawn alone after a save
   const overriding = new Set(); // generation limits switched on here but not given a value yet
   function redraw(key, saved) {
@@ -851,6 +852,7 @@ async function viewSettings(tab) {
       if (location.hash !== here) return;
       if (!value) overriding.delete(f.key);
       redraw(f.key, f.key);
+      if (f.key === "ELEVENLABS_API_KEY") { if (value) loadVoices(); else { elVoices = null; elState = "idle"; redraw(f.key, f.key); } }
       if (focus) document.getElementById(focus)?.focus();
     } catch (err) {
       toast(err.message, 6000);
@@ -858,17 +860,18 @@ async function viewSettings(tab) {
     }
   }
 
-  async function loadVoices(btn, out) {
-    btn.disabled = true; btn.textContent = "Checking…";
+  // the account's voices, fetched as soon as there's a key (and again when a new one is saved), so
+  // the voice fields are menus rather than places to paste an id
+  async function loadVoices() {
+    elState = "loading"; elError = "";
+    if (panels.has("elevenlabs")) redraw("ELEVENLABS_API_KEY");
     try {
-      elVoices = (await api("/api/settings/elevenlabs/voices", { method: "POST", body: { key: document.getElementById("set-ELEVENLABS_API_KEY")?.value || "" } })).voices;
-      out.replaceChildren(h("span", { class: "dot ok" }), h("span", {}, `Connected · ${elVoices.length} voices`));
-      if (location.hash === here) { const sec = info.sections.find((x) => x.id === "elevenlabs"), fresh = section(sec); panels.get("elevenlabs").replaceWith(fresh); panels.set("elevenlabs", fresh); }
-    } catch (err) {
-      out.replaceChildren(h("span", { class: "dot bad" }), h("span", {}, err.message));
-      btn.disabled = false; btn.textContent = "Check key and load voices";
-    }
+      elVoices = (await api("/api/settings/elevenlabs/voices", { method: "POST", body: {} })).voices;
+      elState = "ready";
+    } catch (err) { elVoices = null; elState = "error"; elError = err.message; }
+    if (location.hash === here && panels.has("elevenlabs")) redraw("ELEVENLABS_API_KEY");
   }
+  const elKeySet = () => info.sections.find((x) => x.id === "elevenlabs")?.fields.find((f) => f.key === "ELEVENLABS_API_KEY")?.set;
 
   let preview = null;
   function play(url, btn) {
@@ -898,11 +901,13 @@ async function viewSettings(tab) {
       return h("input", { id, type: "checkbox", class: "toggle", checked: on, disabled: locked, onchange: (e) => set(f, e.target.checked ? "true" : "") });
     }
     if (f.kind === "elevenlabs-voice") {
-      const input = h("input", { id, class: "input mono", type: "text", spellcheck: "false", disabled: locked, placeholder: f.default,
-        value: current, onchange: (e) => set(f, e.target.value.trim()) });
-      if (!elVoices) return input;
+      // a key that can't list voices (no Voices permission): the id can still be pasted
+      if (elState === "error") return h("input", { id, class: "input mono", type: "text", spellcheck: "false", disabled: locked,
+        placeholder: `Voice ID (default ${f.default})`, value: current, onchange: (e) => set(f, e.target.value.trim()) });
+      if (!elVoices) return h("select", { id, class: "input", disabled: true, "aria-label": f.label },
+        h("option", {}, elState === "loading" ? "Loading your voices…" : "Add your API key first"));
       const chosen = current || f.default;
-      const pick = h("select", { class: "input", disabled: locked, "aria-label": `${f.label} from your account`, onchange: (e) => {
+      const pick = h("select", { id, class: "input", disabled: locked, "aria-label": f.label, onchange: (e) => {
         set(f, e.target.value === f.default ? "" : e.target.value);
         play(elVoices.find((v) => v.id === e.target.value)?.preview);
       } },
@@ -980,17 +985,18 @@ async function viewSettings(tab) {
     if (s.id === "voice") return h("p", { class: "set-note" }, "Ready on this computer: ", h("strong", {}, names(a.tts.map((p) => VOICE_NAMES[p]?.split(" (")[0] || p))));
     if (s.id === "llm") return h("p", { class: "set-note" }, "Set up here: ", h("strong", {}, names(Object.keys(BACKEND_NAMES).filter((b) => a.llm[b]).map((b) => BACKEND_NAMES[b])) || "none"));
     if (s.id === "elevenlabs") {
-      const out = h("span", { class: "set-note" });
-      if (elVoices) return h("p", { class: "set-note" }, h("span", { class: "dot ok" }), `Connected · ${elVoices.length} voices on your account`);
-      const btn = h("button", { class: "btn small", onclick: () => loadVoices(btn, out) }, "Check key and load voices");
-      return h("div", { class: "row gap tight" }, btn, out);
+      if (elState === "ready") return h("p", { class: "set-note" }, h("span", { class: "dot ok" }), `Connected · ${elVoices.length} voices on your account`);
+      if (elState === "loading") return h("p", { class: "set-note" }, "Checking your key…");
+      if (elState === "error") return h("p", { class: "set-note" }, h("span", { class: "dot bad" }), elError,
+        h("button", { class: "linkish", onclick: () => loadVoices() }, "Try again"));
+      return null;
     }
     return null;
   }
   function status(s) {
     const a = info.available;
     const keySet = s.fields.find((f) => f.kind === "secret")?.set;
-    if (s.id === "elevenlabs") return keySet ? ["ok", a.tts.includes("elevenlabs") ? "Connected" : "Key saved"] : ["off", "Not set up"];
+    if (s.id === "elevenlabs") return keySet ? ["ok", a.tts.includes("elevenlabs") && elState !== "error" ? "Connected" : "Key saved"] : ["off", "Not set up"];
     if (s.id === "voicestudio") return a.tts.includes("voicestudio") ? ["ok", "Running"] : ["off", "Not running"];
     if (s.id === "local") { const on = ["qwen", "kokoro", "say"].filter((p) => a.tts.includes(p)); return on.length ? ["ok", on.map((p) => VOICE_NAMES[p].split(" (")[0].replace(/ voice$/, "")).join(", ")] : ["off", "None installed"]; }
     if (s.id === "openai") return a.llm.openai ? ["ok", "Set up"] : ["off", "Not set up"];
@@ -1030,6 +1036,7 @@ async function viewSettings(tab) {
           group.id === "advanced" ? h("p", { class: "set-note env-file" }, "Saved to ", h("code", {}, info.env_file)) : null))));
   }
   draw();
+  if (panels.has("elevenlabs") && elKeySet()) loadVoices();
   cleanup = () => { if (preview) preview.pause(); };
 }
 
