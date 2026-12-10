@@ -138,6 +138,8 @@ def status():
         "tts_default": tts.default_provider(),
         "voices": tts.voices(),
         "video_speed": exporter.SPEED,  # exported videos play this fast; the player starts there too
+        # per voice: ElevenLabs paces itself (1x), the others play a little faster
+        "video_speeds": {p: exporter.speed_for(p) for p in tts.available()},
         # every voice to choose from, for a provider with more than a female and a male one
         "voice_options": {p: tts.voice_options(p) for p in ("voicestudio", "qwen") if p in tts.available()},
         "secretary": secretary.status(),

@@ -119,7 +119,7 @@ async function boot() {
     toast(`Some lines aren't rendered in ${voiceName() || "this voice"} yet, so ${VOICE_NAMES[narrator.fast].split(" (")[0]} reads them for now.`, 3600);
   };
   // unless a speed was picked, the player matches the exported video's (a touch faster than 1×)
-  narrator.rate = Number(safeGet("rate")) || state.status.video_speed || 1;
+  narrator.rate = Number(safeGet("rate")) || voiceSpeed();
   renderStatus();
   setupSidebar();
   await Promise.all([loadTree(), loadLessons(), loadPlans()]);
@@ -294,6 +294,7 @@ function pickVoice(value) {
   const id = rest.join("|");
   narrator.provider = p;
   safeSet("voice.provider", p);
+  if (!Number(safeGet("rate"))) narrator.rate = voiceSpeed(); // no speed picked: the voice's own
   if (kind === "v") { narrator.voice = id; safeSet(`voice.${p}`, id); }
   else { narrator.gender = id === "male" ? "male" : "female"; safeSet("voice.gender", narrator.gender); }
   warmVoice();
@@ -375,7 +376,9 @@ function exportVoice() {
 }
 
 // the player's speeds, with the exported video's own among them
-function speeds() { return [...new Set([0.8, 1, state.status.video_speed || 1, 1.15, 1.3, 1.5])].sort((a, b) => a - b); }
+function speeds() { return [...new Set([0.8, 1, voiceSpeed(), 1.15, 1.3, 1.5])].sort((a, b) => a - b); }
+// the narrator's own pace: ElevenLabs reads naturally at 1x, the other voices play a little faster
+function voiceSpeed(p = narrator.provider) { return state.status.video_speeds?.[p] || state.status.video_speed || 1; }
 
 const VOICE_NAMES = { elevenlabs: "ElevenLabs", voicestudio: "VoiceStudio (free, local)", qwen: "Qwen3-TTS (free, local)", kokoro: "Kokoro (free, open source)", say: "macOS voice (free)", browser: "Browser voice (free)" };
 

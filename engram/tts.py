@@ -506,8 +506,16 @@ def _respell_verbs(text: str) -> str:
     return " ".join(words)
 
 
+# ElevenLabs reads the say pass's "Ay" (a variable A) as "eye": "Ay reflects", "so ay times x" came
+# out "i reflects", "i times x". "Eigh" it says as the letter, at the start of a sentence and inside
+# one (tested against a transcription of its audio; "Ey" and "Ae" still came out "i" or "it").
+ELEVENLABS_A = re.compile(r"\b(A|a)y\b")
+
+
 def speakable(text: str, provider: str) -> str:
     """The text as this provider's engine needs it spelled to pronounce it right."""
+    if provider == "elevenlabs":
+        return ELEVENLABS_A.sub(lambda m: "Eigh" if m.group(1) == "A" else "eigh", text)
     if provider == "kokoro":
         for rx, sub in KOKORO_SPELLING:
             text = rx.sub(sub, text)

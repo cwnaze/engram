@@ -218,3 +218,19 @@ def test_sounds_bend_with_the_motion():
     third = len(up) // 3
     assert crossings(up[-third:]) > crossings(up[:third]) * 1.3  # higher at the end than at the start
     assert sfx.bend(tone, (1, 1)) is tone
+
+
+def test_elevenlabs_says_a_variable_a_as_the_letter():
+    """ElevenLabs read the say pass's "Ay" as "eye"; it gets "Eigh", and only it does."""
+    from engram.tts import speakable
+
+    assert speakable("Ay reflects every vector, so ay times x.", "elevenlabs") == "Eigh reflects every vector, so eigh times x."
+    assert speakable("Ay-two and Aye and away", "elevenlabs") == "Eigh-two and Aye and away"
+    assert speakable("Ay reflects", "qwen") == "Ay reflects"
+
+
+def test_elevenlabs_videos_play_at_their_own_pace():
+    from engram import export
+
+    assert export.speed_for("elevenlabs") == export.ELEVENLABS_SPEED == 1.0
+    assert export.speed_for("kokoro") == export.speed_for("qwen") == export.SPEED

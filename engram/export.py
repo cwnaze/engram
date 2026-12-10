@@ -40,6 +40,13 @@ REVEAL_TAIL = 1.2  # seconds the revealed answer stays up after the narrator fin
 # An exported video plays this much faster than the film's own clock (picture, voice, captions and
 # chapters together; the voice keeps its pitch). At 1.0 the YouTube render felt a hair slow.
 SPEED = float(os.environ.get("ENGRAM_VIDEO_SPEED", "1.07"))
+# ElevenLabs already reads at a natural pace; sped up 7% like the others, it sounded hurried
+ELEVENLABS_SPEED = float(os.environ.get("ENGRAM_ELEVENLABS_SPEED", "1.0"))
+
+
+def speed_for(provider: str) -> float:
+    """How fast a video narrated by this voice plays (the player starts there too)."""
+    return ELEVENLABS_SPEED if provider == "elevenlabs" else SPEED
 
 
 class ExportError(RuntimeError):
@@ -430,6 +437,7 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
         raise ExportError("That lesson has no video to export.")
     exe = ffmpeg()
     provider = pick_provider(provider)
+    speed = speed_for(provider)
     video = lesson.video
     checks = reveals(lesson, log)
 
@@ -496,21 +504,21 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
                 line.update(samples=voiced[line["key"]]["samples"], duration=voiced[line["key"]]["duration"], starts=voiced[line["key"]]["starts"])
             cues = [cue for line in lines for cue in _cues(line["caption"], line["start"], line["start"] + line["duration"],
                                                             line["starts"] if "." in line["key"] and not line["key"].startswith(("ask", "reveal")) else [])]
-            _soundtrack(lines, duration, info.get("events") or [], info["checks"] or {}, sound_effects, lesson.id, exe, wav, music=music)
+            _soundtrack(lines, duration, info.get("events") or [], info["checks"] or {}, sound_effects, lesson.id, exe, wav, speed, music=music)
             _plan_path(mp4).write_text(json.dumps({
-                "duration": duration, "speed": SPEED, "sound_effects": sound_effects, "music": music, "events": info.get("events") or [],
+                "duration": duration, "speed": speed, "sound_effects": sound_effects, "music": music, "events": info.get("events") or [],
                 "checks": info["checks"] or {}, "voice": {"provider": provider, "gender": gender, "id": voicestudio_voice},
                 "lines": [{k: line[k] for k in ("key", "text", "caption", "start", "duration")} for line in lines]}), encoding="utf-8")
 
-            # 4. frames straight into the encoder, the film's clock sampled SPEED times faster
-            frames = int(duration / SPEED * FPS) + 1
+            # 4. frames straight into the encoder, the film's clock sampled `speed` times faster
+            frames = int(duration / speed * FPS) + 1
             log(f"Rendering {frames} frames")
             enc = _encoder([exe, "-y", "-v", "error", "-f", "image2pipe", "-framerate", str(FPS), "-c:v", "mjpeg", "-i", "-",
                             "-i", str(wav), "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
                             "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(mp4)])
             try:
                 for f in range(frames):
-                    page.evaluate(f"__film.seek({f / FPS * SPEED})")
+                    page.evaluate(f"__film.seek({f / FPS * speed})")
                     enc.stdin.write(page.screenshot(type="jpeg", quality=92))
                     if f % FPS == 0:
                         progress(27 + round(72 * f / frames))
@@ -530,9 +538,9 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
             server.should_exit = True
 
     # 5. captions and a description with chapters, for the upload (on the sped-up clock)
-    cues = sorted((a / SPEED, b / SPEED, text) for a, b, text in cues)
+    cues = sorted((a / speed, b / speed, text) for a, b, text in cues)
     (out_dir / f"{name}.srt").write_text(srt(cues), encoding="utf-8")
-    scene_starts = [min((b["start"] for b in info["beats"] if b["scene"] == si), default=0) / SPEED for si in range(len(video.scenes))]
+    scene_starts = [min((b["start"] for b in info["beats"] if b["scene"] == si), default=0) / speed for si in range(len(video.scenes))]
     chap = chapters(lesson, scene_starts)
     desc = f"{lesson.title}\n\n{lesson.summary}\n" + (f"\nChapters\n{chap}\n" if chap else "")
     if music:  # the track's credit line, when credits.json gives one (ende.app's license makes it optional)
@@ -549,10 +557,10 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
             for w in warnings) + "\n", encoding="utf-8")
     else:
         skipped.unlink(missing_ok=True)
-    log(f"Exported {mp4.name} ({duration / SPEED / 60:.1f} min)"
+    log(f"Exported {mp4.name} ({duration / speed / 60:.1f} min)"
         + (f", {len(warnings)} storyboard steps not shown (see {skipped.name})" if warnings else ""))
     return {"mp4": str(mp4), "srt": str(out_dir / f"{name}.srt"), "description": str(out_dir / f"{name}.txt"),
-            "duration": round(duration / SPEED, 1), "voice": provider}
+            "duration": round(duration / speed, 1), "voice": provider}
 
 
 def revoice(lesson_id: str, name: str, provider: str | None = None, gender: str = "female", voice: str = "",

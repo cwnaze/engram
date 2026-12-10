@@ -106,7 +106,10 @@ SECTIONS = [
            help="API-equivalent spend per video before optional review and repair are skipped."),
         _f("ENGRAM_WORD_GAP", "Word gap", "int", "9", builtin="9 words",
            help="Most spoken words without something new on screen. Higher means fewer repairs."),
-        _f("ENGRAM_VIDEO_SPEED", "Exported video speed", "number", "1.07", restart=True, builtin="1.07×"),
+        _f("ENGRAM_VIDEO_SPEED", "Video speed", "number", "1.07", restart=True, builtin="1.07×",
+           help="How fast videos play with the free voices."),
+        _f("ENGRAM_ELEVENLABS_SPEED", "Video speed with ElevenLabs", "number", "1.0", restart=True, builtin="1×",
+           help="ElevenLabs already reads at a natural pace."),
     ]},
     {"id": "server", "title": "Server and files", "intro": "These take effect when engram restarts.", "fields": [
         _f("ENGRAM_HOST", "Host", default="127.0.0.1", restart=True, help="127.0.0.1 keeps engram on this computer only."),
