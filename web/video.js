@@ -1,7 +1,7 @@
 // Phase 1 player for motion-graphics lessons: voice and GSAP timeline play together, each
 // action fires on its word (exact when the voice reports word timings), scenes end with a check.
 /* global gsap */
-import { Motion, estimateWords, actionTimes, spokenStarts, POST_REVEAL } from "./motion.js";
+import { Motion, estimateWords, actionTimes, spokenStarts, POST_REVEAL, standsAlone } from "./motion.js";
 import { buildFilm, checkOverlay } from "./film.js";
 import { sfx, loadSfx, playSound, soundFor, cardSound } from "./sfx.js";
 import { toSpeech } from "./speech.js";
@@ -249,8 +249,12 @@ export function runVideo(lesson, root, d) {
     motion.reset();
     const target = flat[i];
     motion.sfx = null; // rebuilding up to the beat is silent
-    const ff = buildFilm(motion, video, timings, { until: { scene: target.si, beat: target.bi } });
-    ff.tl.seek(ff.tl.duration(), false);
+    // the canvas from the target's scene on: earlier scenes are off screen once it's entered (and
+    // rebuilding a long video from the start took about a second); the whole video when this scene
+    // reaches back to something an earlier one made
+    const from = standsAlone(video, target.si) ? target.si : 0;
+    const ff = buildFilm(motion, video, timings, { until: { scene: target.si, beat: target.bi }, from });
+    motion.seekQuietly(ff.tl, ff.tl.duration());
     ff.tl.kill();
     motion.sfx = liveSfx;
     motion.sync();

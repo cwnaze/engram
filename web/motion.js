@@ -533,6 +533,7 @@ export class Motion {
   // Fit a glow's filter region to its object as drawn now, with room for the blur and for the
   // object to swell a little while it's lit (a pulse, a payoff lift).
   _fitGlow(o) {
+    if (this._deferGlow) { this._deferGlow.add(o); return; } // a seek: fitted once, at the end
     const f = o.glowFilter, host = o.halo?.parentNode;
     if (!f || !host) return;
     let r;
@@ -2057,19 +2058,49 @@ export class Motion {
 
   // The camera moves to the scene's region. With a heading, it's a section break: the heading
   // whips through in kinetic type while parallax layers slide. Returns the timeline end time.
+  // Once the camera has left a scene, its objects are off screen for good (a later scene makes its
+  // own, see _retire), but they were still drawn every frame, glow filters and all: by the end of a
+  // long video, or after a jump there, thousands of elements, and playback stuttered. They're hidden
+  // on the timeline itself, so seeking back (a rebuild) and the export's frame-by-frame seek still
+  // see them where they belong; visibility, not display, keeps their geometry for the layout check.
+  _stowBehind(tl, si, at) {
+    // an object a later scene still refers to (moves, focuses, morphs) stays as it is
+    this._refs ||= sceneRefs(this.video || { scenes: [] });
+    const later = (o) => this._refs.slice(si).some((r) => mentions(r.used, o.id));
+    const behind = [...this.objs.values()].filter((o) => o.g && o.scene < si && o.type !== "treeref" && !o.stowed && !later(o));
+    if (!behind.length) return;
+    for (const o of behind) o.stowed = true;
+    tl.set(behind.map((o) => o.g), { visibility: "hidden" }, at);
+  }
+
+  // Seek a timeline to `time` in one jump (the player's skip). Every glow that came on along the way
+  // used to fit its region as it started, each a layout read between writes: over seven hundred in a
+  // long video. Here they wait, and only the glows still lit at `time` are fitted.
+  seekQuietly(tl, time) {
+    this._deferGlow = new Set();
+    try { tl.seek(time, false); }
+    finally {
+      const lit = [...this._deferGlow].filter((o) => o.halo && getComputedStyle(o.halo).visibility !== "hidden");
+      this._deferGlow = null;
+      for (const o of lit) this._fitGlow(o);
+    }
+  }
+
   enterScene(tl, si, t = 0, { instant = false } = {}) {
     this._settle(tl, t, true);
     this.camAimed = false;
     const prev = this.scene;
     this.scene = si;
     const r = region(si);
-    // the focus state belongs to the scene that's ending
-    for (const o of this.objs.values()) if (o.g && o.type !== "treeref") tl.set(o.g, { opacity: 1 }, t);
-    for (const o of this.objs.values()) if (o.halo) this._glowTo(tl, o, 0, t, 0);
+    // the focus state belongs to the scene that's ending (objects stowed behind earlier scenes are out
+    // of sight for good: resetting each of them at every scene grew as objects times scenes)
+    for (const o of this.objs.values()) if (o.g && o.type !== "treeref" && !o.stowed) tl.set(o.g, { opacity: 1 }, t);
+    for (const o of this.objs.values()) if (o.halo && !o.stowed) this._glowTo(tl, o, 0, t, 0);
     this.focused.clear(); this.focusIds = [];
     if (instant || si === 0 && prev === 0) {
       tl.set(this.cam, { x: r.x + W / 2, y: r.y + H / 2, s: 1, onComplete: () => this.applyCam() }, t);
       tl.call(() => this.applyCam(), null, t);
+      this._stowBehind(tl, si, t);
       return t;
     }
     const heading = this.video?.scenes?.[si]?.heading || "";
@@ -2093,6 +2124,7 @@ export class Motion {
     const travel = 30 * FR, land = t + 20 * FR;
     tl.to(this.cam, { keyframes: [{ s: 0.9, duration: travel / 2, ease: "sine.in" }, { s: 1, duration: travel / 2, ease: "sine.out" }], onUpdate: () => this.applyCam() }, t);
     tl.to(this.cam, { x: r.x + W / 2, y: r.y + H / 2, duration: travel, ease: "power3.inOut", onUpdate: () => this.applyCam() }, t);
+    this._stowBehind(tl, si, t + travel);
     tl.set(card, { opacity: 1 }, land);
     tl.fromTo(label, { y: 36, opacity: 0 }, { y: 0, opacity: 1, duration: 16 * FR, ease: EASE.enter, immediateRender: false }, land);
     tl.set(rule, { opacity: 1 }, land + 5 * FR);
@@ -2104,6 +2136,51 @@ export class Motion {
     if (this.sfx) tl.call(this.sfx, ["section"], t);
     return land + 48 * FR;
   }
+}
+
+// ---------------------------------------------------------------- what refers to what
+
+// Per scene, the ids its actions make (an add's object and the ids nested in it, a math action's
+// terms) and the ids they name: the fields that point at an object (id, ids, on, from, to, target,
+// array, objs, a camera's focus). Text, colors and sizes are never read as ids ("c1" is a color).
+const REF_KEYS = ["id", "ids", "on", "array", "objs", "focus", "target", "from", "to", "obj"];
+export function sceneRefs(video) {
+  const strings = (v, out) => { if (typeof v === "string") out.add(v); else if (Array.isArray(v)) v.forEach((x) => strings(x, out)); };
+  const nestedIds = (v, out) => {
+    if (Array.isArray(v)) v.forEach((x) => nestedIds(x, out));
+    else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) k === "id" && typeof x === "string" ? out.add(x) : nestedIds(x, out);
+  };
+  return (video.scenes || []).map((sc) => {
+    const made = new Set(), used = new Set();
+    for (const b of sc.beats || []) for (const a of b.actions || []) {
+      if (a.do === "add" && a.obj && typeof a.obj === "object") {
+        nestedIds(a.obj, made);
+        for (const k of ["on", "from", "to", "target"]) strings(a.obj[k], used);
+        for (const k of REF_KEYS) if (k !== "obj") strings(a[k], used);
+      } else {
+        for (const k of REF_KEYS) strings(a[k], used);
+        nestedIds(a.terms, made);
+      }
+    }
+    return { made, used };
+  });
+}
+// whether an id (or a part of it, "m6.rhs" of "m6") is among the strings used
+export function mentions(used, id) {
+  const base = String(id).split(".")[0];
+  for (const u of used) if (u === id || u === base || u.split(".")[0] === base) return true;
+  return false;
+}
+// Whether the picture in scene `si` can be built from that scene on: no object an earlier scene made
+// is named again from here (and not made anew here). One that is stays drawn where it was, and can
+// still show at the edge of the frame (_stowBehind keeps it), so then the whole video is built.
+export function standsAlone(video, si) {
+  if (si <= 0) return true;
+  const refs = sceneRefs(video), earlier = new Set();
+  refs.slice(0, si).forEach((r) => r.made.forEach((id) => earlier.add(id)));
+  const remade = refs[si].made;
+  for (const id of earlier) if (!remade.has(id) && refs.slice(si).some((r) => mentions(r.used, id))) return false;
+  return true;
 }
 
 // ---------------------------------------------------------------- timing helpers

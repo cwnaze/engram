@@ -13,13 +13,16 @@ const ASK_BREATH = 0.4; // between the question and the countdown
 // of those scenes: the card comes up and the question is read (`ask_dur`), then the countdown runs
 // for `hold` seconds, then the answer for `reveal_dur`. Each gets its window's {start, ask_at,
 // timer_at, reveal_at, end} filled in.
-export function buildFilm(motion, video, timings = {}, { until = null, checks = null } = {}) {
+// `from` (a scene) starts the build there, the camera already on it: the player's seek uses it, since
+// nothing from an earlier scene is on screen once the camera has left it (motion._stowBehind).
+export function buildFilm(motion, video, timings = {}, { until = null, checks = null, from = 0 } = {}) {
   const tl = gsap.timeline({ paused: true });
   let t = 0, n = 0;
   const beats = [];
   for (const [si, scene] of video.scenes.entries()) {
     if (until && si > until.scene) break;
-    t = motion.enterScene(tl, si, t, { instant: si === 0 });
+    if (si < from) { n += scene.beats.length; continue; }
+    t = motion.enterScene(tl, si, t, { instant: si === from });
     for (const [bi, beat] of scene.beats.entries()) {
       if (until && si === until.scene && bi >= until.beat) return { tl, beats, duration: t };
       const timing = timings[`${si}.${bi}`] || estimateWords(beat.narration);
