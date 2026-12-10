@@ -371,8 +371,10 @@ function narrationBadge(lesson) {
 }
 
 // The sidebar's voice, for an export (the browser's own voice can't be recorded: the server picks then).
+// (the gender too: without it the server took its default, and a male narrator exported female)
 function exportVoice() {
-  return narrator.provider === "browser" ? { voicestudio_voice: narrator.voices.voicestudio || "" } : { voice: narrator.provider, voicestudio_voice: narrator.voice };
+  const gender = narrator.gender === "male" ? "male" : "female";
+  return narrator.provider === "browser" ? { gender, voicestudio_voice: narrator.voices.voicestudio || "" } : { voice: narrator.provider, gender, voicestudio_voice: narrator.voice };
 }
 
 // the player's speeds, with the exported video's own among them
