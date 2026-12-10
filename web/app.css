@@ -836,12 +836,21 @@ a.status-row:hover { background: var(--card); }
 .setting .row.tight .input { flex: 1; min-width: 0; }
 .chip.static { cursor: default; }
 .chip.off { opacity: .45; text-decoration: line-through; }
-/* floats over the page: an accent-tinted surface with an accent edge and a deep shadow, so it reads as
-   its own layer without the glare of an inverted bar on the dark themes */
-.settings-bar { position: sticky; bottom: 16px; z-index: 10; max-width: 860px; margin-top: 24px; display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 20px; border-radius: 99px; background: color-mix(in srgb, var(--accent) 14%, var(--card)); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); box-shadow: 0 14px 36px rgb(0 0 0 / 32%), 0 2px 6px rgb(0 0 0 / 16%); font-weight: 600; font-size: 14px; }
+/* floats over the page: the sidebar's surface (one tone off the panels) with a hairline edge and a
+   real drop shadow, so it reads as a layer above them in every theme; a gold dot marks unsaved work */
+.settings-bar {
+  position: sticky; bottom: 16px; z-index: 10; max-width: 860px; margin-top: 24px; display: flex; align-items: center; gap: 8px;
+  padding: 8px 8px 8px 18px; border-radius: var(--radius); background: var(--paper-2); border: 1px solid var(--line); color: var(--ink);
+  box-shadow: 0 12px 28px -10px rgb(0 0 0 / 40%), 0 2px 6px -2px rgb(0 0 0 / 18%); font-size: 14px; font-weight: 600;
+  animation: bar-in .4s var(--out);
+}
+.settings-bar.dirty span::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 10px; border-radius: 50%; background: var(--gold); vertical-align: 1px; }
 .settings-bar .btn { box-shadow: none; }
-.settings-bar .btn.ghost { background: transparent; }
+.settings-bar .btn.ghost { background: transparent; border-color: transparent; color: var(--ink-2); }
+.settings-bar .btn.ghost:hover:not(:disabled) { color: var(--ink); background: var(--card); transform: none; }
 .settings-bar .btn.primary:disabled { opacity: .45; }
+@keyframes bar-in { from { opacity: 0; transform: translateY(10px); } }
+@media (prefers-reduced-motion: reduce) { .settings-bar { animation: none; } }
 .settings-bar[hidden] { display: none; }
 .settings-bar span { margin-right: auto; }
 @media (max-width: 640px) { .settings-grid { grid-template-columns: 1fr; } }

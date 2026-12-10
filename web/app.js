@@ -646,10 +646,11 @@ async function viewSetup() {
 
   function drawBar() {
     bar.hidden = phase !== "ready" || !profile || !pv;
+    bar.classList.toggle("dirty", !first && dirty);
     bar.replaceChildren(...[
       h("span", {}, first ? "Next: pick a narrator voice and check the model" : dirty ? "Unsaved changes" : "Saved"),
       !first && dirty ? h("button", { class: "btn ghost small", onclick: () => viewSetup() }, "Discard") : null,
-      h("button", { class: "btn primary small", disabled: !first && !dirty, onclick: save }, first ? "Use this vault →" : "Save")].filter(Boolean));
+      h("button", { class: "btn primary small", disabled: !first && !dirty, onclick: save }, first ? "Use this vault" : "Save")].filter(Boolean));
   }
 
   async function save(e) {
@@ -783,6 +784,7 @@ async function viewSettings() {
   }
   function drawBar() {
     bar.hidden = !changes.size;
+    bar.classList.add("dirty");
     bar.replaceChildren(
       h("span", {}, `${changes.size} unsaved change${changes.size === 1 ? "" : "s"}`),
       h("button", { class: "btn ghost small", onclick: () => draw() }, "Discard"),
