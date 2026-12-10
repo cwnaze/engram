@@ -658,17 +658,17 @@ def _el_downgrade(err: str) -> bool:
     return False
 
 
-def elevenlabs_voice_settings() -> dict | None:
-    """Voice settings to send ElevenLabs: none, unless overridden in Settings, so each voice reads with
-    its own settings from the ElevenLabs account (engram's tuned ones pushed the pitch up)."""
-    out = {}
-    for key, name in (("ELEVENLABS_STABILITY", "stability"), ("ELEVENLABS_SIMILARITY", "similarity_boost"), ("ELEVENLABS_STYLE", "style")):
+def elevenlabs_voice_settings() -> dict:
+    """How ElevenLabs voices read: steady (high stability, no added style). An expressive setting
+    (stability 0.35, style 0.25) swung the pitch up on emphasis; in a side-by-side listen the steadiest
+    of three reads sounded best. Each can be overridden in Settings."""
+    def num(key, default):
         try:
-            if os.environ.get(key, "").strip():
-                out[name] = float(os.environ[key])
+            return float(os.environ.get(key) or default)
         except ValueError:
-            pass
-    return out or None
+            return default
+    return {"stability": num("ELEVENLABS_STABILITY", 0.7), "similarity_boost": num("ELEVENLABS_SIMILARITY", 0.8),
+            "style": num("ELEVENLABS_STYLE", 0.0), "use_speaker_boost": True}
 
 
 def _with_timestamps(base: str, headers: dict, model: str, name: str, text: str, voice: str, out: Path,
