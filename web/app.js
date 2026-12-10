@@ -590,10 +590,13 @@ async function viewSetup() {
     includeEl.classList.remove("locked");
     const hidden = new Set(profile.hidden_groups || []);
     const skip = new Set(profile.skip_dirs || []);
+    // a server older than this page sends groups without their keys: every one would look the same,
+    // so turning one off turned them all off. Lock the switches until engram is restarted.
+    const stale = pv.list.some((g) => !g.key);
     const setGroups = (keys) => { profile.hidden_groups = keys; changed(); drawInclude(); };
     const row = (g) => h("li", { class: `include-row${hidden.has(g.key) ? " off" : ""}` },
       h("label", { class: "include-main" },
-        h("input", { type: "checkbox", class: "toggle", checked: !hidden.has(g.key), "aria-label": `Include ${g.label}`, onchange: (e) => {
+        h("input", { type: "checkbox", class: "toggle", checked: !hidden.has(g.key), disabled: stale, "aria-label": `Include ${g.label}`, onchange: (e) => {
           const next = new Set(hidden); e.target.checked ? next.delete(g.key) : next.add(g.key); setGroups([...next]);
         } }),
         h("span", { class: "include-text" }, h("strong", { class: "truncate" }, g.label),
@@ -603,10 +606,11 @@ async function viewSetup() {
     includeEl.replaceChildren(...[
       stepHead(2, "Choose what to include", "Turn off anything you don't want in engram. Its notes stay in your vault; engram just won't show them or make lessons from them."),
       h("div", { class: "stats" }, stat(pv.groups, pv.groups === 1 ? "group" : "groups"), stat(pv.notes, "notes"), stat(pv.units, "units"), stat(pv.lecture_notes, "split by lecture")),
+      stale ? h("p", { class: "error-text flush" }, "Restart engram to turn courses on or off: the server running now is older than this page.") : null,
       h("div", { class: "include-head" }, h("h4", {}, "Courses and projects"),
         h("div", { class: "row gap tight" },
-          h("button", { class: "btn ghost small", onclick: () => setGroups([]) }, "All"),
-          h("button", { class: "btn ghost small", onclick: () => setGroups(pv.list.map((g) => g.key)) }, "None"))),
+          h("button", { class: "btn ghost small", disabled: stale, onclick: () => setGroups([]) }, "All"),
+          h("button", { class: "btn ghost small", disabled: stale, onclick: () => setGroups(pv.list.map((g) => g.key)) }, "None"))),
       h("ul", { class: "include-list" }, pv.list.map(row)),
       pv.folders.length ? h("div", {},
         h("div", { class: "include-head" }, h("h4", {}, "Folders")),

@@ -935,7 +935,7 @@ a.status-row:hover { background: var(--card); }
 .folder-grid { display: flex; flex-wrap: wrap; gap: 8px; }
 .folder-chip { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 6px 12px 6px 9px; border-radius: 99px; border: 1px solid var(--line); cursor: pointer; font-size: 13.5px; font-weight: 600; transition: opacity .15s; }
 .folder-chip.off { opacity: .5; }
-.toggle { width: 18px; height: 18px; flex: none; accent-color: var(--accent); cursor: pointer; }
+.toggle { width: 18px; height: 18px; flex: none; }
 .chips-edit { display: flex; flex-direction: column; gap: 6px; }
 .chips-box { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 42px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); cursor: text; transition: border-color .15s, box-shadow .15s; }
 .chips-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
@@ -994,3 +994,24 @@ a.status-row:hover { background: var(--card); }
 @media (prefers-reduced-motion: reduce) { .setting-saved { animation: none; } }
 @media (max-width: 640px) { .rules-body { margin-left: 0; } .rule { grid-template-columns: 1fr; gap: 6px; } .rule-label { padding-top: 0; } .rule-toggle > span:first-child { display: none; } }
 .icon-btn svg path[d^='M7 5.2'] { fill: currentColor; stroke: none; }
+
+/* every checkbox: drawn, not the browser's accent-tinted one (washed out on the dark themes). Checked
+   fills with the theme's ink and the check draws itself in from its short stroke. */
+input[type="checkbox"] {
+  appearance: none; -webkit-appearance: none; margin: 0; width: 18px; height: 18px; flex: none; position: relative;
+  display: inline-grid; place-items: center; vertical-align: -4px; cursor: pointer;
+  border: 1.5px solid var(--ink-3); border-radius: 5px; background: var(--card);
+  transition: background .16s ease-out, border-color .16s ease-out, transform .22s var(--spring);
+}
+input[type="checkbox"]::after {
+  content: ""; width: 5px; height: 9px; margin-top: -2px; border: solid var(--paper); border-width: 0 2px 2px 0;
+  transform: rotate(45deg); clip-path: inset(100% 100% 0 0); transition: clip-path .24s var(--out);
+}
+input[type="checkbox"]:hover:not(:disabled) { border-color: var(--ink-2); }
+input[type="checkbox"]:checked { background: var(--ink); border-color: var(--ink); }
+input[type="checkbox"]:checked::after { clip-path: inset(0 0 0 0); transition-delay: .06s; }
+input[type="checkbox"]:active:not(:disabled) { transform: scale(.88); }
+input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input[type="checkbox"]:disabled { opacity: .45; cursor: default; }
+@media (prefers-reduced-motion: reduce) { input[type="checkbox"], input[type="checkbox"]::after { transition: none; } }
+.error-text.flush { margin-left: 0; }
