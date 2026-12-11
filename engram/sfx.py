@@ -306,8 +306,7 @@ def tick(rng: random.Random) -> list[float]:
     return _norm(_detent(rng, snap=0.75, tok=note("E6"), body=0.6, weight=note("E4"), catch=0.3, length=0.055))
 
 
-# The step tik (an array box, a tree node): a watch's tick, tuned by ear in the tik tuner
-# (web/tik-tuner.html, which plays this same formula live). A watch tick is not one click but the
+# The step tik (an array box, a tree node): a watch's tick, tuned by ear. A watch tick is not one click but the
 # escapement's few tiny impacts a couple of milliseconds apart (unlock, impulse, lock): that is what
 # makes it precise. Its ring sits on a note of the key and its overtone a few scale steps above;
 # decays are per second, times in ms, jitter the % pitch difference between takes. Every tick in a
