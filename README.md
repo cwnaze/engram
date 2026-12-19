@@ -36,11 +36,13 @@ their key words in color. Seven themes (Night, Paper, Chalkboard, Blueprint, Not
 light and a dark mode: pick the theme in the sidebar and flip it with the sun/moon button beside it (each theme
 remembers its own mode). The YouTube export renders in whichever theme and mode you're watching.
 
-Videos also have **sound effects**, synthesized by `engram/sfx.py` (nothing recorded, nothing to
-license), chosen by what's happening on screen: a whoosh on scene changes and a lighter one on camera
-moves, a zip as an arrow or curve draws, a soft marimba knock as a shape lands, a tap as a label
-appears, a ratchet of clicks as a dial or curve turns, swishes for moves and swaps, a soft thump on focus (at most every few seconds),
-a pop on the payoff, and in a YouTube video's quick checks a tick-down and a chime on the answer.
+Videos also have **sound effects**, recordings from the [Wyzowl SFX Kit](https://github.com/wyzowl/sfx-kit)
+(CC0: free for anything, no credit required) kept in `assets/sfx/`, chosen by what's happening on screen:
+a soft whoosh on scene changes and camera moves, a swish as something moves or rearranges (a zip in or
+out when it goes up or down), a small pop as a shape appears, a keypress as code appears, a tick as a
+value steps, a marimba note per word said, a marimba chord on the payoff, and in a YouTube video's
+quick checks a tick-down and a two-bell chime on the answer. `engram/sfx.py`'s `LIBRARY` says which
+recording plays for which sound; `python -m engram.sfx build <sfx-kit checkout>` re-prepares them.
 They play at full level in pauses and duck under the narration to a subtle pointer at the visual
 it's describing. **♪ Sounds / ♪ Off** in the player turns them off; the export follows the same
 setting.

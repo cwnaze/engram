@@ -364,7 +364,7 @@ def _mix_sfx(track, events: list[dict], checks: dict, seed: str) -> None:
             continue
         around = voice[max(0, i - RATE // 20) : i + RATE // 6]
         level = float(np.sqrt(np.mean(around ** 2))) if len(around) else 0.0
-        s = sfx.bend(take(name, rng.randrange(sfx.TAKES)), glide) * sfx.GAIN.get(name, 0.15) * sfx.ducked(level)
+        s = sfx.bend(take(name, rng.randrange(sfx.takes(name))), glide) * sfx.GAIN.get(name, 0.15) * sfx.ducked(level)
         track[i : i + len(s)] += s[: len(track) - i]
 
 

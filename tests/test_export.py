@@ -131,7 +131,7 @@ def test_sound_effects_land_on_the_video_events():
     assert sfx.cues(focus) == []
     assert sfx.ducked(0.0) == 1.0 and sfx.ducked(0.2) == sfx.DUCK  # full in a pause, subtle under speech
     folder = sfx.ensure()
-    assert all((folder / f"{n}-{k}.wav").exists() for n in sfx.SOUNDS for k in range(sfx.TAKES))
+    assert all((folder / f"{n}-{k}.wav").exists() for n in sfx.SOUNDS for k in range(sfx.takes(n)))
     assert (set(sfx.MAP.values()) - {""}) | set(sfx.CARD.values()) <= set(sfx.SOUNDS)  # "" is deliberate silence
 
 

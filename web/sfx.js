@@ -1,5 +1,5 @@
-// Video sound effects (made by engram/sfx.py): loaded once, then played on the engine's events,
-// a few takes of each so repeats don't sound mechanical. The YouTube export mixes the same files
+// Video sound effects (Wyzowl SFX Kit recordings, listed in engram/sfx.py): loaded once, then played
+// on the engine's events, a couple of takes of each so repeats don't sound mechanical. The YouTube export mixes the same files
 // at the same events, so the preview sounds like the MP4.
 
 let ctx = null, manifest = null, loading = null;
