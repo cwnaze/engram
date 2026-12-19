@@ -1112,3 +1112,35 @@ input[type="checkbox"]:disabled { opacity: .45; cursor: default; }
 .revoice-label { font-size: 13.5px; font-weight: 600; color: var(--ink-2); }
 .revoice-pick { width: auto; min-width: 0; max-width: 320px; padding: 6px 10px; font-size: 13.5px; }
 p.revoice-row { display: block; }
+
+/* ---------- a vertical short's burned-in captions (film page; see film.js captionOverlay) ----------
+   Sized to the frame's width (the film fills the viewport): ~70px words on a 1080px frame, centered
+   at y 1500 of 1920, clear of YouTube's title and buttons. */
+#film { position: relative; }
+.short-captions {
+  position: absolute; left: 8%; right: 16%; top: 78.1%; translate: 0 -50%;
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 0 1.6vw;
+  font: 800 6.6vw/1.15 var(--m-display); color: var(--m-ink); text-align: center;
+  /* a halo in the ground's color keeps the words readable over whatever the picture puts behind them */
+  text-shadow: 0 0 0.5vw var(--m-bg-b), 0 0 1.1vw var(--m-bg-b), 0 0.3vw 1.6vw rgb(0 0 0 / .35);
+}
+.short-captions span { transition: none; }
+.short-captions span.on { color: var(--m-c2); }
+
+/* ---------- vertical shorts: the player, the rendered file, and a video's shelf of them ---------- */
+.player.vertical .video-stage { aspect-ratio: 9 / 16; width: auto; height: min(760px, max(440px, calc(100vh - 300px))); max-height: none; align-self: center; }
+.studio-short .studio-mp4 { aspect-ratio: 9 / 16; width: auto; height: min(760px, max(440px, calc(100vh - 300px))); align-self: flex-start; }
+.player.vertical:fullscreen, .player.vertical:-webkit-full-screen, .player.vertical.filled { --fs-w: min(100%, calc((100dvh - 150px) * 9 / 16 + 220px)); }
+.player.vertical:fullscreen .video-stage, .player.vertical:-webkit-full-screen .video-stage, .player.vertical.filled .video-stage { width: auto; height: calc(100dvh - 150px); }
+.short-shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+.short-tile {
+  position: relative; aspect-ratio: 9 / 16; display: flex; flex-direction: column; justify-content: flex-end; gap: 8px;
+  padding: 14px; border-radius: 16px; overflow: hidden; text-decoration: none; color: var(--m-ink);
+  background: radial-gradient(circle at 30% 20%, color-mix(in srgb, var(--m-c1) 22%, transparent), transparent 60%), linear-gradient(160deg, var(--m-bg-a), var(--m-bg-b));
+  box-shadow: 0 1px 0 var(--line), 0 8px 24px -14px rgb(0 0 0 / .45);
+  transition: transform .2s var(--out), box-shadow .2s;
+}
+.short-tile:hover { transform: translateY(-3px); box-shadow: 0 1px 0 var(--line), 0 16px 32px -14px rgb(0 0 0 / .5); }
+.short-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.short-angle { position: absolute; top: 12px; left: 12px; font-size: 11.5px; font-weight: 700; text-transform: capitalize; color: var(--m-c1); background: color-mix(in srgb, var(--m-bg-a) 80%, transparent); padding: 2px 8px; border-radius: 99px; }
+.short-title { font: 700 16px/1.25 var(--m-display); text-wrap: balance; }

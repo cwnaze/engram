@@ -14,7 +14,11 @@ import { placeLabels } from "./label-layout.js";
 import { centerText } from "./textcenter.js";
 
 /* global gsap */
-const W = 1920, H = 1080, FPS = 30;
+// The frame: 1920x1080 for a lesson video, 1080x1920 for a vertical short. One Motion is live at a
+// time (the player or the film page), and it sets these when it's made.
+let W = 1920, H = 1080;
+const FPS = 30;
+export const frameOf = (video) => (video?.format === "vertical" ? { w: 1080, h: 1920 } : { w: 1920, h: 1080 });
 const FR = 1 / FPS;
 const DUR = { small: 12 * FR, standard: 20 * FR, big: 34 * FR };
 const STAGGER = 3 * FR;
@@ -149,6 +153,8 @@ export class Motion {
   constructor(host, video) {
     this.video = video;
     this.host = host;
+    ({ w: W, h: H } = frameOf(video));
+    this.frame = { w: W, h: H };
     this.svg = el("svg", { class: "motion", viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "xMidYMid meet" });
     host.append(this.svg);
     const defs = el("defs", {}, this.svg);

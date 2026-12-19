@@ -531,7 +531,8 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
-            page = browser.new_page(viewport={"width": 1920, "height": 1080})
+            fw, fh = video.frame
+            page = browser.new_page(viewport={"width": fw, "height": fh})
             page.goto(f"{base}/film.html#draft-{token}")
             page.wait_for_function("window.__film?.ready || window.__filmError", timeout=120000)
             err = page.evaluate("window.__filmError")
@@ -598,8 +599,14 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
     cues = sorted((a / speed, b / speed, text) for a, b, text in cues)
     (out_dir / f"{name}.srt").write_text(srt(cues), encoding="utf-8")
     scene_starts = [min((b["start"] for b in info["beats"] if b["scene"] == si), default=0) / speed for si in range(len(video.scenes))]
-    chap = chapters(lesson, scene_starts)
-    desc = f"{lesson.title}\n\n{lesson.summary}\n" + (f"\nChapters\n{chap}\n" if chap else "")
+    if lesson.short_of:
+        # a short points at the video it promotes; in YouTube Studio set that video as the short's
+        # Related Video too (the link that shows on the short itself, which is what carries viewers)
+        parent = store.get(lesson.short_of)
+        desc = f"{lesson.title}\n\n{lesson.summary}\n" + (f"\nThe full lesson: {parent.title}\n" if parent else "") + "\n#shorts\n"
+    else:
+        chap = chapters(lesson, scene_starts)
+        desc = f"{lesson.title}\n\n{lesson.summary}\n" + (f"\nChapters\n{chap}\n" if chap else "")
     if music:  # the track's credit line, when credits.json gives one (ende.app's license makes it optional)
         from . import music as bed_music
 

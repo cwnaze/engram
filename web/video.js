@@ -101,7 +101,7 @@ export function runVideo(lesson, root, d) {
   // fullscreen takes the whole player (stage, captions, controls). iPhone Safari only fullscreens
   // <video> elements, so there the player fills the window instead.
   const fsBtn = h("button", { class: "ctl", "aria-label": "Full screen", title: "Full screen (F)", onclick: () => toggleFullscreen() }, "⛶");
-  const player = h("div", { class: "player" }, stage, caption,
+  const player = h("div", { class: `player${video.format === "vertical" ? " vertical" : ""}` }, stage, caption,
     misread, h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, rate, mute, misreadBtn, sfxBtn, musicBtn, fsBtn));
   root.replaceChildren(player);
   const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;

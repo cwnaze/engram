@@ -118,7 +118,8 @@ class MotionBeat(BaseModel):
 
 class MotionScene(BaseModel):
     heading: str
-    kind: Literal["hook", "concept", "recap"] = "concept"
+    # short: the one scene of a vertical short (see engram/shorts.py)
+    kind: Literal["hook", "concept", "recap", "short"] = "concept"
     beats: list[MotionBeat] = Field(min_length=1)
     check: Optional[SceneCheck] = None
 
@@ -127,6 +128,12 @@ class Video(BaseModel):
     """A lesson's motion-graphics video: one continuous canvas, one region per scene."""
     palette: dict[str, str] = {}  # c1..c4 -> the concept each color means, for the whole video
     scenes: list[MotionScene] = Field(min_length=1)
+    # landscape: a 1920x1080 lesson video. vertical: a 1080x1920 short (YouTube Shorts, Reels)
+    format: Literal["landscape", "vertical"] = "landscape"
+
+    @property
+    def frame(self) -> tuple[int, int]:
+        return (1080, 1920) if self.format == "vertical" else (1920, 1080)
 
 
 class Lesson(BaseModel):
@@ -139,6 +146,11 @@ class Lesson(BaseModel):
     visualize: list[Scene] = []
     # a video made only to publish on YouTube: no guided problems or practice (see lessons.generate_youtube)
     youtube: bool = False
+    # shorts: a YouTube video's six vertical shorts (lesson ids), made alongside it to promote it.
+    # short_of: on a short, the video it promotes; its angle (surprise, mistake, puzzle, ...)
+    shorts: list[str] = []
+    short_of: str = ""
+    angle: str = ""
     guided: list[GuidedExercise] = []
     practice: list[Card] = []
 

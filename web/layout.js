@@ -23,7 +23,7 @@ function owner(el) {
 
 export function layoutFindings(motion) {
   const svg = motion.svg, frame = svg.getBoundingClientRect();
-  const unit = 1080 / frame.height; // screen px -> canvas px
+  const unit = motion.frame.h / frame.height; // screen px -> canvas px
   const W = frame.right, H = frame.bottom;
   const zoomed = motion.cam.s > 1.05;
   const focused = new Set([...motion.focused].map((o) => o?.id).filter(Boolean));

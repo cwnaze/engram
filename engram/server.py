@@ -579,9 +579,15 @@ def get_draft(token: str):
 @app.delete("/api/lessons/{lesson_id}")
 def delete_lesson(lesson_id: str):
     with _lesson_import_lock:
-        _lesson(lesson_id)
-        store.delete(lesson_id)
-        srs.remove_lesson(lesson_id)
+        lesson = _lesson(lesson_id)
+        # a YouTube video's shorts exist to promote it: they go with it
+        for sid in [lesson_id, *lesson.shorts]:
+            store.delete(sid)
+            srs.remove_lesson(sid)
+        parent = store.get(lesson.short_of) if lesson.short_of else None
+        if parent and lesson_id in parent.shorts:  # one short deleted: its video stops listing it
+            parent.shorts.remove(lesson_id)
+            store.save(parent)
     return {"ok": True}
 
 
@@ -700,11 +706,31 @@ def create_youtube(req: NewYouTube):
 
     def work():
         stage = lambda m: jobs[job_id].__setitem__("stage", m)
-        lesson = generate_youtube(_vault(), req.note, req.section, req.focus, log=stage)
+        lesson = generate_youtube(_vault(), req.note, req.section, req.focus, log=stage, shorts=False)
         narration.after_generate(lesson, req.narrator)
+        make_shorts(lesson.id)  # its own job: the video can be previewed while the shorts are made
         return {"id": lesson.id, "title": lesson.title}
 
     job_id = _run_job(work, meta={"kind": "lesson", "title": f"YouTube: {req.section or req.note}", "note": req.note})
+    return {"job": job_id}
+
+
+@app.post("/api/lessons/{lesson_id}/shorts")
+def make_shorts(lesson_id: str):
+    """Six vertical shorts for a YouTube video that has none yet (or more, after some failed)."""
+    from .lessons import add_shorts
+
+    lesson = _lesson(lesson_id)
+    if not lesson.youtube or not lesson.video or lesson.short_of:
+        raise HTTPException(400, "Shorts are made for a YouTube video.")
+    job_id = ""
+
+    def work():
+        stage = lambda m: jobs[job_id].__setitem__("stage", m)
+        done = add_shorts(_vault(), _lesson(lesson_id), log=stage)
+        return {"id": done.id, "title": done.title}
+
+    job_id = _run_job(work, meta={"kind": "shorts", "title": f"Shorts: {lesson.title}", "note": lesson.source_note, "lesson": lesson_id})
     return {"job": job_id}
 
 

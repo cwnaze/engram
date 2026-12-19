@@ -19,6 +19,7 @@ export function buildFilm(motion, video, timings = {}, { until = null, checks = 
   const tl = gsap.timeline({ paused: true });
   let t = 0, n = 0;
   const beats = [];
+  const words = []; // every spoken word on the film's clock {t, w, beat}: a short burns them in as captions
   for (const [si, scene] of video.scenes.entries()) {
     if (until && si > until.scene) break;
     if (si < from) { n += scene.beats.length; continue; }
@@ -30,6 +31,7 @@ export function buildFilm(motion, video, timings = {}, { until = null, checks = 
       const starts = spokenStarts(beat.narration, timing);
       const times = actionTimes(beat, starts);
       const { payoff, end } = motion.addActions(tl, beat, times, n, t, starts);
+      beat.narration.split(/\s+/).filter(Boolean).forEach((w, i) => { if (w !== "\u2060") words.push({ t: t + (starts[i] || 0), w, beat: n, end: t + timing.duration }); });
       const stop = Math.max(t + timing.duration, end) + (payoff ? POST_REVEAL : 0.12);
       beats.push({ n: n++, scene: si, beat: bi, start: t, speech_end: t + timing.duration, end: stop, payoff,
         teach: beat.teach || "", narration: beat.narration, kind: scene.kind || "concept",
@@ -47,7 +49,39 @@ export function buildFilm(motion, video, timings = {}, { until = null, checks = 
     t += SCENE_GAP;
   }
   tl.set({}, {}, t);
-  return { tl, beats, duration: t };
+  return { tl, beats, words, duration: t };
+}
+
+// A short's burned-in captions: two or three words at a time, big, low in the frame above YouTube's
+// title, the word being said in the accent color. Most of a feed watches with the sound off.
+// Driven by the film's clock (every frame is a seek), so no CSS animation.
+export function captionOverlay(host, words) {
+  const groups = [];
+  let cur = null;
+  for (const w of words) {
+    const full = cur && (cur.words.length >= 3 || cur.beat !== w.beat || /[.,;:?!]$/.test(cur.words.at(-1).w));
+    if (!cur || full) { cur = { beat: w.beat, words: [] }; groups.push(cur); }
+    cur.words.push(w);
+  }
+  groups.forEach((g, i) => {
+    g.start = g.words[0].t;
+    const next = groups[i + 1];
+    g.end = next && next.beat === g.beat ? next.start : g.words.at(-1).end + 0.15;
+  });
+  const root = document.createElement("div");
+  root.className = "short-captions";
+  host.append(root);
+  let shown = null;
+  return {
+    at(t) {
+      const g = groups.find((x) => t >= x.start && t < x.end) || null;
+      if (g !== shown) {
+        shown = g;
+        root.replaceChildren(...(g ? g.words.map((w) => Object.assign(document.createElement("span"), { textContent: w.w.replace(/\*\*/g, "") })) : []));
+      }
+      if (g) g.words.forEach((w, i) => root.children[i]?.classList.toggle("on", t >= w.t && (i === g.words.length - 1 || t < g.words[i + 1].t)));
+    },
+  };
 }
 
 // film.html entry: render a lesson for frame-by-frame capture.
@@ -60,6 +94,7 @@ export async function mountFilm() {
   await mathReady();
   for (let i = 0; i < 50 && !window.katex && !window.MathJax?.tex2svg; i++) await new Promise((r) => setTimeout(r, 50));
   const host = document.getElementById("film");
+  if (lesson.video?.format === "vertical") host.style.height = "177.78vw"; // a 9:16 short
   await themeFonts(); // text is measured as the video builds: in its own font, not a fallback
   const motion = new Motion(host, lesson.video);
   gsap.ticker.remove(motion._tick); // frames are driven by seek(), not the clock
@@ -67,11 +102,12 @@ export async function mountFilm() {
   const timings = ex ? exportTimings(lesson.video, ex.timings) : {};
   const film = buildFilm(motion, lesson.video, timings, { checks: ex?.checks || null });
   const card = ex ? checkOverlay(host, ex.checks || {}) : null;
+  const captions = lesson.video?.format === "vertical" ? captionOverlay(host, film.words) : null;
   window.__film = {
     duration: film.duration, beats: film.beats, events: motion.events, checks: ex?.checks || null,
     warnings: motion.warnings, // storyboard actions the engine couldn't show (the export lists them)
     texts: [...motion.objs.values()].filter((o) => o.words).map((o) => ({ id: o.id, text: o.words.map((w) => w.textContent).join(" "), scene: o.scene })),
-    seek(time) { film.tl.seek(time, false); motion.sync(); card?.at(time); },
+    seek(time) { film.tl.seek(time, false); motion.sync(); card?.at(time); captions?.at(time); },
     layout: () => layoutFindings(motion),
     ready: true,
   };

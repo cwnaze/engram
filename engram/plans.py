@@ -354,7 +354,7 @@ def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool 
 
             lessons_mod.check_stop()  # stopped before this lesson's turn came
             if what == "youtube":
-                lesson = lessons_mod.generate_youtube(vault, spec.note, spec.section, spec.focus, context, log=stage)
+                lesson = lessons_mod.generate_youtube(vault, spec.note, spec.section, spec.focus, context, log=stage, shorts=True)
             else:
                 lesson = lessons_mod.generate(vault, spec.note, spec.section, spec.focus, context, log=stage, video=what == "full")
             lessons_mod.store.save(lesson)

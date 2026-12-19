@@ -172,7 +172,7 @@ class LessonStore:
             except json.JSONDecodeError:
                 continue
             out.append({**{k: data.get(k, "") for k in ("id", "title", "summary", "source_note", "source_section")},
-                        "youtube": bool(data.get("youtube"))})
+                        "youtube": bool(data.get("youtube")), "short_of": data.get("short_of", ""), "angle": data.get("angle", "")})
         return out
 
 
@@ -278,10 +278,11 @@ Use American English."""
 
 
 def generate_youtube(vault: Vault, note_name: str, section: str = "", focus: str = "", context: str = "",
-                     log=lambda m: None) -> Lesson:
+                     log=lambda m: None, shorts: bool = False) -> Lesson:
     """Just a video, to publish on YouTube: a title and goal, then the motion-graphics video, with
     no guided problems or practice (the most of a lesson's cost that YouTube doesn't need). The
-    quick-check reveals the export narrates are written last, so the preview can play them."""
+    quick-check reveals the export narrates are written last, so the preview can play them. Then
+    its six vertical shorts, which promote it (`shorts`)."""
     note = vault.read(note_name)
     if note is None:
         raise KeyError(note_name)
@@ -302,7 +303,36 @@ def generate_youtube(vault: Vault, note_name: str, section: str = "", focus: str
 
     log("Writing the quick-check reveals")
     export.reveals(lesson, log=lambda m: None)
+    if shorts:
+        add_shorts(vault, lesson, log=log)
+        lesson = store.get(lesson.id) or lesson
     return lesson
+
+
+def add_shorts(vault: Vault, lesson: Lesson, log=lambda m: None) -> Lesson:
+    """Make a YouTube video's vertical shorts (engram/shorts.py) and list them on it. A usage limit
+    pauses and goes on with the shorts not made yet."""
+    from . import shorts as shorts_mod
+
+    note = vault.read(lesson.source_note)
+    if note is None:
+        raise KeyError(lesson.source_note)
+    body = strip_for_prompt(note["body"])
+    if lesson.source_section:
+        body = extract_section(body, lesson.source_section)
+    while True:
+        try:
+            with llm.usage_tag(f"{lesson.source_note} › shorts"):
+                made = shorts_mod.make(lesson, body, lesson.source_note, log=log)
+            break
+        except llm.LimitError as e:
+            wake = (e.reset + timedelta(minutes=2)) if e.reset else datetime.now().astimezone() + timedelta(minutes=30)
+            log(f"paused for the usage limit, resumes {wake.strftime('%I:%M %p').lstrip('0')}")
+            wait_until(wake)
+    fresh = store.get(lesson.id) or lesson
+    fresh.shorts = [*fresh.shorts, *(s.id for s in made)]
+    log(f"Made {len(made)} short{'s' if len(made) != 1 else ''}")
+    return store.save(fresh)
 
 
 def revise_video(vault: Vault, lesson: Lesson, notes: str, scene: int | None = None, log=lambda m: None) -> Lesson:
@@ -423,6 +453,11 @@ def stage_progress(stage: str) -> int:
         return 15 + round(25 * int(m.group(1)) / int(m.group(2))) if m else 15
     if stage.startswith("Fixing pronunciation"):
         return 97
+    if stage.startswith("Planning") and "shorts" in stage:
+        return 4
+    m = re.match(r"Short (\d+) of (\d+)", stage)
+    if m:  # each short's own storyboard, render and fix, one after another
+        return 6 + round(90 * (int(m.group(1)) - 1) / int(m.group(2)))
     m = re.search(r"round (\d+)", stage)
     n = int(m.group(1)) if m else 1
     return min(95, (45 if stage.startswith("Rendering") else 60) + 20 * (n - 1))

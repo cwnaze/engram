@@ -553,7 +553,7 @@ def repair(video: Video, failures: list[str], beats: list[dict] | None = None, l
                   + f"\n\nReturn only the beats you change, in scenes {', '.join(map(str, batch))}.")
         err = ""
         for _ in range(2):
-            reply = _ask_json(BEAT_REPAIR_SYSTEM, prompt + (f"\n\nYour last fix couldn't be applied: {err}\nReply again." if err else ""), effort="low", tier="bulk", step="repair")
+            reply = _ask_json(_systems(video)[1], prompt + (f"\n\nYour last fix couldn't be applied: {err}\nReply again." if err else ""), effort="low", tier="bulk", step="repair")
             try:
                 return _beat_patch(video, reply, batch)
             except llm.LimitError:
@@ -656,6 +656,14 @@ def revise(lesson: Lesson, note_name: str, body: str, notes: str, scene: int | N
     return make_video(work, note_name, body, log=log, resume=True)[0]
 
 
+def _systems(video: Video) -> tuple[str, str]:
+    """(whole-storyboard repair, beat repair) prompts: a vertical short has its own rules."""
+    if video.format == "vertical":
+        from . import shorts
+        return shorts.REPAIR_SYSTEM, shorts.BEAT_REPAIR_SYSTEM
+    return REPAIR_SYSTEM, BEAT_REPAIR_SYSTEM
+
+
 def _repair_whole(video: Video, failures: list[str]) -> Video:
     failures = sorted(failures, key=_rank)  # the ones that matter first
     prompt = (f"Storyboard:\n{video.model_dump_json(exclude_none=True)}\n\nFailures to fix (minor ones last, "
@@ -664,7 +672,7 @@ def _repair_whole(video: Video, failures: list[str]) -> Video:
     # scenes was most of a video's cost); medium effort, since the failures say what to fix
     err = ""
     for _ in range(2):
-        patch = _ask_json(REPAIR_SYSTEM, prompt + (f"\n\nYour last fix couldn't be applied: {err}\nReply again." if err else ""), effort="low", tier="bulk", step="repair")
+        patch = _ask_json(_systems(video)[0], prompt + (f"\n\nYour last fix couldn't be applied: {err}\nReply again." if err else ""), effort="low", tier="bulk", step="repair")
         try:
             return apply_patch(video, patch)
         except llm.LimitError:
@@ -1108,10 +1116,14 @@ def static_check(video: Video) -> list[str]:
     """The rules that can be checked from the storyboard alone."""
     fails = _pointer_pairs(video)
     scenes = video.scenes
-    if scenes[0].kind != "hook":
-        fails.append("Scene 1 must be the hook (kind \"hook\").")
-    if scenes[-1].kind != "recap":
-        fails.append("The last scene must be a recap (kind \"recap\") replaying the key transforms.")
+    if video.format == "vertical":
+        from .shorts import short_fails
+        fails += short_fails(video)
+    else:
+        if scenes[0].kind != "hook":
+            fails.append("Scene 1 must be the hook (kind \"hook\").")
+        if scenes[-1].kind != "recap":
+            fails.append("The last scene must be a recap (kind \"recap\") replaying the key transforms.")
     known: set[str] = set()
     home: dict[str, int] = {}  # object id -> the scene (1-based) whose region it's in
     groups: dict[str, list[str]] = {}
@@ -1150,7 +1162,8 @@ def static_check(video: Video) -> list[str]:
             # spoken-word gaps between actions (ENGRAM_WORD_GAP words). The beat after a payoff may hold
             # twice as long: the result sits still while the narration says what it means
             landed = bi > 1 and any(a.get("do") == "payoff" for a in sc.beats[bi - 2].actions)
-            gap = settings.word_gap * (2 if landed else 1)
+            # a short moves faster: something new every few words, like a feed expects
+            gap = (5 if video.format == "vertical" else settings.word_gap) * (2 if landed else 1)
             words = b.narration.split()
             normed = [re.sub(r"[^\w]+", "", w.lower()) for w in words]
             anchors = []
@@ -1185,7 +1198,8 @@ def static_check(video: Video) -> list[str]:
                         ax = axes_ids.get(obj["on"]) if obj.get("on") is not None else None
                         if obj.get("on") is not None and ax is None:
                             fails.append(f"{where}: {obj.get('id')!r} is placed on {obj['on']!r}, which isn't an axes object added before it.")
-                        for k, lo, hi in (("x", 96, 1824), ("y", 54, 1026)):
+                        fw, fh = video.frame
+                        for k, lo, hi in (("x", round(fw * 0.05), round(fw * 0.95)), ("y", round(fh * 0.05), round(fh * 0.95))):
                             v = obj.get(k)
                             if not isinstance(v, (int, float)):
                                 continue
@@ -1326,7 +1340,9 @@ def render(video: Video, title: str, out: Path) -> dict:
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
-            page = browser.new_page(viewport={"width": 640, "height": 360})
+            fw, fh = video.frame
+            small = {"width": fw // 3, "height": fh // 3}  # the filmstrip: a third of the frame
+            page = browser.new_page(viewport=small)
             page.goto(f"{base}/film.html#draft-{token}")
             page.wait_for_function("window.__film?.ready || window.__filmError", timeout=60000)
             err = page.evaluate("window.__filmError")
@@ -1344,7 +1360,7 @@ def render(video: Video, title: str, out: Path) -> dict:
                     # measured at full size: thin glyphs blur into the ground at filmstrip size. The
                     # measurement is advisory, so a frame that hangs is skipped, not a failed render.
                     try:
-                        page.set_viewport_size({"width": 1920, "height": 1080})
+                        page.set_viewport_size({"width": fw, "height": fh})
                         page.evaluate(f"__film.seek({t})")
                         full = out / "rest" / f"{len(frames):05d}.png"
                         full.parent.mkdir(exist_ok=True)
@@ -1353,7 +1369,7 @@ def render(video: Video, title: str, out: Path) -> dict:
                     except Exception:
                         pass
                     finally:
-                        page.set_viewport_size({"width": 640, "height": 360})
+                        page.set_viewport_size(small)
                         page.evaluate(f"__film.seek({t})")
                 frames.append({"t": round(t, 3), "file": str(path)})
                 t += step
@@ -1366,7 +1382,7 @@ def render(video: Video, title: str, out: Path) -> dict:
     # frame-to-frame change
     prev = None
     for f in frames:
-        im = Image.open(f["file"]).convert("L").resize((160, 90))
+        im = Image.open(f["file"]).convert("L").resize((fw // 12, fh // 12))
         f["diff"] = 0.0 if prev is None else ImageStat.Stat(ImageChops.difference(im, prev)).mean[0]
         prev = im
 
@@ -1382,14 +1398,15 @@ def render(video: Video, title: str, out: Path) -> dict:
         for tm, label in marks[:24]:
             k = min(len(frames) - 1, max(0, round(tm / step)))
             cells.append((frames[k]["file"], f"{frames[k]['t']:.1f}s {label}"))
-        cols = 4
+        cw, ch = small["width"], small["height"]
+        cols = 4 if fw > fh else 6  # a vertical short's tall frames: more to a row
         rows = (len(cells) + cols - 1) // cols
-        sheet = Image.new("RGB", (cols * 640, rows * 390), "white")
+        sheet = Image.new("RGB", (cols * cw, rows * (ch + 30)), "white")
         draw = ImageDraw.Draw(sheet)
         for n, (file, label) in enumerate(cells):
-            x, y = (n % cols) * 640, (n // cols) * 390
+            x, y = (n % cols) * cw, (n // cols) * (ch + 30)
             sheet.paste(Image.open(file).convert("RGB"), (x, y))
-            draw.text((x + 8, y + 364), label[:90], fill=(20, 20, 20))
+            draw.text((x + 8, y + ch + 4), label[: 90 if fw > fh else 50], fill=(20, 20, 20))
         path = out / f"scene-{si + 1:02d}.png"
         sheet.save(path)
         sheets.append(str(path))
@@ -1529,6 +1546,9 @@ def verify(video: Video, film: dict) -> tuple[list[str], str]:
             fails.append(f"The hook runs {dur:.0f}s; keep it under 10.")
         if sc.kind == "concept" and dur > 95:
             fails.append(f"Scene {si + 1} ({sc.heading}) runs {dur:.0f}s; split it (concept scenes are 30-90s).")
+        if sc.kind == "short" and not 25 <= dur <= 55:
+            fails.append(f"The short runs {dur:.0f}s; it must be 30-45 seconds (never over 55): "
+                         + ("cut beats or words." if dur > 55 else "add a beat or two."))
     return fails, table
 
 
@@ -1547,9 +1567,12 @@ def review(video: Video, film: dict, table: str) -> list[str]:
 
 
 def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rounds: int = 1,
-               log=lambda m: None, visual_review: bool = True, resume: bool = False) -> tuple[Video, dict]:
+               log=lambda m: None, visual_review: bool = True, resume: bool = False,
+               board=None, audit: bool = True) -> tuple[Video, dict]:
     """Storyboard → render → verify → repair, until it passes or rounds run out. With `resume`,
-    start from the newest saved storyboard (or the lesson's current video) instead of a new one."""
+    start from the newest saved storyboard (or the lesson's current video) instead of a new one.
+    `board` writes the storyboard instead of `storyboard` (a short's); `audit` runs the new-student
+    read-through of the first draft."""
     out = FILM / (lesson.id or "draft")
     out.mkdir(parents=True, exist_ok=True)
     saved = sorted((p for p in out.glob("storyboard-*.json") if p.stem.split("-")[1].isdigit()), key=lambda p: int(p.stem.split("-")[1]))
@@ -1566,7 +1589,7 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
         video = lesson.video
     else:
         log("Storyboarding the video")
-        video = storyboard(note_name, body, lesson, context, log=log, keep=out / "storyboard-partial.json")
+        video = board() if board else storyboard(note_name, body, lesson, context, log=log, keep=out / "storyboard-partial.json")
         first = 1
     report: dict = {}
     before = None  # (video, failures, beats) the last repair started from
@@ -1576,7 +1599,7 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
         fails = static_check(video)
         # the first draft also gets a new student's read-through of its narration, run while it renders
         audit = None
-        if attempt == 0:
+        if attempt == 0 and audit:
             from concurrent.futures import ThreadPoolExecutor
 
             pool = ThreadPoolExecutor(max_workers=1)
