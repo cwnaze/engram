@@ -77,6 +77,17 @@ class SRS:
                      deadline.isoformat() if deadline else None, plan_id),
                 )
 
+    def answer_check(self, lesson_id: str, card: dict, right: bool) -> dict:
+        """A quick check answered in a lesson's video becomes a practice card graded by that answer:
+        a miss comes back in minutes, a hit after the usual first interval. It joins the plan the
+        lesson's other cards belong to, so it's capped by the same exam."""
+        with self.lock:
+            r = self.db.execute("SELECT plan_id, deadline FROM cards WHERE lesson_id=? AND plan_id IS NOT NULL LIMIT 1",
+                                (lesson_id,)).fetchone()
+        self.add_cards(lesson_id, [card], plan_id=r["plan_id"] if r else None,
+                       deadline=datetime.fromisoformat(r["deadline"]) if r and r["deadline"] else None)
+        return self.review(card["id"], "good" if right else "again")
+
     def update_card_data(self, cards: list[dict]) -> None:
         """New wording for existing cards; their review schedule and history stay as they are."""
         with self.lock, self.db:

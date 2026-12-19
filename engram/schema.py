@@ -51,6 +51,12 @@ class SceneCheck(BaseModel):
     choices: list[str] = Field(min_length=2)
     answer: str  # exact text of the correct choice
     explanation: str = ""
+    # a second question on the same idea, asked after a miss and a replay of the scene's key part
+    # (a new question is retrieval; the same one again is only recognition)
+    variant: Optional["SceneCheck"] = None
+
+
+SceneCheck.model_rebuild()
 
 
 class Scene(BaseModel):

@@ -615,6 +615,55 @@ def set_position(lesson_id: str, req: Position):
     return {"ok": True}
 
 
+class CheckAnswer(BaseModel):
+    scene: int
+    right: bool
+    variant: bool = False  # the second question, asked after a miss
+
+
+def _scene_check(lesson: Lesson, scene: int):
+    if not lesson.video or not 0 <= scene < len(lesson.video.scenes) or not lesson.video.scenes[scene].check:
+        raise HTTPException(404, "that scene has no quick check")
+    return lesson.video.scenes[scene].check
+
+
+@app.post("/api/lessons/{lesson_id}/checks")
+def answer_check(lesson_id: str, req: CheckAnswer):
+    """A quick check answered in the video joins the lesson's practice cards, scheduled by the answer."""
+    lesson = _lesson(lesson_id)
+    if lesson.youtube:
+        return {"ok": True}  # a YouTube-only video has no practice
+    ck = _scene_check(lesson, req.scene)
+    if req.variant:
+        if not ck.variant:
+            raise HTTPException(409, "that check has no second question yet")
+        ck = ck.variant
+    card = {"id": f"{lesson_id}-check-{req.scene}{'-v' if req.variant else ''}", "type": "mcq", "prompt": ck.question,
+            "choices": ck.choices, "answer": ck.answer, "explanation": ck.explanation}
+    return srs.answer_check(lesson_id, card, req.right)
+
+
+_variant_lock = threading.Lock()
+
+
+@app.post("/api/lessons/{lesson_id}/checks/{scene}/variant")
+def check_variant(lesson_id: str, scene: int):
+    """The second question for a missed check; an older video's is written now and kept in the lesson."""
+    from .video import check_variant as write_variant
+    ck = _scene_check(_lesson(lesson_id), scene)
+    if ck.variant:
+        return ck.variant.model_dump()
+    try:
+        variant = write_variant(_lesson(lesson_id), scene)
+    except llm.LLMError as e:
+        raise HTTPException(502, str(e))
+    with _variant_lock:
+        lesson = _lesson(lesson_id)  # re-read: the file may have changed while the question was written
+        lesson.video.scenes[scene].check.variant = variant
+        store.save(lesson)
+    return variant.model_dump()
+
+
 class ChatReq(BaseModel):
     messages: list[dict]  # [{role: "user" | "assistant", text}]
     phase: str = ""  # visualize | guided | practice

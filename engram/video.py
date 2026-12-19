@@ -261,6 +261,9 @@ Each concept scene ends with a "check": one multiple-choice question about what 
 (test understanding, not wording), 3-4 choices with real misconceptions as distractors, "answer"
 = exact text of the right choice, "explanation" = two or three sentences that say why, in plain
 words. Hook and recap have no check.
+The check also carries "variant": a second question on the same idea from another angle (other
+numbers, another case, the idea run backward), same fields, asked only if the learner misses the
+first one, so it must not be answerable by remembering the first question's answer.
 The check is shown on the page, not spoken in the video: write its question, choices, answer, and
 explanation with math as inline LaTeX in $…$ (e.g. "$A\\mathbf{x} = \\lambda\\mathbf{x}$",
 "$\\begin{bmatrix} 1 & 2 \\\\ 3 & 4 \\end{bmatrix}$"); the narration itself stays in spoken words.
@@ -270,7 +273,8 @@ OUTPUT: one JSON object and nothing else:
  "scenes": [{"heading": str, "kind": "hook"|"concept"|"recap",
              "beats": [{"narration": str, "teach": str, "actions": [...],
                         "predict"?: {"prompt": str, "choices": [str], "answer": str}}],
-             "check": {"question": str, "choices": [str], "answer": str, "explanation": str} | null}]}"""
+             "check": {"question": str, "choices": [str], "answer": str, "explanation": str,
+                       "variant": {"question": str, "choices": [str], "answer": str, "explanation": str}} | null}]}"""
 
 STORYBOARD_SYSTEM = f"""\
 You make the video part of a lesson: an educational motion-graphics video in the style of a great
@@ -1045,6 +1049,31 @@ def _pointer_pairs(video: Video) -> list[str]:
     return fails
 
 
+VARIANT_SYSTEM = """\
+A learner just missed a quick check in a lesson video, then rewatched the part of the scene that
+answers it. Write ONE new multiple-choice question on the same idea from another angle (other
+numbers, another case, or the idea run backward) so that remembering the first question's answer
+doesn't answer it. 3-4 choices, the wrong ones real misconceptions; "answer" is the exact text of
+the right choice; "explanation" is two or three plain sentences saying why. Math as inline LaTeX in
+$…$. Use American English. Reply with one JSON object and nothing else:
+{"question": str, "choices": [str], "answer": str, "explanation": str}"""
+
+
+def check_variant(lesson: Lesson, si: int) -> SceneCheck:
+    """The second question for scene `si`'s check (written by the storyboard, or now for an older video)."""
+    sc = lesson.video.scenes[si]
+    if sc.check.variant:
+        return sc.check.variant
+    first = sc.check.model_dump(exclude={"variant"})
+    prompt = (f"Lesson: {lesson.title}\nScene: {sc.heading}\nWhat the scene says:\n"
+              + "\n".join(b.narration for b in sc.beats) + f"\n\nThe question they missed:\n{json.dumps(first, ensure_ascii=False)}")
+    for _ in range(2):
+        got = SceneCheck.model_validate(_ask_json(VARIANT_SYSTEM, prompt, effort="low", tier="light", step="checks"))
+        if got.answer in got.choices and got.question.strip() != sc.check.question.strip():
+            return got.model_copy(update={"variant": None})
+    raise llm.LLMError("the new question didn't hold together (its answer isn't one of its choices)")
+
+
 def _predict_fails(si: int, sc: MotionScene) -> list[str]:
     """A concept scene asks the learner to commit to a guess before its payoff (see schema.Predict)."""
     where = f"Scene {si} ({sc.heading})"
@@ -1100,6 +1129,8 @@ def static_check(video: Video) -> list[str]:
             fails.append(f"Scene {si} ({sc.heading}) needs a check question.")
         if sc.check and sc.check.answer not in sc.check.choices:
             fails.append(f"Scene {si} check: the answer isn't one of the choices.")
+        if sc.check and sc.check.variant and sc.check.variant.answer not in sc.check.variant.choices:
+            fails.append(f"Scene {si} check: the variant's answer isn't one of its choices.")
         fails += _predict_fails(si, sc)
         added = [o for b in sc.beats for a in b.actions if a.get("do") == "add"
                  for o in (a.get("objs") or ([a["obj"]] if a.get("obj") else [])) if isinstance(o, dict)

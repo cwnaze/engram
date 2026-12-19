@@ -363,3 +363,47 @@ def test_narration_naming_an_unshown_symbol_fails():
     assert fails[0].startswith("Scene 1 beat 1: the narration names A, p")  # a bare grid isn't "A"
     assert fails[1].startswith("Scene 1 beat 4: the narration names A, p")  # A left the screen in beat 3
     assert V._rank(fails[0]) == 0  # counts as a broken frame, so the guaranteed fix round takes it
+
+
+def test_quick_check_answers_become_cards_and_a_miss_gets_a_new_question(tmp_path, monkeypatch):
+    from datetime import timedelta
+
+    from fastapi.testclient import TestClient
+
+    from engram import server
+    from engram import video as V
+    from engram.lessons import LessonStore
+    from engram.schema import Lesson
+    from engram.srs import SRS, now
+
+    srs = SRS(tmp_path / "t.db")
+    store = LessonStore(tmp_path / "lessons")
+    monkeypatch.setattr(server, "srs", srs)
+    monkeypatch.setattr(server, "store", store)
+    lesson = store.save(Lesson.model_validate({
+        "id": "heap", "title": "Heaps", "summary": "s", "video": GOOD,
+        "guided": [{"title": "t", "setup": "s", "steps": [{"instruction": "i", "question": "q", "answer_type": "short", "answer": "a", "explanation": "e"}]}],
+        "practice": [{"type": "short", "prompt": "p", "answer": "a"}]}))
+    deadline = now() + timedelta(days=4)
+    srs.add_cards("heap", [c.model_dump() for c in lesson.practice], plan_id="p1", deadline=deadline)
+    c = TestClient(server.app)
+
+    assert c.post("/api/lessons/heap/checks", json={"scene": 1, "right": False}).json()["interval_days"] < 0.01  # back in minutes
+    import json
+    card = json.loads(srs.db.execute("SELECT data FROM cards WHERE id='heap-check-1'").fetchone()["data"])
+    assert card["prompt"] == "Where is the minimum?" and card["answer"] == "root"
+    assert srs.plan_card_stats("p1")["cards"] == 2  # joined the lesson's plan
+    assert c.post("/api/lessons/heap/checks", json={"scene": 0, "right": True}).status_code == 404  # the hook has none
+    assert c.post("/api/lessons/heap/checks", json={"scene": 1, "right": True, "variant": True}).status_code == 409
+
+    asked = []
+    def ask(system, prompt, **k):
+        asked.append(prompt)
+        return {"question": "Where is the largest key in a min-heap?", "choices": ["a leaf", "the root"], "answer": "a leaf", "explanation": "e"}
+    monkeypatch.setattr(V, "_ask_json", ask)
+    got = c.post("/api/lessons/heap/checks/1/variant").json()
+    assert got["question"].startswith("Where is the largest") and "Where is the minimum?" in asked[0]
+    assert store.get("heap").video.scenes[1].check.variant.answer == "a leaf"  # kept: not written twice
+    c.post("/api/lessons/heap/checks/1/variant")
+    assert len(asked) == 1
+    assert c.post("/api/lessons/heap/checks", json={"scene": 1, "right": True, "variant": True}).json()["interval_days"] >= 0.5

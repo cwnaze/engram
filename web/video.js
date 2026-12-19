@@ -5,6 +5,7 @@ import { Motion, estimateWords, actionTimes, spokenStarts, POST_REVEAL, standsAl
 import { buildFilm, checkOverlay } from "./film.js";
 import { sfx, loadSfx, playSound, soundFor, cardSound } from "./sfx.js";
 import { toSpeech } from "./speech.js";
+import { api } from "./util.js";
 
 // the one music bed playing: a new player silences any earlier one, even one whose page re-rendered
 // without tearing it down (it would otherwise keep playing where no pause button reaches it)
@@ -130,6 +131,8 @@ export function runVideo(lesson, root, d) {
   // scene index -> the guess made before its reveal ({pick, right}; right is null for a free answer)
   const guessed = new Map();
   const told = new Set(); // scenes whose guess has been shown back after the payoff
+  // scene index -> a promise of the second question, for a check missed and now being replayed
+  const retry = new Map();
   let savedBeat = -1;
   function savePos(i) {
     if (i === savedBeat) return;
@@ -200,7 +203,7 @@ export function runVideo(lesson, root, d) {
     if (payoff && guessed.get(si) && !told.has(si)) { told.add(si); showGuess(guessed.get(si), predictOf(si)); }
     await wait(payoff ? POST_REVEAL : 0.12);
     if (my !== token || !playing) return;
-    if (b.predict && !yt && !guessed.has(si)) {
+    if (b.predict && !yt && !guessed.has(si) && !retry.has(si)) { // a replay after a missed check doesn't ask again
       const outcome = await askPredict(si, b.predict);
       if (outcome !== "continue" || !playing) return;
     }
@@ -209,9 +212,17 @@ export function runVideo(lesson, root, d) {
     if (sceneEnds && check && yt) {
       const outcome = await youtubeCheck(si);
       if (outcome !== "continue" || !playing) return;
+    } else if (sceneEnds && check && retry.has(si)) {
+      const second = await retry.get(si);
+      retry.delete(si);
+      if (my !== token || !playing) return;
+      if (second) {
+        const outcome = await askCheck(si, second, true);
+        if (outcome !== "continue" || !playing) return;
+      }
     } else if (sceneEnds && check && !checked.has(si)) {
       const outcome = await askCheck(si, check);
-      if (outcome === "rewatch") return jump(flat.findIndex((x) => x.si === si), true);
+      if (outcome === "rewatch") return jump(keyPart(si), true);
       if (outcome !== "continue" || !playing) return;
     }
     playFrom(i + 1);
@@ -376,6 +387,22 @@ export function runVideo(lesson, root, d) {
 
   const predictOf = (si) => video.scenes[si].beats.find((x) => x.predict)?.predict;
 
+  // where a replay after a missed check starts: the scene's question (its predict beat), else a
+  // couple of beats before its payoff, else the scene's start
+  function keyPart(si) {
+    const beats = video.scenes[si].beats;
+    const pay = beats.findIndex((b) => (b.actions || []).some((a) => a.do === "payoff"));
+    const ask = beats.findIndex((b) => b.predict);
+    const bi = ask >= 0 && (pay < 0 || ask < pay) ? ask : pay > 0 ? Math.max(0, pay - 2) : 0;
+    return flat.findIndex((x) => x.si === si && x.bi === bi);
+  }
+
+  // every answer is recorded as a practice card (a miss comes back in minutes); a YouTube preview isn't practice
+  function record(si, right, variant = false) {
+    if (yt || lesson.youtube) return;
+    api(`/api/lessons/${lesson.id}/checks`, { method: "POST", body: { scene: si, right, variant } }).catch(() => {});
+  }
+
   // Before a scene's reveal the learner commits to a guess. Nothing says whether it's right: the
   // reveal does. The picture stays in view above the card, since that's what they reason from.
   function askPredict(si, p) {
@@ -438,34 +465,44 @@ export function runVideo(lesson, root, d) {
     setTimeout(() => { note.classList.add("leaving"); setTimeout(() => note.remove(), 400); }, 5000 / narrator.rate);
   }
 
-  function askCheck(si, check) {
+  // second: the other question on the same idea, after a miss and a replay. Only the first try
+  // counts toward the score; both become practice cards.
+  function askCheck(si, check, second = false) {
     return new Promise((resolve) => {
+      let answered = false;
       const choices = check._order || (check._order = shuffle(check.choices));
       const feedback = h("div", { class: "feedback", "aria-live": "polite" });
       const done = (outcome) => { box.remove(); closeCheck = null; document.removeEventListener("keydown", keys, true); narrator.stop(); resolve(outcome); };
       const buttons = choices.map((c, k) => h("button", { class: "choice", "data-value": c, onclick: () => pick(c) }, h("span", { class: "key" }, String.fromCharCode(65 + k)), rich(c)));
       const box = h("div", { class: "stage-check", role: "dialog", "aria-label": "Quick check" },
-        h("div", { class: "check-card" }, h("div", { class: "eyebrow" }, `Quick check · scene ${si + 1} of ${video.scenes.length}`),
+        h("div", { class: "check-card" }, h("div", { class: "eyebrow" }, second ? "One more, from another angle" : `Quick check · scene ${si + 1} of ${video.scenes.length}`),
           h("p", { class: "question" }, rich(check.question)), h("div", { class: "choices" }, buttons), feedback));
       stage.append(box);
       caption.replaceChildren(); caption.dataset.text = "";
       if (!narrator.muted) narrator.speak(checkLines(check)[0]);
       setTimeout(() => buttons[0]?.focus({ preventScroll: true }), 60);
       function pick(c) {
-        if (checked.has(si)) return;
+        if (answered) return;
+        answered = true;
         const right = c === check.answer;
-        checked.set(si, right);
+        if (!second) checked.set(si, right);
+        record(si, right, second);
+        // the second question is fetched (or written, for an older video) while the key part replays
+        const again = !right && !second && !yt;
         for (const b of buttons) { b.disabled = true; if (b.dataset.value === check.answer) b.classList.add("correct"); else if (b.dataset.value === c) b.classList.add("wrong"); }
         const cont = h("button", { class: "btn primary", onclick: () => done("continue") }, si + 1 < video.scenes.length ? "Next scene →" : "Finish →");
         feedback.replaceChildren(h("div", { class: `fb ${right ? "good" : "bad"}` }, h("strong", {}, right ? "Right. " : "Not quite. "), rich(check.explanation || "")),
-          h("div", { class: "row gap" }, right ? null : h("button", { class: "btn", onclick: () => { checked.delete(si); done("rewatch"); } }, "↺ Rewatch this scene"), cont));
+          h("div", { class: "row gap" }, again ? h("button", { class: "btn", onclick: () => {
+            retry.set(si, api(`/api/lessons/${lesson.id}/checks/${si}/variant`, { method: "POST" }).catch(() => null));
+            done("rewatch");
+          } }, "↺ Replay the key part, then try another") : null, cont));
         if (!narrator.muted && check.explanation) narrator.speak(checkLines(check)[right ? 1 : 2]);
         cont.focus({ preventScroll: true });
         cont.scrollIntoView({ block: "nearest", behavior: "smooth" });
       }
       function keys(e) {
         const k = "1234".indexOf(e.key) >= 0 ? "1234".indexOf(e.key) : "abcd".indexOf(e.key.toLowerCase());
-        if (!checked.has(si) && k >= 0 && buttons[k] && e.key.length === 1) { e.preventDefault(); e.stopPropagation(); pick(buttons[k].dataset.value); }
+        if (!answered && k >= 0 && buttons[k] && e.key.length === 1) { e.preventDefault(); e.stopPropagation(); pick(buttons[k].dataset.value); }
         else if (e.code === "Space") e.stopPropagation();
       }
       document.addEventListener("keydown", keys, true);
