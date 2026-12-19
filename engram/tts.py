@@ -667,8 +667,15 @@ def elevenlabs_voice_settings() -> dict:
             return float(os.environ.get(key) or default)
         except ValueError:
             return default
-    return {"stability": num("ELEVENLABS_STABILITY", 0.7), "similarity_boost": num("ELEVENLABS_SIMILARITY", 0.8),
-            "style": num("ELEVENLABS_STYLE", 0.0), "use_speaker_boost": True}
+    # "warmer read" (an experiment, off by default): a little more expression, for a positive, warm
+    # narrator (Lawson et al. 2021); a stability or style set in Settings still wins
+    warm = warm_voice()
+    return {"stability": num("ELEVENLABS_STABILITY", 0.55 if warm else 0.7), "similarity_boost": num("ELEVENLABS_SIMILARITY", 0.8),
+            "style": num("ELEVENLABS_STYLE", 0.2 if warm else 0.0), "use_speaker_boost": True}
+
+
+def warm_voice() -> bool:
+    return os.environ.get("ENGRAM_WARM_VOICE", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _with_timestamps(base: str, headers: dict, model: str, name: str, text: str, voice: str, out: Path,

@@ -856,6 +856,21 @@ a.status-row:hover { background: var(--card); }
   --m-font: "Manrope", system-ui, sans-serif; --m-display: "Manrope", system-ui, sans-serif;
 }
 
+/* Warm: apricot paper, warm ink, rounded friendly type and pleasant warm concept colors. Offered as
+   an experiment: warm colors and friendly shapes gave small gains in retention and motivation in
+   Brom et al. 2018's meta-analysis; the video stats compare it with the other themes. */
+:root[data-vtheme="warm"][data-theme="light"] {
+  --paper: #fbf3e9; --paper-2: #f5e8d8; --card: #fffaf3; --ink: #2b1d14; --ink-2: #5e4636; --ink-3: #7a6252;
+  --line: #ecdcc8; --accent: #b8471a; --accent-ink: #ffffff; --accent-soft: #fbe3d3; --teal: #2a7656; --teal-soft: #dcefe2;
+  --gold: #a96500; --gold-soft: #fbe9c9; --bad: #b93a2c; --bad-soft: #f8ddd6; --stage: #fffaf3;
+  --shadow: 0 1px 2px rgb(80 40 10 / 7%), 0 8px 24px -12px rgb(80 40 10 / 20%);
+  color-scheme: light;
+  --m-bg-a: #fff6ea; --m-bg-b: #fbe7d2; --m-card: #fffaf2; --m-ink: #2e1f15; --m-muted: #6f5a4b; --m-dot: transparent; --m-dim: 0.3; --m-glow: #f0b070; --m-halo: #fdf0e2;
+  --m-c1: #c2410c; --m-c1-soft: #fde3d1; --m-c2: #0b7068; --m-c2-soft: #d5efec; --m-c3: #b02a5b; --m-c3-soft: #f8dbe6; --m-c4: #6b49c8; --m-c4-soft: #e7e0fa;
+  --m-ink-soft: #f3e4d2; --m-muted-soft: #eedfcc; --m-focus: #2e1f15; --m-band: #2e1f15; --m-band-ink: #fff6ea; --m-code-bg: #2e1f15; --m-code-ink: #fbefe2;
+  --m-font: "Manrope", system-ui, sans-serif; --m-display: "Manrope", system-ui, sans-serif;
+}
+
 /* ---------- each theme's other mode ----------
    Every theme comes light and dark (the sidebar's sun/moon switch); the native mode is above. The
    other keeps the theme's type and character on the opposite ground: Night on warm paper, a
@@ -915,6 +930,18 @@ a.status-row:hover { background: var(--card); }
   --m-bg-a: #1c1c1c; --m-bg-b: #131313; --m-card: #242424; --m-ink: #f1f1f1; --m-muted: #a3a3a3; --m-dot: transparent; --m-dim: 0.45; --m-glow: #8a8a8a; --m-halo: #181818;
   --m-c1: #ff7a3d; --m-c1-soft: #3d2012; --m-c2: #6aa7ff; --m-c2-soft: #182a45; --m-c3: #3fcf8e; --m-c3-soft: #12301f; --m-c4: #b48cff; --m-c4-soft: #2c2245;
   --m-ink-soft: #2a2a2a; --m-muted-soft: #262626; --m-focus: #f1f1f1; --m-band: #f1f1f1; --m-band-ink: #1c1c1c; --m-code-bg: #0f0f0f; --m-code-ink: #ececec;
+  --m-font: "Manrope", system-ui, sans-serif; --m-display: "Manrope", system-ui, sans-serif;
+}
+
+:root[data-vtheme="warm"][data-theme="dark"] {
+  --paper: #1f1713; --paper-2: #261c17; --card: #2d221c; --ink: #f6ebe0; --ink-2: #cdbbaa; --ink-3: #a08e7e;
+  --line: #3d2f27; --accent: #ffa36b; --accent-ink: #1f1713; --accent-soft: #41281a; --teal: #5fd0a6; --teal-soft: #16352a;
+  --gold: #f2b84b; --gold-soft: #3b2c12; --bad: #f58a7c; --bad-soft: #43221d; --stage: #241b16;
+  --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 10px 30px -14px rgb(0 0 0 / 60%);
+  color-scheme: dark;
+  --m-bg-a: #2a1f19; --m-bg-b: #1c1511; --m-card: #30251f; --m-ink: #f8ede2; --m-muted: #b4a291; --m-dot: transparent; --m-dim: 0.4; --m-glow: #ffc58f; --m-halo: #211813;
+  --m-c1: #ff9a5c; --m-c1-soft: #46281a; --m-c2: #4fd1c0; --m-c2-soft: #133733; --m-c3: #ff86ac; --m-c3-soft: #46202f; --m-c4: #b9a0ff; --m-c4-soft: #2d2448;
+  --m-ink-soft: #3a2d25; --m-muted-soft: #33271f; --m-focus: #f8ede2; --m-band: #f8ede2; --m-band-ink: #2a1f19; --m-code-bg: #160f0c; --m-code-ink: #f3e7da;
   --m-font: "Manrope", system-ui, sans-serif; --m-display: "Manrope", system-ui, sans-serif;
 }
 
@@ -1197,3 +1224,85 @@ body.thumb-v .thumb-text { left: 7%; right: 7%; top: 6%; font-size: 14vw; text-a
   .post-kind { margin-top: 1px; }
   .post-when, .post-state, .post-actions { grid-column: 2; justify-self: start; }
 }
+
+/* ---------- engagement: captions modes, parts, breaks, skip-ahead, key moments, stats ---------- */
+.caption.cap-off { display: none; }
+.caption.cap-key { min-height: 1.6em; font-weight: 600; letter-spacing: .01em; }
+.caption.cap-key span.said { color: var(--ink-2); }
+.rate.cc:disabled { opacity: .55; }
+/* a part starts: a wider gap in the scrub bar */
+.scrub-seg.part-start { margin-left: 8px; }
+
+/* skip-ahead: offered quietly in a corner after a reveal the learner called */
+.stage-skip { position: absolute; z-index: 5; right: 2.5%; bottom: 4%; box-shadow: var(--shadow); animation: rise .45s var(--out) both; }
+.key-badge {
+  position: absolute; z-index: 5; left: 2.5%; top: 4%; display: inline-flex; align-items: center; gap: 12px;
+  padding: 6px 14px; border-radius: 99px; background: var(--card); box-shadow: var(--shadow); font-size: 13px; font-weight: 700; color: var(--ink-2);
+}
+.key-badge .linkish { align-self: center; font-weight: 500; }
+
+/* the break between parts: the part's key frames on top, then one step at a time */
+.part-break { align-items: center; }
+.part-card { width: min(760px, 100%); gap: 12px; padding-bottom: 0; }
+.part-card .question { font-size: clamp(15px, 1.6vw, 18px); }
+.part-head h3 { margin: 0; font: 650 clamp(18px, 2.1vw, 24px)/1.2 var(--display); letter-spacing: -.01em; }
+.part-title { margin: 4px 0 0; font-size: 14px; color: var(--ink-2); }
+.part-board { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 150px)); gap: 10px; margin: 0; }
+.part-board figure { margin: 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.part-board .still { aspect-ratio: 16 / 9; border-radius: 10px; overflow: hidden; background: var(--m-bg-a); box-shadow: inset 0 0 0 1px var(--line); }
+.part-board .still svg { width: 100%; height: 100%; display: block; }
+.part-board .still:empty:not(.none) { background: linear-gradient(100deg, var(--m-bg-a) 30%, var(--m-bg-b) 50%, var(--m-bg-a) 70%) 0 0 / 300% 100%; animation: still-wait 1.4s ease-in-out infinite; }
+.part-board .still.none { background: var(--paper-2); }
+.part-board figcaption { font-size: 12.5px; line-height: 1.35; color: var(--ink-2); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+@keyframes still-wait { to { background-position: -300% 0; } }
+@media (prefers-reduced-motion: reduce) { .part-board .still:empty:not(.none) { animation: none; } }
+.part-step { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
+.part-label { margin: 0; font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); }
+.part-score { margin: 0; font-size: 14px; font-weight: 600; color: var(--ink-2); }
+.part-step textarea { resize: vertical; min-height: 76px; }
+/* always in reach, however long the step above runs */
+.part-actions { position: sticky; bottom: 0; z-index: 1; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 calc(-1 * clamp(16px, 2.4vw, 26px)); padding: 12px clamp(16px, 2.4vw, 26px) clamp(14px, 2vw, 22px); background: var(--card); border-top: 1px solid var(--line); }
+.part-stopped {
+  position: absolute; z-index: 6; inset: auto 0 6% 0; margin: 0 auto; width: max-content; max-width: 90%;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; padding: 12px 18px; border-radius: 16px;
+  background: var(--card); box-shadow: var(--shadow); font-size: 14px; color: var(--ink-2); animation: rise .45s var(--out) both;
+}
+.part-stopped strong { color: var(--ink); }
+/* where a part's key frame is built, off screen at the player's own size */
+.still-host { position: absolute; left: -10000px; top: 0; width: 960px; height: 540px; overflow: hidden; pointer-events: none; }
+
+/* the lesson's video stats, folded under the player */
+.video-stats { padding: 0; overflow: hidden; }
+.video-stats > summary, .rewatch > summary { list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 22px; cursor: pointer; font-weight: 650; }
+.video-stats > summary::-webkit-details-marker, .rewatch > summary::-webkit-details-marker { display: none; }
+.video-stats > summary:focus-visible, .rewatch > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -4px; border-radius: var(--radius); }
+.stats-body { padding: 0 22px 20px; display: flex; flex-direction: column; gap: 12px; }
+.stats-line { margin: 0; font-size: 14px; color: var(--ink-2); }
+.stats-scroll { overflow-x: auto; }
+.stats-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.stats-table th, .stats-table td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+.stats-table thead th { font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); font-weight: 700; }
+.stats-table tbody th { font-weight: 600; max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
+.stats-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.stats-table td .bar { width: 70px; }
+.stats-table tr.part-row > * { border-top: 2px solid var(--line); }
+.stats-split h4 { margin: 6px 0 2px; font-size: 14px; }
+.stats-split p { margin: 0 0 6px; }
+
+/* study sessions: watch again at 2x first */
+.rewatch { padding: 0; overflow: hidden; margin-bottom: 16px; }
+.rewatch > p { margin: 0 22px 8px; }
+.rewatch-list { list-style: none; margin: 0; padding: 0 22px 16px; display: flex; flex-direction: column; gap: 6px; }
+.rewatch-list li { display: flex; align-items: baseline; gap: 10px; }
+.rewatch-list a { font-weight: 600; }
+
+/* the debrief: what the learner explained at the breaks */
+.explained { margin-top: 28px; max-width: 760px; }
+.explained h3 { margin: 0 0 4px; font: 600 19px var(--display); }
+.explained-list { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
+.explained-list li { padding: 14px 16px; border-radius: 12px; background: var(--card); box-shadow: var(--shadow); }
+.explained-q { margin: 0 0 8px; display: flex; flex-direction: column; gap: 2px; font-weight: 600; }
+.explained-list blockquote { margin: 0 0 8px; padding-left: 12px; border-left: 1px solid var(--line); color: var(--ink-2); }
+.explained-fb { margin: 0; font-size: 13.5px; color: var(--ink-2); }
+.explained-list li.revisit .explained-fb strong { color: var(--bad); }
+.explained-list li:not(.revisit) .explained-fb strong { color: var(--teal); }

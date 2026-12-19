@@ -57,7 +57,10 @@ MAP = {
 # set by ear-level rather than peak, they had sunk 15-17 dB under the voice and went unheard.
 GAIN = {"passage": 0.26, "swoosh": 0.17, "resolve": 0.2, "bell": 0.12, "bell-up": 0.15, "bell-down": 0.15, "pip": 0.42, "tap": 0.49, "tick": 0.55, "peg": 0.51, "tock": 0.41, "thump": 0.27, "blip": 0.52, "chime": 0.23, "word": 0.046}
 # seconds before the same sound may play again: focus happens constantly, so its thump is spaced out
-COOLDOWN = {"thump": 2.5, "bell": 0.35, "bell-up": 0.35, "bell-down": 0.35, "blip": 0.5}  # bells never pile up
+# Sounds tied to a specific visual event stay; the repetitive, loosely tied ones are thinned out, since
+# those (not event sounds) are what cost learners in Moreno & Mayer 2000: the camera's swoosh at most
+# every 4 s (not on every pan), a ratchet of ticks at most ~3 a second, bells under a second apart.
+COOLDOWN = {"thump": 2.5, "bell": 0.8, "bell-up": 0.8, "bell-down": 0.8, "blip": 0.5, "swoosh": 4.0, "tick": 0.3}
 # A bell shows direction with its notes, not by sliding in pitch (a slide sounded like a "pew"): the
 # motion's pitch glide picks a rising pair, a falling pair or a single note, and the bell isn't bent.
 BELLS = {"bell"}

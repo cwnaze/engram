@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
@@ -18,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 
 from . import export as exporter
-from . import llm, narration, plans, secretary, tts, youtube
+from . import llm, narration, plans, secretary, tts, watch, youtube
 from .config import ROOT, settings
 from .lessons import add_video, generate, generate_youtube, grade, more_practice, revise_video, slug, stage_progress, store, wake_paused
 from .schema import Exam, Lesson, Plan
@@ -144,6 +145,7 @@ def status():
         # every voice to choose from, for a provider with more than a female and a male one
         "voice_options": {p: tts.voice_options(p) for p in ("voicestudio", "qwen") if p in tts.available()},
         "secretary": secretary.status(),
+        "warm_voice": tts.warm_voice(),  # logged with each viewing, so the video stats can compare reads
     }
 
 
@@ -563,7 +565,12 @@ def _lesson(lesson_id: str) -> Lesson:
 
 @app.get("/api/lessons/{lesson_id}")
 def get_lesson(lesson_id: str):
-    return _lesson(lesson_id)
+    from .parts import fill
+
+    lesson = _lesson(lesson_id)
+    if lesson.video:
+        fill(lesson.video)  # every scene's part, grouped now for a video planned before parts
+    return lesson
 
 
 @app.get("/api/drafts/{token}")
@@ -585,6 +592,7 @@ def delete_lesson(lesson_id: str):
         for sid in [lesson_id, *lesson.shorts]:
             store.delete(sid)
             srs.remove_lesson(sid)
+            watch.remove_lesson(sid)
         parent = store.get(lesson.short_of) if lesson.short_of else None
         if parent and lesson_id in parent.shorts:  # one short deleted: its video stops listing it
             parent.shorts.remove(lesson_id)
@@ -648,6 +656,114 @@ def answer_check(lesson_id: str, req: CheckAnswer):
     card = {"id": f"{lesson_id}-check-{req.scene}{'-v' if req.variant else ''}", "type": "mcq", "prompt": ck.question,
             "choices": ck.choices, "answer": ck.answer, "explanation": ck.explanation}
     return srs.answer_check(lesson_id, card, req.right)
+
+
+class Events(BaseModel):
+    session: str
+    events: list[dict]
+
+
+@app.post("/api/lessons/{lesson_id}/events")
+def video_events(lesson_id: str, req: Events):
+    """How a learner watched: scenes reached, pauses, rewinds, guesses, answers (engram/watch.py)."""
+    _lesson(lesson_id)
+    return {"logged": watch.log(lesson_id, req.session, req.events)}
+
+
+@app.get("/api/lessons/{lesson_id}/stats")
+def video_stats(lesson_id: str):
+    lesson = _lesson(lesson_id)
+    if not lesson.video:
+        raise HTTPException(404, "This lesson has no video.")
+    from .parts import fill
+
+    fill(lesson.video)
+    out = watch.stats(lesson_id, len(lesson.video.scenes))
+    for row, sc in zip(out["scenes"], lesson.video.scenes):
+        row.update(heading=sc.heading, kind=sc.kind, part=sc.part)
+    return out
+
+
+_reflect_lock = threading.Lock()
+
+
+def _part_prompt(lesson: Lesson, part: int) -> dict:
+    """A part's self-explanation prompt and rubric: as planned, else written once and kept beside
+    the lesson (not in it, so its renders don't go out of date)."""
+    from .parts import fill
+
+    video = fill(lesson.video)
+    if not 1 <= part <= len(video.parts):
+        raise HTTPException(404, "no such part")
+    planned = video.parts[part - 1]
+    if planned.prompt and planned.rubric:
+        return {"prompt": planned.prompt, "rubric": planned.rubric, "title": planned.title}
+    narration = " ".join(b.narration for sc in video.scenes if sc.part == part and sc.kind == "concept" for b in sc.beats)
+    key = hashlib.sha256(narration.encode()).hexdigest()[:16]
+    cache = settings.data / "reflect" / f"{lesson.id}.json"
+    with _reflect_lock:
+        saved = json.loads(cache.read_text(encoding="utf-8")) if cache.exists() else {}
+        got = saved.get(str(part))
+        if not got or got.get("key") != key:
+            try:
+                got = {**watch.write_prompt(narration), "key": key}
+            except llm.LLMError as e:
+                raise HTTPException(502, str(e)) from e
+            saved[str(part)] = got
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps(saved, indent=2), encoding="utf-8")
+    return {"prompt": got["prompt"], "rubric": got["rubric"], "title": planned.title}
+
+
+@app.get("/api/lessons/{lesson_id}/parts/{part}")
+def part_prompt(lesson_id: str, part: int):
+    lesson = _lesson(lesson_id)
+    if not lesson.video:
+        raise HTTPException(404, "This lesson has no video.")
+    got = _part_prompt(lesson, part)
+    return {"prompt": got["prompt"], "title": got["title"]}
+
+
+class Reflection(BaseModel):
+    answer: str
+
+
+@app.post("/api/lessons/{lesson_id}/parts/{part}/reflect")
+def reflect(lesson_id: str, part: int, req: Reflection):
+    """Grade a self-explanation at a part break against the part's rubric, and keep it for the debrief."""
+    lesson = _lesson(lesson_id)
+    if not lesson.video:
+        raise HTTPException(404, "This lesson has no video.")
+    answer = req.answer.strip()
+    if not answer:
+        raise HTTPException(400, "Write a sentence or two first.")
+    got = _part_prompt(lesson, part)
+    try:
+        return watch.grade(lesson_id, part, got["prompt"], got["rubric"], answer[:2000])
+    except llm.LLMError as e:
+        raise HTTPException(502, str(e)) from e
+
+
+@app.get("/api/plans/{plan_id}/reflections")
+def plan_reflections(plan_id: str):
+    """The learner's self-explanations in a plan's lessons, for its debrief."""
+    plan = _plan(plan_id)
+    ids = [e.lesson_id for e in plan.lessons if e.lesson_id]
+    titles = {i: (store.get(i).title if store.get(i) else i) for i in ids}
+    prompts = {}
+    out = []
+    for r in watch.reflections(ids):
+        lesson = store.get(r["lesson_id"])
+        if lesson is None or not lesson.video:
+            continue
+        k = (r["lesson_id"], r["part"])
+        if k not in prompts:
+            try:
+                prompts[k] = _part_prompt(lesson, r["part"])["prompt"]
+            except HTTPException:
+                prompts[k] = ""
+        out.append({**r, "title": titles.get(r["lesson_id"], ""), "prompt": prompts[k]})
+    return out
 
 
 _variant_lock = threading.Lock()
@@ -799,7 +915,7 @@ class ExportReq(BaseModel):
     voicestudio_voice: str = ""  # a voice id for a provider with a menu of voices (VoiceStudio, Qwen); else by gender
     theme: str = "night"  # the theme to render in (export.THEMES), optionally with its mode: "notebook-dark"
     sound_effects: bool = True  # whooshes, ticks and chimes on the video's events
-    music: bool = True  # the quiet music bed from data/music (music.py), when there are tracks
+    music: bool = False  # the quiet music bed from data/music (music.py): off unless asked for
 
 
 @app.get("/api/lessons/{lesson_id}/export/engram")

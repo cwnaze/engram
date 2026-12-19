@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 CSS = (Path(__file__).resolve().parent.parent / "web" / "app.css").read_text(encoding="utf-8")
-THEMES = ("night", "paper", "chalkboard", "blueprint", "notebook", "studio")
+THEMES = ("night", "paper", "chalkboard", "blueprint", "notebook", "studio", "warm")
 
 
 def _vars(block: str) -> dict[str, str]:

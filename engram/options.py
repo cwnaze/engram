@@ -46,6 +46,8 @@ SECTIONS = [
             help="Higher is steadier; lower reads with more expression and swings in pitch (0 to 1)."),
          _f("ELEVENLABS_STYLE", "Style", "number", "0", builtin="0", help="Added style, which also swings the pitch (0 to 1)."),
          _f("ELEVENLABS_SIMILARITY", "Similarity", "number", "0.8", builtin="0.8", help="How closely it keeps to the voice (0 to 1)."),
+         _f("ENGRAM_WARM_VOICE", "Warmer read (experiment)", "bool", "false",
+            help="A little more expression (stability 0.55, style 0.2) for a warmer, more positive narrator. Lines are recorded again in the new read, which uses credits. Video stats compare viewings with it on and off."),
          _f("ELEVENLABS_CHECK", "Re-record lines that sound wrong", "bool", "false",
             help="Transcribes each new line on this computer and records it again (up to twice) if a word seems wrong. Off by default: it mishears about one line in five, and each of those costs three recordings. Use the player's Misread button instead."),
      ]},

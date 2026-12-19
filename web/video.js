@@ -13,6 +13,9 @@ let liveBgm = null;
 
 export function runVideo(lesson, root, d) {
   const { h, rich, shuffle, stripMd, narrator, onFinish, markDone, safeSet, VOICE_NAMES, resume, savePosition } = d;
+  // a one-off speed for this viewing ("rewatch at 2x" before reps or an exam); the learner's own comes back after
+  const rateBefore = narrator.rate;
+  if (d.rate) narrator.rate = d.rate;
   // youtube: {reveals, hold} plays each quick check the way the exported video does (a countdown,
   // then the narrated answer) instead of asking the viewer to pick
   const yt = d.youtube || null;
@@ -38,7 +41,9 @@ export function runVideo(lesson, root, d) {
   bgm.loop = true; bgm.preload = "auto"; bgm.volume = 0;
   bgm.preservesPitch = true; bgm.playbackRate = 0.9; // a little slower, same pitch (music.TEMPO)
   liveBgm?.pause(); liveBgm = bgm;
-  let musicOn = (() => { try { return localStorage.getItem("engram.music") !== "0"; } catch { return true; } })();
+  // off unless turned on: background music under narration cost retention and transfer in Moreno &
+  // Mayer 2000 (the coherence principle), so learning starts without it
+  let musicOn = (() => { try { return localStorage.getItem("engram.music") === "1"; } catch { return false; } })();
   let musicRaf = 0;
   fetch("/api/music").then((r) => r.json()).then(({ tracks }) => {
     if (!tracks?.length) return noMusic();
@@ -71,6 +76,26 @@ export function runVideo(lesson, root, d) {
     musicBtn.setAttribute("aria-pressed", String(musicOn)); musicBtn.textContent = musicOn ? "♫ Music" : "♫ Off";
   } }, musicOn ? "♫ Music" : "♫ Off");
   const caption = h("p", { class: "caption", "aria-live": "polite" });
+  // Captions under the picture: off by default, since verbatim text on top of narration and a moving
+  // picture splits attention (the redundancy principle; Adesope & Nesbit 2012 found key terms, not
+  // full text, carry what benefit there is). "Key terms" shows what the beat teaches; "Full" every
+  // word. With the voice off, or in a YouTube preview, they're always full.
+  const CAPTION_MODES = { off: "CC Off", key: "CC Key terms", full: "CC Full" };
+  let capChoice = (() => { try { const v = localStorage.getItem("engram.captions"); return v in CAPTION_MODES ? v : "off"; } catch { return "off"; } })();
+  const capMode = () => (yt || narrator.muted ? "full" : capChoice);
+  let beatTeach = "";
+  const capSelect = h("select", { class: "rate cc", "aria-label": "Captions", title: "Captions", onchange: (e) => {
+    capChoice = e.target.value;
+    try { localStorage.setItem("engram.captions", capChoice); } catch {}
+    paintCaptionMode();
+  } }, Object.entries(CAPTION_MODES).map(([k, v]) => h("option", { value: k, selected: k === capChoice }, v)));
+  function paintCaptionMode() {
+    const mode = capMode();
+    caption.classList.toggle("cap-off", mode === "off");
+    caption.classList.toggle("cap-key", mode === "key");
+    capSelect.disabled = !!yt || narrator.muted;
+    if (mode === "key") { caption.dataset.text = ""; caption.replaceChildren(beatTeach ? h("span", { class: "said" }, beatTeach) : ""); }
+  }
   // a line read wrong: point at the words, and it's recorded again and replayed (and logged, so a
   // word that keeps coming out wrong can get a lasting spelling)
   const misread = h("div", { class: "misread", hidden: true, role: "group", "aria-label": "Report a misread line" });
@@ -78,13 +103,21 @@ export function runVideo(lesson, root, d) {
     "aria-expanded": "false", onclick: () => (misread.hidden ? openMisread() : closeMisread()),
     html: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 8 2a6 6 0 0 0 3.6-1.2 1 1 0 0 1 1.4.8v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.5"/></svg><span>Misread?</span>' });
   const playBtn = h("button", { class: "ctl play", "aria-label": "Play", onclick: () => toggle() }, "▶");
-  const prevBtn = h("button", { class: "ctl", "aria-label": "Previous", onclick: () => jump(idx - 1) }, "⏮");
-  const nextBtn = h("button", { class: "ctl", "aria-label": "Next", onclick: () => jump(idx + 1) }, "⏭");
-  const rate = h("select", { class: "rate", "aria-label": "Speed", onchange: (e) => { narrator.rate = Number(e.target.value); safeSet("rate", e.target.value); tl?.timeScale(narrator.rate); } },
-    (d.speeds?.() || [0.8, 1, 1.15, 1.3, 1.5]).map((r) => h("option", { value: r, selected: r === narrator.rate }, `${r}×`)));
-  const mute = h("button", { class: "ctl small", "aria-pressed": String(narrator.muted), onclick: () => { narrator.muted = !narrator.muted; mute.setAttribute("aria-pressed", String(narrator.muted)); mute.textContent = narrator.muted ? "Captions only" : "Voice on"; } }, narrator.muted ? "Captions only" : "Voice on");
+  const prevBtn = h("button", { class: "ctl", "aria-label": "Previous", onclick: () => userJump(idx - 1) }, "⏮");
+  const nextBtn = h("button", { class: "ctl", "aria-label": "Next", onclick: () => userJump(idx + 1) }, "⏭");
+  const rate = h("select", { class: "rate", "aria-label": "Speed", onchange: (e) => {
+    narrator.rate = Number(e.target.value); tl?.timeScale(narrator.rate);
+    if (!d.rate) safeSet("rate", e.target.value); // a one-off speed doesn't become the learner's own
+    logEv("rate", { data: { rate: narrator.rate } });
+  } },
+    [...new Set([...(d.speeds?.() || [0.8, 1, 1.15, 1.3, 1.5, 1.75, 2]), narrator.rate])].sort((a, b) => a - b)
+      .map((r) => h("option", { value: r, selected: r === narrator.rate }, `${r}×`)));
+  const mute = h("button", { class: "ctl small", "aria-pressed": String(narrator.muted), onclick: () => { narrator.muted = !narrator.muted; mute.setAttribute("aria-pressed", String(narrator.muted)); mute.textContent = narrator.muted ? "Captions only" : "Voice on"; paintCaptionMode(); } }, narrator.muted ? "Captions only" : "Voice on");
+  // parts: a ~5-6 minute stretch of scenes, with a break after it (engram/parts.py)
+  const partOf = (si) => video.scenes[si]?.part || 1;
+  const partCount = Math.max(1, ...video.scenes.map((sc) => sc.part || 1));
   const scrub = h("div", { class: "scrub" }, video.scenes.map((sc, si) =>
-    h("button", { class: "scrub-seg", style: `flex:${sc.beats.length}`, title: sc.heading, "aria-label": `Scene ${si + 1}: ${sc.heading}`, onclick: () => jump(flat.findIndex((x) => x.si === si)) }, h("i"))));
+    h("button", { class: `scrub-seg${si && partOf(si) !== partOf(si - 1) ? " part-start" : ""}`, style: `flex:${sc.beats.length}`, title: partCount > 1 ? `Part ${partOf(si)}: ${sc.heading}` : sc.heading, "aria-label": `Scene ${si + 1}: ${sc.heading}`, onclick: () => userJump(flat.findIndex((x) => x.si === si)) }, h("i"))));
   // a lesson left partway through picks up at the beat it was on, quick-check answers included
   const resumeBeat = resume?.beat > 0 && resume.beat < flat.length ? resume.beat : 0;
   const overlay = h("button", { class: "stage-start", onclick: () => toggle() },
@@ -95,14 +128,16 @@ export function runVideo(lesson, root, d) {
   const finish = h("div", { class: "stage-finish", hidden: true },
     h("strong", {}, yt ? "That's the whole video." : "You've seen it. Now do it."), checkScore,
     onFinish ? h("button", { class: "btn primary", onclick: onFinish }, yt ? "Render it for YouTube →" : "Continue to guided practice →") : null,
-    h("button", { class: "btn ghost", onclick: () => { finish.hidden = true; jump(0); play(); } }, "Watch again"));
+    h("button", { class: "btn ghost", onclick: () => { finish.hidden = true; keyMode = false; jump(0); play(); } }, "Watch again"),
+    yt ? null : h("button", { class: "btn ghost", title: "Each concept's question and reveal, then the recap", onclick: () => startKeyMoments() }, "Replay the key moments"));
   stage.append(overlay, finish);
   if (restart) stage.append(restart);
   // fullscreen takes the whole player (stage, captions, controls). iPhone Safari only fullscreens
   // <video> elements, so there the player fills the window instead.
   const fsBtn = h("button", { class: "ctl", "aria-label": "Full screen", title: "Full screen (F)", onclick: () => toggleFullscreen() }, "⛶");
   const player = h("div", { class: `player${video.format === "vertical" ? " vertical" : ""}` }, stage, caption,
-    misread, h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, rate, mute, misreadBtn, sfxBtn, musicBtn, fsBtn));
+    misread, h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, rate, mute, capSelect, misreadBtn, sfxBtn, musicBtn, fsBtn));
+  paintCaptionMode();
   root.replaceChildren(player);
   const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
   const isFull = () => fsElement() === player || player.classList.contains("filled");
@@ -127,6 +162,37 @@ export function runVideo(lesson, root, d) {
   document.addEventListener("webkitfullscreenchange", paintFs);
 
   let idx = 0, playing = false, finished = false, token = 0, tl = null, entered = -1, speaking = false, resumeAt = 0, closeCheck = null, started = false;
+  let loggedScene = -1;
+  let keyMode = false, keyBeats = new Set(); // replaying only the key moments (see startKeyMoments)
+  let skipBtn = null; // "Skip to the check", offered after a reveal the learner already called
+
+  // ---- how this viewing goes, logged for the lesson's video stats (engram/watch.py); a YouTube
+  // preview isn't a learner watching
+  const logging = !yt && !lesson.youtube;
+  const sessionId = Math.random().toString(36).slice(2, 12);
+  const pending = [];
+  function logEv(type, extra = {}) {
+    if (!logging) return;
+    pending.push({ type, at: new Date().toISOString(), ...extra });
+    if (pending.length >= 25) flushEv();
+  }
+  function flushEv() {
+    if (!pending.length) return;
+    const events = pending.splice(0);
+    fetch(`/api/lessons/${lesson.id}/events`, { method: "POST", headers: { "Content-Type": "application/json" }, keepalive: true,
+      body: JSON.stringify({ session: sessionId, events }) }).catch(() => {});
+  }
+  const flushTimer = setInterval(flushEv, 15000);
+  const flushOnHide = () => { if (document.visibilityState === "hidden") flushEv(); };
+  document.addEventListener("visibilitychange", flushOnHide);
+  let logStarted = false;
+  function logStart() {
+    if (logStarted) return;
+    logStarted = true;
+    logEv("start", { data: { rate: narrator.rate, music: musicOn, captions: capMode(), sfx: sfx.enabled,
+      theme: d.videoTheme?.() || "", voice: narrator.provider || "", resumed: resumeBeat > 0,
+      ...(d.warmVoice !== undefined ? { warm_voice: d.warmVoice } : {}) } });
+  }
   const checked = new Map(Object.entries(resumeBeat ? resume.checks || {} : {}).map(([k, v]) => [Number(k), v]));
   // scene index -> the guess made before its reveal ({pick, right}; right is null for a free answer)
   const guessed = new Map();
@@ -149,6 +215,7 @@ export function runVideo(lesson, root, d) {
   }
 
   function showCaption(text, upto) {
+    if (capMode() !== "full") return; // off, or key terms (set per beat in paintCaptionMode)
     if (caption.dataset.text !== text) {
       caption.dataset.text = text;
       // "\u2060" is a spoken word that shows as nothing ("cap" of "cap F"): its slot keeps the timing
@@ -170,11 +237,17 @@ export function runVideo(lesson, root, d) {
     idx = i; resumeAt = i;
     const { si, bi, b } = flat[i];
     paintScrub();
-    savePos(i);
+    if (!keyMode) savePos(i); // a key-moments replay doesn't move where the lesson resumes
+    if (keyMode && !keyBeats.has(i)) { // the key moments: on to the next one, or the end
+      const nx = flat.findIndex((x, k) => k > i && keyBeats.has(k));
+      return nx < 0 ? end() : jump(nx, true);
+    }
+    if (!keyMode && loggedScene !== si) { loggedScene = si; logEv("scene", { scene: si }); } // reached, by playing or by a seek
     if (entered !== si) {
       const t = gsap.timeline({ paused: true });
       motion.enterScene(t, si, 0, { instant: si === 0 });
       entered = si;
+      hideSkip();
       caption.replaceChildren(); caption.dataset.text = "";
       await runTl(t);
       if (my !== token || !playing) return;
@@ -188,6 +261,8 @@ export function runVideo(lesson, root, d) {
     // so the answer is spoken the moment it's picked instead of after a fresh recording
     const ck = video.scenes[si].check;
     if (ck && flat[i + 3]?.si !== si) narrator.prefetch(checkLines(ck));
+    beatTeach = b.teach || "";
+    if (capMode() === "key") paintCaptionMode();
     const t = gsap.timeline({ paused: true });
     // the voice's word timings, or an estimate over the clip when it gave none (Qwen)
     const starts = spokenStarts(b.narration, timing);
@@ -201,31 +276,51 @@ export function runVideo(lesson, root, d) {
     if (my !== token || !playing) { resumeAt = i + 1; return; }
     resumeAt = i + 1;
     if (payoff && guessed.get(si) && !told.has(si)) { told.add(si); showGuess(guessed.get(si), predictOf(si)); }
+    if (payoff && !keyMode) offerSkip(si);
     await wait(payoff ? POST_REVEAL : 0.12);
     if (my !== token || !playing) return;
-    if (b.predict && !yt && !guessed.has(si) && !retry.has(si)) { // a replay after a missed check doesn't ask again
+    if (b.predict && !yt && !keyMode && !guessed.has(si) && !retry.has(si)) { // a replay after a missed check doesn't ask again
       const outcome = await askPredict(si, b.predict);
       if (outcome !== "continue" || !playing) return;
     }
-    const sceneEnds = flat[i + 1]?.si !== si;
+    if (flat[i + 1]?.si !== si && !(await afterScene(si, my))) return;
+    playFrom(i + 1);
+  }
+
+  // What follows a scene: its quick check, and at the end of a part, the break. False when the
+  // video shouldn't go on by itself (paused, replaying the key part, stopped at a break).
+  async function afterScene(si, my) {
+    hideSkip();
+    if (keyMode) return true;
     const check = video.scenes[si].check;
-    if (sceneEnds && check && yt) {
+    if (check && yt) {
       const outcome = await youtubeCheck(si);
-      if (outcome !== "continue" || !playing) return;
-    } else if (sceneEnds && check && retry.has(si)) {
+      if (outcome !== "continue" || !playing) return false;
+    } else if (check && retry.has(si)) {
       const second = await retry.get(si);
       retry.delete(si);
-      if (my !== token || !playing) return;
+      if (my !== token || !playing) return false;
       if (second) {
         const outcome = await askCheck(si, second, true);
-        if (outcome !== "continue" || !playing) return;
+        if (outcome !== "continue" || !playing) return false;
       }
-    } else if (sceneEnds && check && !checked.has(si)) {
+    } else if (check && !checked.has(si)) {
       const outcome = await askCheck(si, check);
-      if (outcome === "rewatch") return jump(keyPart(si), true);
-      if (outcome !== "continue" || !playing) return;
+      if (outcome === "rewatch") { jump(keyPart(si), true); return false; }
+      if (outcome !== "continue" || !playing) return false;
     }
-    playFrom(i + 1);
+    const next = video.scenes[si + 1];
+    if (!yt && next && partOf(si + 1) !== partOf(si) && my === token) {
+      const outcome = await partBreak(partOf(si), si);
+      if (outcome === "stop") {
+        const at = flat.findIndex((x) => x.si === si + 1);
+        pause(); savePos(at); resumeAt = at;
+        stage.append(stopNote(partOf(si + 1)));
+        return false;
+      }
+      if (outcome !== "continue" || !playing) return false;
+    }
+    return my === token;
   }
 
   // the voice reads `say` (pronunciation-fixed, same word count) and the caption shows narration
@@ -243,7 +338,9 @@ export function runVideo(lesson, root, d) {
   function play() {
     if (!started && resumeBeat) jump(resumeBeat, false); // first play of a lesson left partway: rebuild up to that beat
     overlay.hidden = true; finish.hidden = true; started = true; restart?.remove();
+    stage.querySelector(".part-stopped")?.remove();
     playing = true; finished = false;
+    logStart();
     paintPlay();
     // Safari only lets audio start inside a click: start the bed here (silent; it rises in the loop)
     if (musicOn && bgm.src && bgm.paused) { bgm.playbackRate = 0.9; bgm.play().catch(() => {}); }
@@ -252,17 +349,26 @@ export function runVideo(lesson, root, d) {
     else playFrom(resumeAt);
   }
   function pause() {
+    if (playing) logEv("pause", { scene: flat[idx]?.si, beat: idx });
     playing = false;
     paintPlay();
     tl?.pause(); narrator.pause();
   }
-  function toggle() { playing ? pause() : finished ? (finished = false, jump(0), play()) : play(); }
+  function toggle() { playing ? pause() : finished ? (finished = false, keyMode = false, jump(0), play()) : play(); }
+  // a jump the learner asked for (a rewind or a skip ahead), logged as a seek
+  function userJump(i) {
+    const to = Math.max(0, Math.min(flat.length - 1, i));
+    if (to !== idx) logEv("seek", { scene: flat[idx]?.si, beat: idx, data: { from: idx, to } });
+    jump(to);
+  }
 
   // Seek: rebuild the canvas as it stands just before beat i, without animating.
   function jump(i, keepPlaying = playing) {
     i = Math.max(0, Math.min(flat.length - 1, i));
     token++;
     closeCheck?.();
+    hideSkip();
+    stage.querySelector(".part-stopped")?.remove();
     narrator.stop();
     tl?.kill();
     motion.reset();
@@ -281,6 +387,7 @@ export function runVideo(lesson, root, d) {
     idx = resumeAt = i; speaking = false; finished = false;
     overlay.hidden = true; finish.hidden = true; started = true; restart?.remove();
     paintScrub();
+    beatTeach = target.b.teach || "";
     showCaption(target.b.narration, -1);
     playing = keepPlaying;
     paintPlay();
@@ -326,10 +433,14 @@ export function runVideo(lesson, root, d) {
   misread.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); closeMisread(); misreadBtn.focus(); } });
 
   function end() {
+    const wasKey = keyMode;
+    keyMode = false; stage.querySelector(".key-badge")?.remove();
+    if (!wasKey) logEv("end");
     playing = false; finished = true;
     paintPlay();
     finish.hidden = false;
     checkScore.textContent = checked.size ? `Quick checks: ${[...checked.values()].filter(Boolean).length} of ${checked.size} right` : "";
+    if (wasKey) return;
     savedBeat = 0; savePosition?.(0); // watched to the end: next time starts fresh
     markDone(lesson.id, "visualize");
   }
@@ -411,6 +522,7 @@ export function runVideo(lesson, root, d) {
       const done = (outcome) => { box.remove(); closeCheck = null; document.removeEventListener("keydown", keys, true); resolve(outcome); };
       const commit = (pick) => {
         guessed.set(si, pick == null ? null : { pick, right: free ? null : pick === p.answer });
+        logEv("predict", { scene: si, data: { right: pick == null || free ? null : pick === p.answer, skipped: pick == null } });
         done("continue");
       };
       let buttons = [], field = null, body;
@@ -487,6 +599,7 @@ export function runVideo(lesson, root, d) {
         const right = c === check.answer;
         if (!second) checked.set(si, right);
         record(si, right, second);
+        logEv("check", { scene: si, data: { right, first: !second } });
         // the second question is fetched (or written, for an older video) while the key part replays
         const again = !right && !second && !yt;
         for (const b of buttons) { b.disabled = true; if (b.dataset.value === check.answer) b.classList.add("correct"); else if (b.dataset.value === c) b.classList.add("wrong"); }
@@ -510,11 +623,184 @@ export function runVideo(lesson, root, d) {
     });
   }
 
+  // ---- skip-ahead: a learner who called the reveal and got the last check right on the first try
+  // already knows this; what's left of the scene (the second example, the mistake) is theirs to skip
+  // (the expertise reversal effect: help that novices need slows down those who don't)
+  function offerSkip(si) {
+    if (yt || skipBtn || guessed.get(si)?.right !== true || !video.scenes[si].check || checked.has(si)) return;
+    const before = video.scenes.slice(0, si).map((sc, k) => k).filter((k) => video.scenes[k].check).pop();
+    if (before != null && checked.get(before) !== true) return;
+    const last = flat.findLastIndex((x) => x.si === si);
+    if (last <= idx) return;
+    skipBtn = h("button", { class: "btn small stage-skip", onclick: () => {
+      logEv("skip", { scene: si, beat: idx });
+      hideSkip();
+      token++; narrator.stop(); tl?.kill(); speaking = false;
+      const my = token;
+      afterScene(si, my).then((go) => { if (go && my === token && playing) last + 1 < flat.length ? jump(last + 1, true) : end(); });
+    } }, "You've got this: skip to the check");
+    stage.append(skipBtn);
+  }
+  function hideSkip() { skipBtn?.remove(); skipBtn = null; }
+
+  // ---- the key moments: each concept's question and reveal, then the recap, for a quick review
+  function keyMoments() {
+    const keep = new Set();
+    video.scenes.forEach((sc, si) => {
+      if (sc.kind === "recap") flat.forEach((x, k) => { if (x.si === si) keep.add(k); });
+      if (sc.kind !== "concept") return;
+      const pay = sc.beats.findIndex((b) => (b.actions || []).some((a) => a.do === "payoff"));
+      const from = keyPart(si);
+      const to = flat.findIndex((x) => x.si === si && x.bi === Math.min(sc.beats.length - 1, (pay < 0 ? 0 : pay) + 1));
+      for (let k = from; k >= 0 && k <= to; k++) keep.add(k);
+    });
+    return keep;
+  }
+  function startKeyMoments() {
+    keyBeats = keyMoments();
+    if (!keyBeats.size) return;
+    keyMode = true; finish.hidden = true; finished = false;
+    stage.querySelector(".key-badge")?.remove();
+    stage.append(h("div", { class: "key-badge", role: "status" }, h("span", {}, "Key moments"),
+      h("button", { class: "linkish", onclick: () => { keyMode = false; stage.querySelector(".key-badge")?.remove(); } }, "Watch it all")));
+    jump(Math.min(...keyBeats), false);
+    play();
+  }
+
+  // ---- the break between parts: the part's key frames, a short cumulative quiz, one question to
+  // explain in their own words, then on or stop here. All of it optional; none of it blocks.
+  // (Segmenting: Rey et al. 2019; interpolated tests: Szpunar et al. 2013; self-explanation: Bisra et al. 2018)
+  const stills = new Map(); // scene index -> an <svg> of the picture right after its payoff
+
+  // the canvas just after a scene's payoff, built off screen the way a seek rebuilds it
+  async function still(si) {
+    if (stills.has(si)) return stills.get(si);
+    const sc = video.scenes[si];
+    const pay = sc.beats.findIndex((b) => (b.actions || []).some((a) => a.do === "payoff"));
+    const bi = Math.min(sc.beats.length, (pay < 0 ? sc.beats.length - 1 : pay) + 1);
+    const host = h("div", { class: "still-host", "aria-hidden": "true" });
+    player.append(host);
+    let svg = null;
+    try {
+      await new Promise((r) => requestAnimationFrame(r));
+      const m = new Motion(host, video);
+      const ff = buildFilm(m, video, timings, { until: { scene: si, beat: bi }, from: standsAlone(video, si) ? si : 0 });
+      m.seekQuietly(ff.tl, ff.tl.duration());
+      ff.tl.kill(); m.sync();
+      svg = m.svg.cloneNode(true);
+      m.destroy();
+    } catch { svg = null; }
+    host.remove();
+    stills.set(si, svg);
+    return svg;
+  }
+
+  function partBreak(part, lastScene) {
+    return new Promise((resolve) => {
+      logEv("break", { data: { part } });
+      const scenes = video.scenes.map((sc, k) => k).filter((k) => partOf(k) === part && video.scenes[k].kind === "concept");
+      const title = video.parts?.[part - 1]?.title || "";
+      const board = h("div", { class: "part-board" }, scenes.map((k) => {
+        const frame = h("div", { class: "still" });
+        still(k).then((svg) => { if (svg) frame.replaceChildren(svg); else frame.classList.add("none"); });
+        return h("figure", {}, frame, h("figcaption", {}, video.scenes[k].heading));
+      }));
+      // the quiz: each scene's other question (a new angle on what was just checked), plus one from
+      // an earlier part, at most three
+      const pool = scenes.filter((k) => video.scenes[k].check).map((k) => ({ si: k, ck: video.scenes[k].check.variant || video.scenes[k].check, variant: !!video.scenes[k].check.variant }));
+      const earlier = video.scenes.map((sc, k) => k).filter((k) => partOf(k) < part && video.scenes[k].check);
+      const qs = shuffle(pool).slice(0, earlier.length ? 2 : 3);
+      if (earlier.length) { const k = earlier[Math.floor(Math.random() * earlier.length)]; qs.push({ si: k, ck: video.scenes[k].check, variant: false, earlier: true }); }
+      const step = h("div", { class: "part-step" });
+      let qi = 0, right = 0;
+      const continueBtn = h("button", { class: "btn primary", onclick: () => done("continue") }, `Continue to part ${part + 1}`);
+      const stopBtn = h("button", { class: "btn ghost", onclick: () => done("stop") }, "Stop here for now");
+      const box = h("div", { class: "stage-check part-break", role: "dialog", "aria-label": `Break after part ${part}` },
+        h("div", { class: "check-card part-card" },
+          h("div", { class: "part-head" },
+            h("h3", {}, `Part ${part} of ${partCount} done`),
+            title ? h("p", { class: "part-title" }, title) : null),
+          board, step,
+          h("div", { class: "part-actions" }, continueBtn, stopBtn)));
+      function done(outcome) {
+        box.remove(); closeCheck = null; document.removeEventListener("keydown", keys, true); narrator.stop();
+        logEv(outcome === "stop" ? "stop" : outcome === "continue" ? "continue" : "leave", { data: { part } });
+        resolve(outcome);
+      }
+      function question() {
+        if (qi >= qs.length) return reflectStep();
+        const { si, ck, variant, earlier: old } = qs[qi];
+        const choices = shuffle(ck.choices);
+        const fb = h("div", { class: "feedback", "aria-live": "polite" });
+        let answered = false;
+        const buttons = choices.map((c, k) => h("button", { class: "choice", "data-value": c, onclick: () => pick(c) }, h("span", { class: "key" }, String.fromCharCode(65 + k)), rich(c)));
+        function pick(c) {
+          if (answered) return;
+          answered = true;
+          const ok = c === ck.answer;
+          right += ok;
+          record(si, ok, variant);
+          logEv("quiz", { scene: si, data: { right: ok, earlier: !!old } });
+          for (const b of buttons) { b.disabled = true; if (b.dataset.value === ck.answer) b.classList.add("correct"); else if (b.dataset.value === c) b.classList.add("wrong"); }
+          const next = h("button", { class: "btn", onclick: () => { qi++; question(); } }, qi + 1 < qs.length ? "Next question" : "Next");
+          fb.replaceChildren(h("div", { class: `fb ${ok ? "good" : "bad"}` }, h("strong", {}, ok ? "Right. " : "Not quite. "), rich(ck.explanation || "")), h("div", { class: "row gap" }, next));
+          next.focus({ preventScroll: true });
+          next.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        }
+        step.replaceChildren(
+          h("p", { class: "part-label" }, `Quick review · ${qi + 1} of ${qs.length}${old ? " · from earlier" : ""}`),
+          h("p", { class: "question" }, rich(ck.question)), h("div", { class: "choices" }, buttons), fb);
+        step._pick = (k) => buttons[k] && !answered && pick(buttons[k].dataset.value);
+        buttons[0]?.focus({ preventScroll: true });
+      }
+      function reflectStep() {
+        step._pick = null;
+        const score = qs.length ? h("p", { class: "part-score" }, `Review: ${right} of ${qs.length} right.`) : null;
+        const field = h("textarea", { class: "input", rows: 3, maxlength: "1000", "aria-label": "Your explanation", placeholder: "In your own words…" });
+        const fb = h("div", { class: "feedback", "aria-live": "polite" });
+        const send = h("button", { class: "btn", onclick: async () => {
+          if (!field.value.trim()) return field.focus();
+          send.disabled = true; send.textContent = "Checking…";
+          try {
+            const r = await api(`/api/lessons/${lesson.id}/parts/${part}/reflect`, { method: "POST", body: { answer: field.value } });
+            logEv("reflect", { data: { part, right: r.correct } });
+            fb.replaceChildren(h("div", { class: `fb ${r.correct ? "good" : "bad"}` }, h("strong", {}, r.correct ? "Yes. " : "Almost. "), r.feedback));
+            fb.scrollIntoView({ block: "nearest", behavior: "smooth" });
+            send.textContent = "Checked";
+          } catch (e) { fb.replaceChildren(h("p", { class: "muted small" }, `Couldn't check it: ${e.message}`)); send.disabled = false; send.textContent = "Check my answer"; }
+        } }, "Check my answer");
+        const prompt = h("p", { class: "question" }, "…");
+        step.replaceChildren(score || "", h("p", { class: "part-label" }, "Explain it"), prompt, field, h("div", { class: "row gap" }, send), fb);
+        api(`/api/lessons/${lesson.id}/parts/${part}`).then((r) => { prompt.replaceChildren(rich(r.prompt)); })
+          .catch(() => { prompt.textContent = "In a sentence or two, what was the key idea of this part, and why does it work?"; });
+        continueBtn.focus({ preventScroll: true });
+      }
+      function keys(e) {
+        if (e.target.closest("textarea, input")) return;
+        const k = "1234".indexOf(e.key) >= 0 ? "1234".indexOf(e.key) : "abcd".indexOf(e.key.toLowerCase());
+        if (k >= 0 && step._pick && e.key.length === 1) { e.preventDefault(); e.stopPropagation(); step._pick(k); }
+        else if (e.code === "Space") e.stopPropagation();
+      }
+      document.addEventListener("keydown", keys, true);
+      stage.append(box);
+      caption.replaceChildren(); caption.dataset.text = "";
+      closeCheck = () => done("closed");
+      question();
+    });
+  }
+
+  function stopNote(next) {
+    return h("div", { class: "part-stopped", role: "status" },
+      h("strong", {}, "Saved. A good place to stop."),
+      h("span", {}, `Next time this lesson opens at part ${next}.`),
+      h("button", { class: "btn primary small", onclick: () => play() }, `Go on to part ${next}`));
+  }
+
   const onKey = (e) => {
     if (e.target.closest("input, textarea, select")) return;
     if (e.code === "Space") { e.preventDefault(); toggle(); }
-    else if (e.key === "ArrowRight") jump(idx + 1);
-    else if (e.key === "ArrowLeft") jump(idx - 1);
+    else if (e.key === "ArrowRight") userJump(idx + 1);
+    else if (e.key === "ArrowLeft") userJump(idx - 1);
     else if (e.key.toLowerCase() === "f" && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); toggleFullscreen(); }
     else if (e.key === "Escape" && player.classList.contains("filled")) toggleFullscreen();
   };
@@ -526,6 +812,9 @@ export function runVideo(lesson, root, d) {
   entered = 0;
   paintScrub();
   return () => {
+    if (started && !finished) logEv("leave", { scene: flat[idx]?.si, beat: idx });
+    flushEv(); clearInterval(flushTimer); document.removeEventListener("visibilitychange", flushOnHide);
+    if (d.rate) narrator.rate = rateBefore;
     token++; playing = false; closeCheck?.(); narrator.stop(); tl?.kill(); motion.destroy();
     cancelAnimationFrame(musicRaf); bgm.pause(); bgm.removeAttribute("src"); bgm.load(); document.removeEventListener("keydown", onKey);
     document.removeEventListener("fullscreenchange", paintFs); document.removeEventListener("webkitfullscreenchange", paintFs);

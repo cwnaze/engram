@@ -34,7 +34,7 @@ DRAFTS = settings.data / "drafts"
 FPS = 30
 RATE = 48000  # audio sample rate of the mixed track
 # the themes web/util.js defines (THEMES there); an export renders in one of them
-THEMES = ("night", "paper", "chalkboard", "blueprint", "notebook", "studio")
+THEMES = ("night", "paper", "chalkboard", "blueprint", "notebook", "studio", "warm")
 CHECK_HOLD = 10.0  # seconds a quick check stays up before its answer is revealed
 REVEAL_TAIL = 1.2  # seconds the revealed answer stays up after the narrator finishes
 # An exported video plays this much faster than the film's own clock (picture, voice, captions and
@@ -477,7 +477,7 @@ def _plan_path(mp4: Path) -> Path:
 
 def export(lesson_id: str, provider: str | None = None, gender: str = "female", log=print,
            progress=lambda pct: None, *, output_root: Path | None = None, theme: str = "night",
-           sound_effects: bool = True, voicestudio_voice: str = "", music: bool = True) -> dict:
+           sound_effects: bool = True, voicestudio_voice: str = "", music: bool = False) -> dict:
     """Render the lesson to EXPORTS/<id>/<title>.mp4 (+ .srt captions, + a description with chapters)."""
     import numpy as np
     from playwright.sync_api import sync_playwright
@@ -709,7 +709,7 @@ def _fresh_render(lesson: Lesson) -> dict | None:
 
 
 def export_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, theme: str = "night",
-                   sound_effects: bool = True, voicestudio_voice: str = "", music: bool = True) -> Path:
+                   sound_effects: bool = True, voicestudio_voice: str = "", music: bool = False) -> Path:
     """Everything YouTube needs for a video and its shorts, in one ZIP: each one's MP4, thumbnail,
     captions and description, and an upload checklist. Renders that are already up to date are reused."""
     main = store.get(lesson_id)
@@ -769,7 +769,7 @@ def export_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, th
 
 
 def publish_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, theme: str = "night",
-                    sound_effects: bool = True, voicestudio_voice: str = "", music: bool = True) -> list[dict]:
+                    sound_effects: bool = True, voicestudio_voice: str = "", music: bool = False) -> list[dict]:
     """Render a YouTube video and its shorts that aren't posted yet (or one short, from its own page),
     make each one's thumbnail, put them on the upload queue in the schedule's next free slots, and
     upload them (engram/youtube.py). Renders that are up to date are reused."""
@@ -890,7 +890,7 @@ def unit_archive(plan_id: str) -> Path:
 
 
 def export_unit_videos(plan, voice: str, gender: str, job: dict, theme: str = "night", sound_effects: bool = True,
-                       voicestudio_voice: str = "", music: bool = True) -> None:
+                       voicestudio_voice: str = "", music: bool = False) -> None:
     archive = unit_archive(plan.id)
     archive.parent.mkdir(parents=True, exist_ok=True)
     count = len(plan.lessons)

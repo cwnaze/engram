@@ -122,6 +122,18 @@ class MotionScene(BaseModel):
     kind: Literal["hook", "concept", "recap", "short"] = "concept"
     beats: list[MotionBeat] = Field(min_length=1)
     check: Optional[SceneCheck] = None
+    # the ~5-6 minute part this scene belongs to (1-based; 0: not planned, engram/parts.py groups it)
+    part: int = 0
+    # a concept scene's natural wrong idea, stated so it sounds right: the scene shows it, then breaks it
+    misconception: str = ""
+
+
+class Part(BaseModel):
+    """A ~5-6 minute stretch of a video (2-3 concept scenes). The player stops after each part for a
+    short cumulative quiz, the part's key frames, and a self-explanation prompt."""
+    title: str = ""
+    prompt: str = ""  # the self-explanation question: "In a sentence or two, why does ...?"
+    rubric: str = ""  # what a good answer says, for the grader
 
 
 class Video(BaseModel):
@@ -130,6 +142,7 @@ class Video(BaseModel):
     scenes: list[MotionScene] = Field(min_length=1)
     # landscape: a 1920x1080 lesson video. vertical: a 1080x1920 short (YouTube Shorts, Reels)
     format: Literal["landscape", "vertical"] = "landscape"
+    parts: list[Part] = []  # by part number - 1 (see MotionScene.part)
 
     @property
     def frame(self) -> tuple[int, int]:

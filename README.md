@@ -32,7 +32,7 @@ A built-in demo lesson on heap insertion is ready to play right away.
 Videos default to **Night**: typeset-math serif on a near-black ground, lots of empty space, pastel
 concept colors (teal, gold, coral, lavender) with a soft glow on what's in focus, and past material
 fading to a gray ghost instead of vanishing. Short italic **captions** sit under the picture with
-their key words in color. Six themes (Night, Paper, Chalkboard, Blueprint, Notebook, Studio) each come in a
+their key words in color. Seven themes (Night, Paper, Chalkboard, Blueprint, Notebook, Studio, and Warm, an experiment) each come in a
 light and a dark mode: pick the theme in the sidebar and flip it with the sun/moon button beside it (each theme
 remembers its own mode). The YouTube export renders in whichever theme and mode you're watching.
 
@@ -44,6 +44,33 @@ a pop on the payoff, and in a YouTube video's quick checks a tick-down and a chi
 They play at full level in pauses and duck under the narration to a subtle pointer at the visual
 it's describing. **♪ Sounds / ♪ Off** in the player turns them off; the export follows the same
 setting.
+
+## Built for attention and memory
+
+Each choice here follows the research collected in issue #4, and the stats below exist to check it:
+
+- **Parts.** A long video comes in parts of about five or six minutes (2-3 concept scenes; older videos
+  are grouped by their spoken words, `engram/parts.py`). After each part the player stops for a break:
+  the part's key frames as stills, a short review (each scene's other question plus one from an earlier
+  part, all becoming practice cards), a one-question **self-explanation** graded against the part's
+  rubric, then **Continue** or **Stop here** (it resumes at the next part). Everything at the break is
+  optional.
+- **Misconceptions.** Every concept scene names the wrong idea a beginner holds, offers it among the
+  guesses, and shows it breaking on screen; the verifier fails a scene without one.
+- **Quiet by default.** Background music is off unless turned on (live and in exports); the repetitive
+  sounds (the camera swoosh, ticks, bells) are spaced out, and sounds tied to an event stay.
+  Captions under the picture are **off** by default, with **Key terms** (what the beat teaches) and
+  **Full** as options; with the voice off they're always full.
+- **Speed** goes up to 2×, and reps and practice-exam sessions offer **Rewatch at 2× first** for their
+  lessons (that one viewing only).
+- **Skip-ahead.** A learner who called the reveal and got the last check right on the first try can skip
+  the rest of the scene to its check. **Replay the key moments** (on the finish screen) plays each
+  concept's question and reveal, then the recap.
+- **Video stats** (under the player) show, per scene, how many viewings reached it, pauses, rewinds,
+  first-try guesses and checks, and recall of those checks' cards a day or more later; then the same by
+  setting (music, captions, theme, speed, voice, a warmer ElevenLabs read), so those choices are made on
+  what learners remember. Events are kept in `data/engram.db` (`engram/watch.py`); the debrief session
+  shows the learner's self-explanations.
 
 ## How the videos are made
 

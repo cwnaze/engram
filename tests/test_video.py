@@ -7,7 +7,7 @@ GOOD = {
         {"heading": "Hook", "kind": "hook", "beats": [
             {"narration": "What comes out first?", "teach": "the question",
              "actions": [{"do": "add", "at": "What comes", "obj": {"type": "title", "id": "q", "x": 960, "y": 500, "text": "first?", "color": "c1"}}]}]},
-        {"heading": "Insert", "kind": "concept", "beats": [
+        {"heading": "Insert", "kind": "concept", "misconception": "the newest key sits at the top", "beats": [
             {"narration": "Which number sits at the top?", "teach": "where the minimum is",
              "actions": [{"do": "add", "at": "Which number", "obj": {"type": "caption", "id": "cap", "x": 960, "y": 900, "text": "where is the smallest?"}}],
              "predict": {"prompt": "Where does the smallest key sit?", "choices": ["at the root", "at a leaf"], "answer": "at the root"}},
@@ -25,6 +25,12 @@ GOOD = {
 
 def test_good_storyboard_passes_static_checks():
     assert static_check(Video.model_validate(GOOD)) == []
+
+
+def test_a_concept_scene_needs_its_misconception():
+    bare = Video.model_validate(GOOD)
+    bare.scenes[1].misconception = ""
+    assert any("misconception" in f for f in static_check(bare))
 
 
 def test_static_check_catches_rule_breaks():

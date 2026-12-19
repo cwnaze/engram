@@ -24,7 +24,7 @@ from pydantic import ValidationError
 from . import llm
 from .config import settings
 from .lessons import _ask_json, _norm_words
-from .schema import Lesson, MotionBeat, MotionScene, SceneCheck, Video
+from .schema import Lesson, MotionBeat, MotionScene, Part, SceneCheck, Video
 from .writing import WRITING
 
 FILM = settings.data / "film"
@@ -135,6 +135,10 @@ Depth (the whole video runs 14-18 minutes, about 2,100-2,700 spoken words; take 
   example with real numbers, every step shown on screen and said out loud -> a second example that
   varies the case, or a common mistake and why it's wrong.
 - Before a new concept, say in one sentence how it connects to the one before.
+- The concept scenes come in PARTS of 2-3 scenes, about five or six minutes each (the plan gives each
+  scene's "part"). The player stops between parts for a short quiz and a break, so a part's first
+  scene opens by reconnecting in one sentence ("we just saw ...; now ..."), and a part's last scene
+  ends on a settled result, not a cliffhanger.
 - The last scene is a RECAP (kind "recap") that replays the key transforms in quick succession:
   camera {scene: n} back to earlier scenes, focus and payoff on the objects that mattered.
 - The picture stays alive, but what matters gets room to breathe. Narration runs ~150 words/min;
@@ -160,7 +164,10 @@ Story (teach it as a discovery, the way the best math explainers do)
   ("if you guessed ..., that's the natural first thought, but ...").
 - Show why, not just that. When a rule or formula appears, the picture shows the reason it holds
   (the area that matches, the step that cancels), so the viewer could rebuild it.
-- Name the natural wrong guess, try it on screen, and show where it breaks; then fix it.
+- Every concept scene confronts its MISCONCEPTION (the plan gives it: the wrong idea a beginner
+  actually holds, stated so it sounds right). It is one of the predict choices, the picture tries it
+  plausibly on screen, and the scene shows exactly where it breaks before fixing it. Learners can't
+  feel the difference between a smooth video and one that breaks their wrong idea, so it is required.
 - The narration points at the picture ("watch the second term", "notice the gap closing") instead
   of reading equations aloud symbol by symbol.
 - Close the loop: the hook's question comes back near the end and is answered with what was built.
@@ -261,6 +268,8 @@ Each concept scene ends with a "check": one multiple-choice question about what 
 (test understanding, not wording), 3-4 choices with real misconceptions as distractors, "answer"
 = exact text of the right choice, "explanation" = two or three sentences that say why, in plain
 words. Hook and recap have no check.
+Each concept scene carries its plan's "misconception" (copy it as given, or sharpen it), and its
+predict choices include it.
 The check also carries "variant": a second question on the same idea from another angle (other
 numbers, another case, the idea run backward), same fields, asked only if the learner misses the
 first one, so it must not be answerable by remembering the first question's answer.
@@ -270,7 +279,7 @@ explanation with math as inline LaTeX in $…$ (e.g. "$A\\mathbf{x} = \\lambda\\
 
 OUTPUT: one JSON object and nothing else:
 {"palette": {"c1": "<concept>", "c2": "...", ...},
- "scenes": [{"heading": str, "kind": "hook"|"concept"|"recap",
+ "scenes": [{"heading": str, "kind": "hook"|"concept"|"recap", "misconception": str,
              "beats": [{"narration": str, "teach": str, "actions": [...],
                         "predict"?: {"prompt": str, "choices": [str], "answer": str}}],
              "check": {"question": str, "choices": [str], "answer": str, "explanation": str,
@@ -334,6 +343,8 @@ order, every frame labeled with its time and beat. Report only real, visible pro
 - the picture not showing what the narration says at that point
 - a cluttered or unbalanced composition, or a finished diagram appearing all at once
 - stretches that look like a static slideshow
+- a concept scene that never shows its misconception (each scene's misconception is listed)
+  being tried and breaking on screen: that is "major"
 - where attention would drift: every scene built with the same grammar (build, focus, payoff), one
   shot scale throughout (the camera never pushes in on a detail or pulls back to the whole), every
   move the same size and speed, or color on everything so the accent marks nothing
@@ -353,7 +364,13 @@ You plan an educational motion-graphics video (14-18 minutes, about 2,100-2,700 
 teaches a student everything in their note. Plan the scenes in order: scene 1 is a short hook, the
 last is a recap, and between them 8-14 concept scenes of 60-150 seconds each. Cover every idea in
 the note. For each concept scene give the plain-words intuition, the fully worked example (real
-numbers, the steps it walks through), and the second example or common mistake. Tell it as a
+numbers, the steps it walks through), and the second example, and its "misconception": the wrong
+idea a beginner actually holds about it, stated so it sounds right, which the scene will try on
+screen and break. Group the concept scenes into PARTS of 2-3 scenes, about five or six minutes each
+(give each scene its "part", 1, 2, 3, ...; the hook is in part 1 and the recap in the last), and
+for each part write "parts": a short title, a self-explanation "prompt" ("In a sentence or two, why
+does ...?", one question on the part's central why, answerable in two sentences), and a "rubric"
+(what a good answer must say, in one or two sentences). Tell it as a
 discovery: each concept scene opens on a question or small puzzle the viewer can feel ("question"),
 reaches the idea through a concrete case before any definition, and names it only once the viewer
 has seen why it's needed. The hook poses the video's big question; the recap answers it. Also pick
@@ -373,8 +390,10 @@ Keep every field short (a phrase or one sentence); the plan is a brief, the stor
 Reply with one JSON object and nothing else:
 {"palette": {"c1": "<concept>", ...},
  "terms": [{"term": str, "scene": int, "explain": str}],
- "scenes": [{"heading": str, "kind": "hook"|"concept"|"recap", "seconds": int, "question": str, "teaches": str,
-             "explains_first": [str], "intuition": str, "example": str, "second": str}]}
+ "parts": [{"title": str, "prompt": str, "rubric": str}],
+ "scenes": [{"heading": str, "kind": "hook"|"concept"|"recap", "part": int, "seconds": int, "question": str,
+             "teaches": str, "misconception": str, "explains_first": [str], "intuition": str, "example": str,
+             "second": str}]}
 Use American English.""" + "\n\n" + WRITING
 
 BATCH = 2  # concept scenes per storyboard call: a 15-minute video in one reply runs past the time and length limits
@@ -477,7 +496,18 @@ def storyboard(note_name: str, body: str, lesson: Lesson, context: str = "", log
         i += len(part)
         if keep:
             keep.write_text(json.dumps({"outline": outline, "scenes": [s.model_dump(exclude_none=True) for s in scenes]}, ensure_ascii=False), encoding="utf-8")
-    video = Video(palette=palette, scenes=scenes)
+    for sc, planned in zip(scenes, plan):
+        # the plan's part and misconception, where the storyboard didn't carry them
+        if isinstance(planned, dict):
+            if not sc.part and str(planned.get("part", "")).isdigit():
+                sc.part = int(planned["part"])
+            if sc.kind == "concept" and not sc.misconception:
+                sc.misconception = str(planned.get("misconception") or "")
+    parts = [Part.model_validate(p) for p in outline.get("parts") or [] if isinstance(p, dict)]
+    video = Video(palette=palette, scenes=scenes, parts=parts)
+    from .parts import fill
+
+    fill(video)
     if keep:
         keep.unlink(missing_ok=True)  # the finished storyboard is saved by make_video from here on
     return video
@@ -725,14 +755,23 @@ def apply_patch(video: Video, patch: dict) -> Video:
     scenes = patch.get("scenes") if isinstance(patch, dict) else None
     if not isinstance(scenes, list) or not scenes:
         raise llm.LLMError("the repair changed no scenes")
+    def keep(new: MotionScene, old: MotionScene) -> MotionScene:
+        # a repair rewrites a scene's beats; its part and misconception stay unless it changes them
+        new.part = new.part or old.part
+        new.misconception = new.misconception or old.misconception
+        return new
+
     if all("index" not in s for s in scenes) and len(scenes) == len(video.scenes):
-        return Video.model_validate({"palette": patch.get("palette") or video.palette, "scenes": scenes})
+        whole = Video.model_validate({"palette": patch.get("palette") or video.palette, "scenes": scenes,
+                                      "parts": [p.model_dump() for p in video.parts], "format": video.format})
+        whole.scenes = [keep(n, o) for n, o in zip(whole.scenes, video.scenes)]
+        return whole
     out = video.model_copy(deep=True)
     for s in scenes:
         i = int(s.get("index", 0)) - 1
         if not 0 <= i < len(out.scenes):
             raise llm.LLMError(f"the repair named scene {i + 1}, but the storyboard has {len(out.scenes)}")
-        out.scenes[i] = MotionScene.model_validate({k: v for k, v in s.items() if k != "index"})
+        out.scenes[i] = keep(MotionScene.model_validate({k: v for k, v in s.items() if k != "index"}), out.scenes[i])
     if isinstance(patch.get("palette"), dict) and patch["palette"]:
         out.palette = patch["palette"]
     return out
@@ -1139,6 +1178,10 @@ def static_check(video: Video) -> list[str]:
             fails.append(f"Scene {si} ({sc.heading}) has {payoffs} payoffs; a concept scene has exactly one.")
         if sc.kind == "concept" and not sc.check:
             fails.append(f"Scene {si} ({sc.heading}) needs a check question.")
+        if sc.kind == "concept" and not sc.misconception.strip():
+            fails.append(f"Scene {si} ({sc.heading}) has no \"misconception\": give it the wrong idea a beginner "
+                         f"holds about it (stated so it sounds right), offer it among the predict choices, and "
+                         f"show it tried on screen and breaking before the fix.")
         if sc.check and sc.check.answer not in sc.check.choices:
             fails.append(f"Scene {si} check: the answer isn't one of the choices.")
         if sc.check and sc.check.variant and sc.check.variant.answer not in sc.check.variant.choices:
@@ -1554,7 +1597,10 @@ def verify(video: Video, film: dict) -> tuple[list[str], str]:
 
 def review(video: Video, film: dict, table: str) -> list[str]:
     """Claude looks at the contact sheets for the problems pixels-and-timestamps can't catch."""
-    prompt = f"Beat-by-beat table:\n{table}\n\nContact sheets, one per scene, in order:\n" + "\n".join(film["sheets"])
+    wrong = "\n".join(f"Scene {si} ({sc.heading}): {sc.misconception}" for si, sc in enumerate(video.scenes, 1)
+                      if sc.kind == "concept" and sc.misconception)
+    prompt = (f"Beat-by-beat table:\n{table}\n\n" + (f"Each concept scene's misconception:\n{wrong}\n\n" if wrong else "")
+              + "Contact sheets, one per scene, in order:\n" + "\n".join(film["sheets"]))
     data = llm.complete_json_with_images(REVIEW_SYSTEM, prompt, film["sheets"])
     out = []
     for i in data.get("issues", []) if isinstance(data, dict) else []:

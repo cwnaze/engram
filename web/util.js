@@ -109,6 +109,7 @@ export const THEMES = {
   blueprint: { name: "Blueprint", mode: "dark" },
   notebook: { name: "Notebook", mode: "light" },
   studio: { name: "Studio", mode: "light" },
+  warm: { name: "Warm", mode: "light" },
 };
 
 // Put a theme on the page: data-vtheme picks the colors, data-theme light or dark. A theme is a key

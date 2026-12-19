@@ -408,7 +408,8 @@ function exportVoice() {
 }
 
 // the player's speeds, with the exported video's own among them
-function speeds() { return [...new Set([0.8, 1, voiceSpeed(), 1.15, 1.3, 1.5])].sort((a, b) => a - b); }
+// up to 2x: 1.5x and 2x cost nothing on tests a week later (Murphy et al. 2022), though 1x stays the default
+function speeds() { return [...new Set([0.8, 1, voiceSpeed(), 1.15, 1.3, 1.5, 1.75, 2])].sort((a, b) => a - b); }
 // the narrator's own pace: ElevenLabs reads naturally at 1x, the other voices play a little faster
 function voiceSpeed(p = narrator.provider) { return state.status.video_speeds?.[p] || state.status.video_speed || 1; }
 
@@ -1554,7 +1555,7 @@ function exportControls(id, unit, hasVideo) {
     starting = true;
     refresh();
     try {
-      const result = await api(base + (unit ? "/export/youtube" : "/export"), { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") !== "0", ...exportVoice() } });
+      const result = await api(base + (unit ? "/export/youtube" : "/export"), { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") === "1", ...exportVoice() } });
       jobSeen.set(result.job, "running");
       await watchJobs();
     } catch (e) { toast(e.message); }
@@ -1749,13 +1750,13 @@ async function viewStudio(lesson) {
   // render: the MP4, played here from the file itself before it's downloaded
   const renderBtn = h("button", { class: "btn primary", onclick: async () => {
     renderBtn.disabled = true;
-    try { const r = await api(`/api/lessons/${id}/export`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") !== "0", ...exportVoice() } }); toast(`Rendering with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
+    try { const r = await api(`/api/lessons/${id}/export`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") === "1", ...exportVoice() } }); toast(`Rendering with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
     catch (e) { toast(e.message, 5000); renderBtn.disabled = false; }
   } }, "Render the MP4");
   // the video, its shorts, thumbnails, captions and descriptions: one ZIP ready to upload
   const everythingBtn = isShort ? null : h("button", { class: "btn", onclick: async () => {
     everythingBtn.disabled = true;
-    try { const r = await api(`/api/lessons/${id}/export/everything`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") !== "0", ...exportVoice() } }); toast(`Exporting everything with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
+    try { const r = await api(`/api/lessons/${id}/export/everything`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") === "1", ...exportVoice() } }); toast(`Exporting everything with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
     catch (e) { toast(e.message, 5000); everythingBtn.disabled = false; }
   } }, "Export everything for YouTube");
   // publish: render what isn't yet, then upload each to the channel in its slot on the schedule
@@ -1765,7 +1766,7 @@ async function viewStudio(lesson) {
   const unposted = () => postIds.filter((x) => (x === id || state.lessons.find((l) => l.id === x)) && !posts.some((p) => p.lesson_id === x && p.status !== "error"));
   const publishBtn = h("button", { class: "btn", onclick: async () => {
     publishBtn.disabled = true;
-    try { const r = await api(`/api/lessons/${id}/publish`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") !== "0", ...exportVoice() } }); toast(`Publishing with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
+    try { const r = await api(`/api/lessons/${id}/publish`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") === "1", ...exportVoice() } }); toast(`Publishing with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
     catch (e) { toast(e.message, 5000); publishBtn.disabled = false; }
   } }, "Publish to YouTube");
   let files = await api(`/api/lessons/${id}/exports`).catch(() => []);
@@ -1921,9 +1922,60 @@ async function viewLesson(id, phase, unit = null) {
     const resume = await api(`/api/lessons/${id}/position`).catch(() => null);
     if (location.hash.split("/")[2] !== id) return; // the learner left while it loaded
     const savePosition = (beat, checks) => api(`/api/lessons/${id}/position`, { method: "PUT", body: { beat, checks } }).catch(() => {});
-    cleanup = runVideo(lesson, body, { h, rich, shuffle, stripMd, narrator, speeds, onFinish: next("guided"), markDone, safeSet, VOICE_NAMES, videoTheme, setVideoTheme, onTheme: route, resume, savePosition });
+    // "rewatch at 2x" from a study session: this viewing only
+    let rate = 0;
+    try { rate = Number(sessionStorage.getItem(`engram.rate-once.${id}`)) || 0; sessionStorage.removeItem(`engram.rate-once.${id}`); } catch {}
+    const stop = runVideo(lesson, body, { h, rich, shuffle, stripMd, narrator, speeds, onFinish: next("guided"), markDone, safeSet, VOICE_NAMES, videoTheme, setVideoTheme, onTheme: route, resume, savePosition, rate,
+      warmVoice: narrator.provider === "elevenlabs" ? !!state.status?.warm_voice : undefined });
+    const stats = videoStats(lesson);
+    body.append(stats.el);
+    cleanup = () => { stop(); stats.stop(); };
   }
   else cleanup = runVisualize(lesson, body, next("guided"));
+}
+
+// How the video has been watched (engram/watch.py): who got how far, where they paused and rewound,
+// how guesses and first-try checks went, and how those checks were recalled later; then the same
+// split by the settings each viewing ran with, so music, captions, theme, speed and voice can be
+// compared on what learners remember rather than on how the video feels.
+const SETTING_NAMES = { music: "Music", captions: "Captions", theme: "Theme", rate: "Speed", voice: "Voice", warm_voice: "Warmer read", sfx: "Sound effects" };
+function videoStats(lesson) {
+  const pct = (v) => (v == null ? "–" : `${Math.round(v * 100)}%`);
+  const body = h("div", { class: "stats-body" }, h("p", { class: "muted small" }, "Loading…"));
+  const el = h("details", { class: "video-stats panel", ontoggle: (e) => { if (e.target.open) load(); } },
+    h("summary", {}, h("span", {}, "Video stats"), h("span", { class: "fold-chevron", "aria-hidden": "true" })), body);
+  let alive = true;
+  async function load() {
+    let st;
+    try { st = await api(`/api/lessons/${lesson.id}/stats`); } catch (e) { body.replaceChildren(h("p", { class: "error-text" }, e.message)); return; }
+    if (!alive) return;
+    if (!st.sessions) return body.replaceChildren(h("p", { class: "muted small" }, "No viewings logged yet. Stats start with the next time the video plays."));
+    const n = st.sessions;
+    const cell = (v, count) => h("td", { class: "num", title: count != null ? `${count} answered` : null }, count === 0 ? "–" : pct(v));
+    body.replaceChildren(
+      h("p", { class: "stats-line" }, `${n} viewing${n === 1 ? "" : "s"} · ${st.finished} finished`,
+        st.breaks.reached ? ` · at breaks: ${st.breaks.continued} went on, ${st.breaks.stopped} stopped` : "",
+        st.quiz != null ? ` · break reviews ${pct(st.quiz)} right` : ""),
+      h("div", { class: "stats-scroll" }, h("table", { class: "stats-table" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Scene"), h("th", {}, "Reached"), h("th", { class: "num" }, "Pauses"), h("th", { class: "num" }, "Rewinds"),
+          h("th", { class: "num", title: "Guesses before the reveal that were right" }, "Guess"),
+          h("th", { class: "num", title: "Quick checks right on the first try" }, "First try"),
+          h("th", { class: "num", title: "Reviews of the check's card later, graded Good or Easy" }, "Later recall"))),
+        h("tbody", {}, st.scenes.map((r, i) => h("tr", { class: i && r.part !== st.scenes[i - 1].part ? "part-row" : "" },
+          h("th", { scope: "row" }, h("span", { class: "muted" }, `${i + 1} `), r.heading),
+          h("td", {}, h("span", { class: "bar" }, h("i", { style: `width:${Math.round((r.reached / n) * 100)}%` })), h("span", { class: "num" }, ` ${r.reached}`)),
+          h("td", { class: "num" }, String(r.pauses)), h("td", { class: "num" }, String(r.rewinds)),
+          cell(r.predict, r.predicts), cell(r.check, r.checks), cell(r.recall, r.recalls)))))),
+      Object.keys(st.settings).length ? h("div", { class: "stats-split" },
+        h("h4", {}, "By setting"),
+        h("p", { class: "muted small" }, "Compare on first-try checks and finishing, not on how a version feels. Small groups say little: wait for a few viewings each."),
+        h("div", { class: "stats-scroll" }, h("table", { class: "stats-table" },
+          h("thead", {}, h("tr", {}, h("th", {}, "Setting"), h("th", {}, "Value"), h("th", { class: "num" }, "Viewings"), h("th", { class: "num" }, "Finished"), h("th", { class: "num" }, "First try"))),
+          h("tbody", {}, Object.entries(st.settings).flatMap(([k, rows]) => rows.map((r, j) => h("tr", { class: j === 0 ? "part-row" : "" },
+            h("th", { scope: "row" }, j === 0 ? SETTING_NAMES[k] || k : ""), h("td", {}, VOICE_NAMES[r.value]?.split(" (")[0] || r.value),
+            h("td", { class: "num" }, String(r.sessions)), h("td", { class: "num" }, pct(r.finished)), cell(r.check, r.checks)))))))) : null);
+  }
+  return { el, stop: () => { alive = false; } };
 }
 
 // The video tab of a lesson made with questions only: make the video now (it runs in the background
@@ -2718,15 +2770,23 @@ async function viewSession(planId, sid) {
           h("a", { class: `btn small ${p.key === next ? "primary" : "ghost"}${l.done.includes(p.key) ? " done" : ""}`, href: `#/lesson/${l.lesson_id}/${p.key}${unit ? `/in/${planId}/${sid}` : ""}` }, l.done.includes(p.key) ? `✓ ${p.label}` : p.label))));
     })));
   } else if (s.phase === "reps") {
+    body.append(rewatchFast(lessonsFor(), unit ? `/in/${planId}/${sid}` : ""));
     const cards = await api(`/api/review?plan=${planId}&session=${sid}`);
-    if (!cards.length) body.replaceChildren(h("div", { class: "panel" }, h("p", {}, "Nothing is due for these lessons right now. That's a good sign."), h("div", { class: "row gap" }, markDoneBtn.cloneNode(true))));
-    else cleanup = runPractice(body, { cards, title: `${cards.length} cards due`, onDone: () => markDoneBtn.click() });
+    const deck = h("div", {});
+    body.append(deck);
+    if (!cards.length) deck.replaceChildren(h("div", { class: "panel" }, h("p", {}, "Nothing is due for these lessons right now. That's a good sign."), h("div", { class: "row gap" }, markDoneBtn.cloneNode(true))));
+    else cleanup = runPractice(deck, { cards, title: `${cards.length} cards due`, onDone: () => markDoneBtn.click() });
   } else if (s.phase === "exam") {
     if (!s.exam_id) body.replaceChildren(h("div", { class: "panel" }, h("p", {}, unit
       ? (plan.building ? "The unit test is still being written. Check back in a few minutes." : "The unit test isn't written yet. Write it from the unit page.")
       : "No practice exam is attached to this session yet. Run /study-plan again (or `engram.sh exam import`) to add one."),
       unit ? h("a", { class: "btn", href: `#/plan/${planId}` }, "Back to the unit") : null));
-    else return viewExam(s.exam_id, "", { planId, sid, root: body });
+    else {
+      const rewatch = rewatchFast(plan.lessons.filter((l) => l.status === "ready"), "");
+      const root = h("div", {});
+      body.replaceChildren(rewatch, root);
+      return viewExam(s.exam_id, "", { planId, sid, root });
+    }
   } else if (s.phase === "debrief") {
     const examSession = plan.sessions.find((x) => x.phase === "exam" && x.exam_id);
     const attempts = examSession ? await api(`/api/exams/${examSession.exam_id}/attempts`) : [];
@@ -2736,14 +2796,35 @@ async function viewSession(planId, sid) {
         examSession ? h("a", { class: "btn primary", href: `#/exam/${examSession.exam_id}` }, "Open the practice exam") : null));
     } else {
       const last = attempts[0];
+      const mine = await api(`/api/plans/${planId}/reflections`).catch(() => []);
       body.replaceChildren(h("div", { class: "debrief" },
         h("p", {}, `Your last practice exam: `, h("strong", {}, `${last.score} / ${last.total}`), ` (${Math.round((last.score / last.total) * 100)}%).`),
         topicTable(last.results, index),
         h("div", { class: "row gap" },
           h("a", { class: "btn", href: `#/exam/${examSession.exam_id}/results` }, "Review every question"),
-          h("a", { class: "btn primary", href: `#/review` }, "Do due reviews"))));
+          h("a", { class: "btn primary", href: `#/review` }, "Do due reviews")),
+        mine.length ? h("section", { class: "explained" },
+          h("h3", {}, "What you explained at the breaks"),
+          h("p", { class: "muted small" }, "Your own words after each part of the videos. Read the ones marked to revisit out loud, then fix them."),
+          h("ul", { class: "explained-list" }, mine.map((r) => h("li", { class: r.correct ? "" : "revisit" },
+            h("p", { class: "explained-q" }, h("span", { class: "muted small" }, `${r.title} · part ${r.part}`), rich(r.prompt || "")),
+            h("blockquote", {}, r.answer),
+            h("p", { class: "explained-fb" }, h("strong", {}, r.correct ? "Got it. " : "Revisit. "), r.feedback))))) : null));
     }
   }
+}
+
+// Watching a lesson again quickly before reps or an exam: at 2x a second viewing costs half the time
+// and loses nothing for most learners (Murphy et al. 2022; older adults did lose some, so it's offered, not set)
+function rewatchFast(lessons, tail) {
+  const ready = lessons.filter((l) => l.lesson_id && l.has_video && l.status === "ready");
+  if (!ready.length) return h("span");
+  return h("details", { class: "rewatch panel" },
+    h("summary", {}, h("span", {}, `Rewatch at 2× first (${ready.length} video${ready.length === 1 ? "" : "s"})`), h("span", { class: "fold-chevron", "aria-hidden": "true" })),
+    h("p", { class: "muted small" }, "A second, fast viewing right before you practice. It plays at 2× this once; your usual speed stays as it is."),
+    h("ul", { class: "rewatch-list" }, ready.map((l) => h("li", {},
+      h("a", { href: `#/lesson/${l.lesson_id}/visualize${tail}`, onclick: () => { try { sessionStorage.setItem(`engram.rate-once.${l.lesson_id}`, "2"); } catch {} } },
+        l.section || l.note), h("span", { class: "muted small" }, l.note)))));
 }
 
 function topicTable(results, lessonIndex) {
