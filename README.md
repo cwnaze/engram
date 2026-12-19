@@ -36,6 +36,14 @@ their key words in color. Seven themes (Night, Paper, Chalkboard, Blueprint, Not
 light and a dark mode: pick the theme in the sidebar and flip it with the sun/moon button beside it (each theme
 remembers its own mode). The YouTube export renders in whichever theme and mode you're watching.
 
+Videos **show the thing, not its name**: when the narration names something concrete (a clock, money,
+a lock, a server, a person), the storyboard draws it as an icon from the [Lucide](https://lucide.dev)
+set (ISC license, bundled in `web/icons.js`; `python -m engram.icons build <lucide-static>` refreshes
+it), and the picture brings its own motion and sound: a clock's hands sweep as it ticks, a coin drops,
+a lock clicks, a bell rings. An icon can flip into another as the thing changes (a lock opening).
+Changing values and labels flip like a split-flap display (an array value rolls up as it rises and
+down as it falls) instead of fading.
+
 Videos also have **sound effects**, recordings from the [Wyzowl SFX Kit](https://github.com/wyzowl/sfx-kit)
 (CC0: free for anything, no credit required) kept in `assets/sfx/`, chosen by what's happening on screen:
 a soft whoosh on scene changes and camera moves, a swish as something moves or rearranges (a zip in or

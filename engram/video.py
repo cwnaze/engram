@@ -21,7 +21,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from . import llm
+from . import icons, llm
 from .config import settings
 from .lessons import _ask_json, _norm_words
 from .schema import Lesson, MotionBeat, MotionScene, Part, SceneCheck, Video
@@ -47,6 +47,11 @@ shows earlier objects by visiting their scenes with camera {scene: n}.
 OBJECTS (created with {"do": "add", "obj": {...}} or several at once, staggered, with "objs": [...]):
 - node   {type, id, x, y, label, r?=58, color?, tag?}          circle with a label; tag = small label under it
 - box    {type, id, x, y, w?=170, h?=120, label, color?, tag?} rounded box
+- icon   {type, id, x, y, icon, size?=180, label?, color?}    a picture of a real thing: a line drawing from the
+         Lucide icon set, by its lucide.dev name ("clock", "coins", "lock", "server", "user", "book-open").
+         label is its name, small under it (leave it off when the picture says it plainly). Some pictures
+         move as they arrive (a clock's hands sweep round, a bell rings, an hourglass turns over, a gear
+         turns), and each brings its own sound (a clock ticks, a coin drops, a lock clicks, a page turns).
 - text   {type, id, x, y, text, size?: S|M|L|XL, color?}       a key term or label, at most 5 words
 - caption {type, id, x, y, text, size?: S|M, color?, accent?}  one quiet italic line under or beside
          the picture, at most 12 words, lowercase like a margin note ("regions that share a border
@@ -89,9 +94,12 @@ beat's narration, and fires on the first word of that phrase; optional "offset" 
                                            code id it carries the WHOLE thing, layout intact (x, y = its new
                                            center). This is how objects come along into a new scene.
 - swap     {a, b} | {array, i, j}          two objects (or two array values) trade places on arcs
-- set      {array, i, value}               an array value changes in place (also how a value is written
+- set      {array, i, value}               an array value flips to its new one like a split-flap display
+                                           (rolling up for a rise, down for a fall; also how a value is written
                                            into an empty slot: give the array "" for empty slots, then set)
-- morph    {id, label?, text?, color?, tag?, w?, h?, r?, x?, y?}   the object turns into its new role
+- morph    {id, label?, text?, color?, tag?, w?, h?, r?, x?, y?, icon?}   the object turns into its new role
+                                           (labels and text flip over to the new words; an icon given a new
+                                           "icon" flips over into that picture: "lock" -> "lock-open")
 - relayout {id, root}                      a tree restructures; nodes glide, new ones spring in, gone ones exit
 - math     {id, terms: [...]}              rearrange or rewrite an equation: terms with the same id
                                            move to their new spots, new ids enter, missing ids exit
@@ -225,6 +233,20 @@ Design
   only on the objects that ARE the concept it names (the pivot, the visited set, the new term), and
   in any one moment usually just one thing carries the accent. If everything is colored, nothing is
   marked. The picture's hierarchy should still read in grayscale.
+Show the thing, not its name (the picture and its sound say what the words say)
+- When the narration names a concrete thing or a familiar stand-in for an idea (a clock, money, a lock,
+  a server, a letter, a person, a book, a light bulb for an idea), DRAW it as an icon, not a box or a
+  word with its name. A box reading "clock" is a label to decode; a clock face whose hands sweep while
+  it ticks is understood before the word is finished, by eye and ear at once.
+- Keep using that picture for that thing for the whole video (the same icon each time it comes back),
+  and change it with morph icon when the thing changes state (lock -> lock-open, hourglass -> timer-off).
+- Boxes, nodes and arrays stay for abstract parts of a structure (an array slot, a graph vertex, a step
+  in a process). When those parts ARE things (servers in a network, people in a queue, files in a
+  folder), make them icons, with edges between them like nodes.
+- Don't decorate: an icon goes where the thing is being talked about, not beside every term. Abstract
+  ideas with no honest picture (a theorem, a variable) stay as text or math.
+- Icons worth reaching for first: {ICON_LIST}. Any other Lucide icon name works too.
+
 Direction (what makes it look designed rather than generated)
 - Each concept scene answers one question. The answer is one change the learner watches happen
   (the array splits, the term crosses the equals sign, the path relaxes), not a list of facts.
@@ -245,6 +267,7 @@ Direction (what makes it look designed rather than generated)
 - Reading time. On-screen text needs about 0.3s per word (at least 1s) before anything covers or
   replaces it, and a finished shape holds at least 1s so it reads. Fast actions, slow meanings: keep
   the key fact still while it's read and let the motion happen around it (a focus shift, a pointer).""" + "\n\n" + WRITING
+RULES = RULES.replace("{ICON_LIST}", ", ".join(f'"{name}"' for name in icons.SUGGESTED))
 
 PROCESS = """\
 PROCESS. Work in this order:
@@ -1214,6 +1237,15 @@ def static_check(video: Video) -> list[str]:
         added = [o for b in sc.beats for a in b.actions if a.get("do") == "add"
                  for o in (a.get("objs") or ([a["obj"]] if a.get("obj") else [])) if isinstance(o, dict)
                  and o.get("type") not in ("edge", "arrow", "title")]
+        for o in added:  # a picture by a name the icon set doesn't have would draw a question mark
+            if o.get("type") == "icon" and not icons.exists(str(o.get("icon", ""))):
+                fails.append(f"Scene {si}: no icon called \"{o.get('icon')}\" (icon {o.get('id')}). "
+                             f"Close ones: {', '.join(icons.suggest(str(o.get('icon', '')))) or 'none'}.")
+        for b in sc.beats:
+            for a in b.actions:
+                if a.get("do") == "morph" and a.get("icon") is not None and not icons.exists(str(a["icon"])):
+                    fails.append(f"Scene {si}: morph {a.get('id')} into icon \"{a['icon']}\": there's no icon by that name. "
+                                 f"Close ones: {', '.join(icons.suggest(str(a['icon']))) or 'none'}.")
         colored = [o for o in added if o.get("color") in palette]
         if len(added) >= 5 and len(colored) / len(added) > 0.6:
             fails.append(f"{MINOR}Scene {si} ({sc.heading}): {len(colored)} of {len(added)} objects carry a palette color, so "

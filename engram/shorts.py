@@ -116,6 +116,9 @@ The frame
 - At most four things on screen at once. Color only the object that is the concept.
 - On-screen text is key terms and short equations (at most 5 words), never the narration: the
   engine burns the spoken words in as captions already.
+- Show the thing, not its name: a concrete thing the narration names (a clock, money, a lock, a
+  server, a person) is an icon, size 260 or more, not a box or a word. Its motion and sound (hands
+  sweeping as it ticks, a coin dropping) carry the idea at a glance. Change its state with morph icon.
 Stand-alone
 - Never name or hint at a course, course code, school, instructor, exam, or grading.
 Use American English.""" + "\n\n" + WRITING

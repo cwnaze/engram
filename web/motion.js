@@ -12,6 +12,7 @@
 
 import { placeLabels } from "./label-layout.js";
 import { centerText } from "./textcenter.js";
+import { ICONS } from "./icons.js";
 
 /* global gsap */
 // The frame: 1920x1080 for a lesson video, 1080x1920 for a vertical short. One Motion is live at a
@@ -29,7 +30,23 @@ const STEP = 0.2; // seconds between the clicks of something built step by step 
 const HALF_HEAD = 3.5; // half an arrowhead's length, in stroke widths (7-wide marker, 10-unit viewBox)
 // Overshoot on everything reads as generated and makes nothing feel heavier than anything else, so
 // the default is a hard ease-out; `spring` is for things that trade places and `snap` for the payoff.
-const EASE = { enter: "expo.out", move: "power4.out", arc: "power3.out", exit: "power3.in", cam: "expo.inOut", spring: "back.out(1.4)", snap: "elastic.out(1, 0.45)" };
+const EASE = { enter: "expo.out", move: "power4.out", arc: "power3.out", exit: "power3.in", cam: "expo.inOut", spring: "back.out(1.4)", snap: "elastic.out(1, 0.45)", flip: "back.out(2.2)" };
+// a split-flap change (a value, a label, a word): the old one folds shut fast, the new one snaps open
+const FLIP = { fold: 5 * FR, open: 9 * FR };
+// An icon (Lucide, web/icons.js) is a line drawing the size of a node, in the engine's line weight.
+// Some pictures do what they are as they arrive, so the motion says the same thing as the picture
+// and its sound (engram/sfx.py ICON_SOUNDS): a clock's hands sweep round, a bell rings, an hourglass
+// turns over, a gauge's needle swings up, a gear turns. Hands are parts (by index) turning about a
+// pivot on the icon's 24-unit grid.
+const ICON_STROKE = 6;
+const GESTURE = {
+  clock: { hands: [1], pivot: "12 12", turn: 360 }, "alarm-clock": { hands: [1], pivot: "12 13", turn: 360, ring: true },
+  timer: { hands: [1], pivot: "12 14", turn: 360 }, watch: { hands: [0], pivot: "12 12", turn: 360 },
+  gauge: { hands: [0], pivot: "12 14", from: -100 }, compass: { hands: [1], pivot: "12 12", from: -160 },
+  hourglass: { flip: true }, bell: { ring: true }, "bell-ring": { ring: true }, megaphone: { ring: true },
+  settings: { spin: 120 }, cog: { spin: 120 }, sun: { spin: 45 }, fan: { spin: 360 }, "refresh-cw": { spin: 360 },
+  repeat: { spin: 360 }, loader: { spin: 180 }, atom: { spin: 180 }, "dice-5": { spin: 360 },
+};
 const TEXT = { S: 44, M: 58, L: 86, XL: 132 };
 const NS = "http://www.w3.org/2000/svg";
 const COLOR_KEYS = ["c1", "c2", "c3", "c4", "ink", "muted"];
@@ -65,8 +82,8 @@ const realAttr = (attrs) => Object.fromEntries(Object.entries(attrs).map(([k, v]
 // it's narrated, then glides to its storyboard spot when the next such element arrives (or something
 // is moved, or the scene ends). Build-time positions stay the storyboard's, since every other action
 // reads them; only the timeline shows the detour.
-const STAGED = new Set(["node", "box", "math", "array", "code", "axes", "plot"]);
-const RIDES = new Set(["node", "box", "text", "math", "term", "array", "code", "line", "axes", "plot", "arrow"]); // offset with a staged group
+const STAGED = new Set(["node", "box", "math", "array", "code", "axes", "plot", "icon"]);
+const RIDES = new Set(["node", "box", "icon", "text", "math", "term", "array", "code", "line", "axes", "plot", "arrow"]); // offset with a staged group
 const LABEL_GAP = 20; // canvas px of clear space the label solver keeps between labels
 const STAGE_GAP = 36; // how close a staged group may come to the caption band
 
@@ -490,6 +507,51 @@ export class Motion {
     this._trackLabel(o.tagEl, 2);
   }
 
+  // An icon's drawing: its parts on the 24-unit grid, scaled to the icon's size, stroked in its color
+  // at the engine's line weight. Returns the drawing's group (an icon morphing into another keeps
+  // the old one until it has folded away).
+  _drawIcon(o, name) {
+    const k = o.size / 24;
+    // the flap is what flips (it has no transform of its own for GSAP to overwrite); the drawing
+    // inside it is placed and scaled onto the 24-unit grid
+    const art = el("g", { class: "m-icon" }, o.inner);
+    const grid = el("g", { transform: `translate(${-o.size / 2},${-o.size / 2}) scale(${k})`, fill: "none",
+      stroke: color(o.c || "ink"), "stroke-width": ICON_STROKE / k, "stroke-linecap": "round", "stroke-linejoin": "round" }, art);
+    const inner = el("g", {}, grid); // what a gesture turns as a whole
+    o.icon = name; o.art = art; o.artGrid = grid; o.artInner = inner;
+    o.parts = ICONS[name].map(([tag, attrs]) => el(tag, { ...attrs, pathLength: 1 }, inner));
+    if (o.text) o.inner.append(o.text.closest("[data-label-layout]") || o.text);
+    return art;
+  }
+
+  // The icon's drawing traces itself on, part by part, then does its gesture.
+  _traceIcon(tl, o, at, d) {
+    o.parts.forEach((x, i) => {
+      tl.set(x, { attr: { "stroke-dasharray": 1, "stroke-dashoffset": 1 } }, at);
+      tl.to(x, { attr: { "stroke-dashoffset": 0 }, duration: d * 0.75, ease: "power2.inOut" }, at + i * 2 * FR);
+      tl.set(x, { attr: { "stroke-dasharray": "none" } }, at + i * 2 * FR + d * 0.75);
+    });
+    return this._gesture(tl, o, at + d * 0.55);
+  }
+
+  _gesture(tl, o, t) {
+    const g = GESTURE[o.icon];
+    if (!g) return t;
+    const ease = "power2.inOut";
+    if (g.hands) for (const i of g.hands) {
+      const hand = o.parts[i];
+      if (!hand) continue;
+      if (g.turn) tl.fromTo(hand, { rotation: 0, svgOrigin: g.pivot }, { rotation: g.turn, svgOrigin: g.pivot, duration: 1.1, ease, immediateRender: false }, t);
+      if (g.from) tl.fromTo(hand, { rotation: g.from, svgOrigin: g.pivot }, { rotation: 0, svgOrigin: g.pivot, duration: 0.8, ease: "back.out(2.4)", immediateRender: false }, t);
+      if (g.from) tl.set(hand, { rotation: g.from, svgOrigin: g.pivot }, t - FR); // waiting low before it swings
+    }
+    const whole = o.artInner;
+    if (g.flip) tl.fromTo(whole, { rotation: 0, svgOrigin: "12 12" }, { rotation: 180, svgOrigin: "12 12", duration: 0.7, ease: "back.out(1.6)", immediateRender: false }, t);
+    if (g.spin) tl.fromTo(whole, { rotation: 0, svgOrigin: "12 12" }, { rotation: g.spin, svgOrigin: "12 12", duration: 0.9, ease: "power3.out", immediateRender: false }, t);
+    if (g.ring) tl.fromTo(whole, { rotation: 0, svgOrigin: "12 3" }, { keyframes: { rotation: [-14, 12, -8, 5, 0] }, svgOrigin: "12 3", duration: 0.7, ease: "none", immediateRender: false }, t);
+    return t + 1.1;
+  }
+
   // An arrowhead in one color. Its middle sits on the line's end (refX 5 of 10), so the stem stops
   // halfway into the head instead of poking its round cap out past the point; every line with a
   // head is cut short by half a head (HALF_HEAD × its stroke width) so the tip lands where it did.
@@ -615,6 +677,23 @@ export class Motion {
         o.text = this._label(o.inner, spec.label, Math.min(TEXT.M, o.h * 0.5));
         this._trackLabel(o.text, 0);
         this._tag(o, spec.tag);
+        return [o];
+      }
+      case "icon": {
+        const o = this._base(spec, p);
+        o.size = Number(spec.size) || 180;
+        o.w = o.h = o.size;
+        o.c = c;
+        this._drawIcon(o, ICONS[spec.icon] ? spec.icon : "circle-question-mark");
+        this._halo(o);
+        // its name sits under the picture, ink and small: the picture says what it is, the word confirms it
+        if (spec.label) {
+          o.text = this._label(o.inner, spec.label, TEXT.S, "var(--m-ink)", 650);
+          o.text.setAttribute("y", o.size / 2 + 44);
+          this._trackLabel(o.text, 1);
+        }
+        const half = Math.max(o.size, spec.label ? this._textWidth(plainOf(spec.label), TEXT.S, 650, "var(--m-font)") : 0) / 2;
+        o.span = { x0: -half, x1: half, y0: -o.size / 2, y1: o.size / 2 + (spec.label ? 70 : 0) };
         return [o];
       }
       case "text":
@@ -987,6 +1066,13 @@ export class Motion {
         tl.fromTo(o.path, { opacity: 0 }, { opacity: 1, duration: FR, immediateRender: false }, at + STAGGER);
         tl.fromTo(o.path, { attr: { "stroke-dashoffset": 1 } }, { attr: { "stroke-dashoffset": 0 }, duration: DUR.standard, ease: "power2.out", immediateRender: false }, at + STAGGER);
         if (o.label) tl.fromTo(o.label, { opacity: 0 }, { opacity: 1, duration: DUR.small, immediateRender: false }, at + DUR.standard * 0.6);
+      } else if (o.type === "icon") {
+        // drawn, not popped: the lines trace themselves on as it settles, then it does what it is
+        const d = big ? DUR.big : DUR.standard * 1.4;
+        tl.fromTo(o.inner, { scale: 0.92, opacity: 1 }, { scale: 1, opacity: 1, duration: d, ease: EASE.enter, immediateRender: false }, at);
+        if (o.text) tl.fromTo(o.text, { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: DUR.standard, ease: EASE.enter, immediateRender: false }, at + d * 0.5);
+        this._traceIcon(tl, o, at, d);
+        o.enterEnd = at + d; o.enterTl = tl;
       } else if (o.type === "caption") { // eases up into place, unhurried
         tl.fromTo(o.inner, { opacity: 0, y: 18, scale: 1 }, { opacity: 1, y: 0, scale: 1, duration: DUR.big, ease: EASE.enter, immediateRender: false }, at);
       } else if (o.words?.length > 1 || o.type === "title") {
@@ -1074,9 +1160,11 @@ export class Motion {
     return t + d;
   }
 
-  // A label turning into new text: the old words drift up and dissolve while the new ones rise into
-  // their place, one continuous change rather than a swap (the old text is a copy laid over it).
-  _squashLabel(tl, textEl, text, t) {
+  // A label turning into new text flips like a split-flap display: the old text folds shut (squashed
+  // flat as it rolls away) and the new text snaps open in its place, rolling up for a value that
+  // rises and down for one that falls (dir 1 / -1). Nothing fades: the change reads as a mechanism
+  // turning over, not one thing dissolving into another. (The old text is a copy laid over it.)
+  _squashLabel(tl, textEl, text, t, dir = 1) {
     if (!textEl) return;
     const before = textEl.__said ?? textEl.textContent; // what it reads just before this change
     textEl.__said = text;
@@ -1085,10 +1173,14 @@ export class Motion {
     this._rich(ghost, before);
     ghost.classList.add("m-ghost");
     gsap.set(ghost, { opacity: 0 });
-    tl.set(ghost, { opacity: 1, y: 0 }, t);
-    tl.to(ghost, { opacity: 0, y: -16, duration: 9 * FR, ease: "power2.in" }, t);
-    tl.call(() => this._rich(textEl, text), null, t + 2 * FR);
-    tl.fromTo(textEl, { opacity: 0, y: 16 }, { opacity: 1, y: 0, duration: 13 * FR, ease: EASE.enter, immediateRender: false }, t + 2 * FR);
+    const lift = (Number(textEl.getAttribute("font-size")) || TEXT.M) * 0.42;
+    tl.set(ghost, { opacity: 1, y: 0, scaleY: 1, transformOrigin: "50% 50%" }, t);
+    tl.to(ghost, { scaleY: 0, y: -dir * lift, duration: FLIP.fold, ease: "power2.in" }, t);
+    tl.set(ghost, { opacity: 0 }, t + FLIP.fold);
+    tl.set(textEl, { scaleY: 0, transformOrigin: "50% 50%" }, t);
+    tl.call(() => this._rich(textEl, text), null, t + FLIP.fold * 0.8);
+    tl.fromTo(textEl, { opacity: 1, scaleY: 0, y: dir * lift, transformOrigin: "50% 50%" },
+      { opacity: 1, scaleY: 1, y: 0, duration: FLIP.open, ease: EASE.flip, immediateRender: false }, t + FLIP.fold * 0.8);
   }
 
   // A text or title turning into new text keeps the words the two share: those slide to their new
@@ -1116,9 +1208,9 @@ export class Motion {
     }
     const kept = new Set(keep.values());
     const d = DUR.standard * 1.2;
-    for (const w of o.words) if (!kept.has(w)) {
-      tl.to(w, { opacity: 0, y: -18, duration: d * 0.45, ease: "power2.in" }, t);
-      tl.set(w, { display: "none" }, t + d * 0.45);
+    for (const w of o.words) if (!kept.has(w)) { // a word that goes folds shut, like a flap turning over
+      tl.to(w, { scaleY: 0, y: -18, transformOrigin: "50% 50%", duration: FLIP.fold, ease: "power2.in" }, t);
+      tl.set(w, { display: "none" }, t + FLIP.fold);
     }
     const group = o.words[0].parentNode, words = [];
     marked.forEach((m, j) => {
@@ -1131,7 +1223,7 @@ export class Motion {
         w = this._free(this._label(group, m.w, size, fill, weight, font));
         w.setAttribute("x", xs[j]);
         gsap.set(w, { opacity: 0 });
-        tl.fromTo(w, { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: d * 0.8, ease: EASE.enter, immediateRender: false }, t + d * 0.3);
+        tl.fromTo(w, { opacity: 1, scaleY: 0, y: 18, transformOrigin: "50% 50%" }, { opacity: 1, scaleY: 1, y: 0, duration: FLIP.open, ease: EASE.flip, immediateRender: false }, t + d * 0.3);
       }
       w.__said = m.w;
       words.push(w);
@@ -1618,6 +1710,7 @@ export class Motion {
       return true;
     }
     if (o.type === "plot") { tl.to(o.curve, { attr: { stroke }, duration: DUR.standard, ease: "power2.out" }, t); return true; }
+    if (o.type === "icon") { o.c = c; tl.to(o.artGrid, { attr: { stroke }, duration: DUR.standard, ease: "power2.out" }, t); this._pulse(tl, o, t, 1.06); return true; }
     if (o.type === "pointer") {
       tl.to(o.inner.querySelector("path"), { attr: { fill: stroke }, duration: DUR.standard }, t);
       if (o.text) tl.to(o.text, { attr: { fill: stroke }, duration: DUR.standard }, t);
@@ -1696,6 +1789,9 @@ export class Motion {
       case "add": {
         const specs = a.objs || (a.obj ? [a.obj] : []);
         const made = specs.flatMap((s) => this.create(s));
+        // a picture brings its own sound (a clock ticks, a coin drops): "icon:<name>" (sfx.py ICON_SOUNDS)
+        const pic = made.find((o) => o.type === "icon");
+        if (pic) this._kind = `icon:${pic.icon}`;
         t = this._stageAdd(tl, made, t);
         // text the narration says appears as it's said, phrase by phrase, each with a soft sound
         this._glide = made.every((o) => o.type === "edge" || o.type === "arrow") ? PITCH.level : PITCH.arrive; // a line draws out; a shape rises in
@@ -1790,7 +1886,7 @@ export class Motion {
         const was = Number(v.value ?? plainOf(v.spec?.text)), now = Number(plainOf(a.value));
         if (Number.isFinite(was) && Number.isFinite(now) && was !== now) this._glide = now > was ? PITCH.up : PITCH.down;
         v.value = a.value;
-        this._squashLabel(tl, v.words[0], String(a.value), t);
+        this._squashLabel(tl, v.words[0], String(a.value), t, Number.isFinite(was) && Number.isFinite(now) && now < was ? -1 : 1);
         this._pulse(tl, this.objs.get(arr.slots[Number(a.i)]), t, 1.12);
         return t + DUR.standard;
       }
@@ -1816,11 +1912,31 @@ export class Motion {
           this._squashLabel(tl, o.label, String(a.label), t);
           a = { ...a, label: undefined };
         }
+        if (a.label != null && !o.text && o.type === "icon") {
+          o.text = this._label(o.inner, "", TEXT.S, "var(--m-ink)", 650);
+          o.text.setAttribute("y", o.size / 2 + 44);
+          this._trackLabel(o.text, 1);
+          o.span = { ...o.span, y1: o.size / 2 + 70 };
+        }
         if (a.label != null && !o.text && (o.type === "node" || o.type === "box")) {
           o.text = this._label(o.inner, "", Math.round((o.r || o.h / 2 || 50) * 0.8));
           this._trackLabel(o.text, 0);
         }
         if (a.label != null && o.text) this._squashLabel(tl, o.text, String(a.label), t);
+        // an icon turning into another (a lock opening, a clock becoming an hourglass) flips over
+        // like a split-flap card, and brings the new picture's sound
+        if (a.icon != null && o.type === "icon") {
+          if (!ICONS[a.icon]) this._warn(a, `no icon called ${a.icon}`);
+          else {
+            const old = o.art, art = this._drawIcon(o, a.icon);
+            gsap.set(art, { opacity: 0 });
+            tl.to(old, { scaleY: 0, transformOrigin: "50% 50%", duration: FLIP.fold * 1.4, ease: "power2.in" }, t);
+            tl.set(old, { opacity: 0 }, t + FLIP.fold * 1.4);
+            tl.fromTo(art, { opacity: 1, scaleY: 0, transformOrigin: "50% 50%" }, { opacity: 1, scaleY: 1, duration: FLIP.open * 1.4, ease: EASE.flip, immediateRender: false }, t + FLIP.fold * 1.2);
+            this._gesture(tl, o, t + FLIP.fold * 1.2 + FLIP.open);
+            this._kind = `icon:${a.icon}`;
+          }
+        }
         if (a.text != null && o.words?.length && (o.type === "text" || o.type === "title") && o.font) {
           this._morphWords(tl, o, String(a.text), t);
           o.enterEnd = Math.max(o.enterTl === tl ? o.enterEnd ?? 0 : 0, t + DUR.standard * 1.35); o.enterTl = tl; // a payoff on it waits for the new text
@@ -1828,7 +1944,7 @@ export class Motion {
           this._squashLabel(tl, o.words[0], String(a.text), t);
           // the words after the first fade, then leave the layout: still there at no opacity, they
           // counted in the text's measured width (a payoff's underline ran on past the new text)
-          o.words.slice(1).forEach((w) => { tl.to(w, { opacity: 0, duration: 6 * FR }, t); tl.set(w, { display: "none" }, t + 6 * FR); });
+          o.words.slice(1).forEach((w) => { tl.to(w, { scaleY: 0, transformOrigin: "50% 50%", duration: FLIP.fold, ease: "power2.in" }, t); tl.set(w, { display: "none" }, t + FLIP.fold); });
           o.enterEnd = Math.max(o.enterTl === tl ? o.enterEnd ?? 0 : 0, t + 15 * FR); o.enterTl = tl; // a payoff on it waits for the new text (see "payoff")
           // the new text goes in the first word's element, which sat left of center: center it, and
           // its glow follows (it's a copy of the object)
@@ -2019,6 +2135,7 @@ export class Motion {
         tl.to(o.inner, { scale: 1.06, duration: 0.28, ease: "sine.out", transformOrigin: "50% 50%" }, t);
         tl.to(o.inner, { scale: 1, duration: 0.5, ease: "sine.inOut" }, t + 0.28);
         if (o.shape) tl.to(o.shape, { attr: { fill: real(o.dot ? color(pc) : `var(--m-${pc}-soft)`) }, duration: 0.35, ease: "power2.out" }, t);
+        if (o.type === "icon") { o.c = pc; tl.to(o.artGrid, { attr: { stroke: real(color(pc)) }, duration: 0.35, ease: "power2.out" }, t); this._gesture(tl, o, t); }
         for (const m of o.type === "math" ? [...o.terms.values()] : [o]) if (m.halo) this._glowTo(tl, m, GLOW, t, 0.3);
         this._mark(tl, o, pc, t + 0.08);
         return t + 0.65; // the narration may go on once the mark is drawn (it holds and fades over what follows)

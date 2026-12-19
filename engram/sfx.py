@@ -17,7 +17,7 @@ from pathlib import Path
 from .config import ROOT
 
 RATE = 48000
-VERSION = "26"  # in the files' URLs: bump after changing a sound, so browsers don't keep the old one
+VERSION = "27"  # in the files' URLs: bump after changing a sound, so browsers don't keep the old one
 DIR = ROOT / "assets" / "sfx"
 
 # engine action -> sound. "do:kind" (the object it acts on) wins over "do"; actions not listed are
@@ -53,12 +53,18 @@ MAP = {
 # set by ear-level rather than peak, they had sunk 15-17 dB under the voice and went unheard.
 # each sound's level, set against the narration: while the voice speaks (DUCK) a sound peaks about
 # 12-13 dB under it (heard, never competing), a scene change or the payoff a little more, a word's note less
-GAIN = {"passage": 0.111, "swoosh": 0.09, "resolve": 0.119, "bell": 0.08, "bell-up": 0.076, "bell-down": 0.076, "pip": 0.201, "tap": 0.209, "tick": 0.209, "peg": 0.187, "tock": 0.156, "thump": 0.115, "blip": 0.235, "chime": 0.108, "word": 0.037}
+GAIN = {"passage": 0.111, "swoosh": 0.09, "resolve": 0.119, "bell": 0.08, "bell-up": 0.076, "bell-down": 0.076, "pip": 0.201, "tap": 0.209, "tick": 0.209, "peg": 0.187, "tock": 0.156, "thump": 0.115, "blip": 0.235, "chime": 0.108, "word": 0.037,
+        # a picture's sound sits with the pop it replaces (about 12 dB under the voice), the long ones a little lower
+        **{name: 0.09 for name in ("timer", "coin", "register", "lock", "page", "message", "shutter", "ding", "spark", "drip",
+                                    "snip", "glitch", "buzz", "latch", "unbox", "pen", "check", "nope", "clip", "pin", "zoom",
+                                    "note", "heartbeat", "splash")},
+        **{name: 0.07 for name in ("clock", "typing", "power", "process", "scan", "ratchet")}}
 # seconds before the same sound may play again: focus happens constantly, so its thump is spaced out
 # Sounds tied to a specific visual event stay; the repetitive, loosely tied ones are thinned out, since
 # those (not event sounds) are what cost learners in Moreno & Mayer 2000: the camera's swoosh at most
 # every 4 s (not on every pan), a ratchet of ticks at most ~3 a second, bells under a second apart.
-COOLDOWN = {"thump": 2.5, "bell": 0.8, "bell-up": 0.8, "bell-down": 0.8, "blip": 0.5, "swoosh": 4.0, "tick": 0.3}
+COOLDOWN = {**{name: 1.5 for name in ("clock", "typing", "power", "process", "scan", "ratchet")},
+            "thump": 2.5, "bell": 0.8, "bell-up": 0.8, "bell-down": 0.8, "blip": 0.5, "swoosh": 4.0, "tick": 0.3}
 # A bell shows direction with its notes, not by sliding in pitch (a slide sounded like a "pew"): the
 # motion's pitch glide picks a rising pair, a falling pair or a single note, and the bell isn't bent.
 BELLS = {"bell"}
@@ -77,10 +83,53 @@ def bell_for(name: str, glide) -> tuple[str, tuple[float, float]]:
 # one plays (lower is more important).
 GAP = 0.15
 PRIORITY = {"passage": 0, "resolve": 1, "bell-up": 2, "bell-down": 2, "bell": 3, "tick": 4, "peg": 4, "pip": 5, "word": 6, "blip": 7,
-            "tap": 8, "swoosh": 9, "tock": 1, "chime": 0, "thump": 9}
+            "tap": 8, "swoosh": 9, "tock": 1, "chime": 0, "thump": 9,
+            # a picture's own sound outranks the generic ones: it carries what the thing is
+            **{name: 3 for name in ("clock", "timer", "coin", "register", "lock", "page", "typing", "message", "shutter", "ding",
+                                    "spark", "drip", "snip", "power", "process", "scan", "glitch", "buzz", "latch", "unbox",
+                                    "pen", "check", "nope", "clip", "pin", "ratchet", "zoom", "note", "heartbeat", "splash")}}
 DUCK = 0.65  # most sounds land on a spoken word, so this is the level heard most: subtle, but there
 # the export's pause-and-think card: a tick when it appears, soft tocks for the last seconds, a chime at the answer
 CARD = {"appear": "tick", "count": "tock", "reveal": "chime"}
+
+# A picture drawn on screen (an "icon": engram/icons.py) plays what the thing sounds like, so the
+# eye and the ear get the same idea at once: a clock ticks as its hands sweep, a coin drops, a lock
+# clicks shut. Icons not listed make the ordinary sound of something appearing.
+ICON_SOUNDS = {
+    "clock": ["clock", "clock-1", "clock-3", "clock-9", "alarm-clock", "watch", "calendar-clock"],
+    "timer": ["timer", "hourglass", "timer-reset"],
+    "coin": ["coins", "circle-dollar-sign", "piggy-bank", "bitcoin", "circle-euro", "circle-pound-sterling", "hand-coins"],
+    "register": ["dollar-sign", "banknote", "wallet", "credit-card", "receipt", "store", "shopping-cart", "shopping-bag"],
+    "lock": ["lock", "lock-open", "key", "key-round", "shield", "shield-check", "fingerprint-pattern", "vault"],
+    "page": ["book", "book-open", "notebook", "scroll", "newspaper", "library", "file", "file-text", "folder", "calendar", "clipboard"],
+    "typing": ["keyboard", "terminal", "code", "laptop", "square-terminal"],
+    "message": ["mail", "message-circle", "message-square", "send", "inbox", "at-sign"],
+    "shutter": ["camera", "image", "scan-eye", "aperture"],
+    "ding": ["bell", "bell-ring", "megaphone", "graduation-cap", "school"],
+    "spark": ["lightbulb", "sparkles", "star", "trophy", "award", "gem", "brain", "wand-sparkles", "medal", "crown"],
+    "drip": ["droplet", "droplets", "glass-water", "cloud-rain", "cup-soda", "flask-conical", "test-tube"],
+    "snip": ["scissors"],
+    "power": ["zap", "power", "plug", "battery", "battery-charging", "flame", "rocket"],
+    "process": ["cpu", "server", "database", "hard-drive", "memory-stick", "cloud", "network", "router", "monitor", "smartphone", "calculator"],
+    "scan": ["search", "radar", "wifi", "telescope", "microscope", "eye", "satellite-dish", "list-filter"],
+    "glitch": ["bug", "skull", "link-broken", "triangle-exclamation-point", "octagon-exclamation-point"],
+    "buzz": ["phone", "phone-call", "vibrate"],
+    "latch": ["door-open", "door-closed", "package", "box", "archive", "warehouse"],
+    "unbox": ["gift", "package-open"],
+    "pen": ["pencil", "pen", "pen-line", "notebook-pen", "highlighter", "brush", "palette"],
+    "check": ["check", "circle-check", "square-check", "badge-check", "thumbs-up", "list-checks"],
+    "nope": ["x", "circle-x", "ban", "thumbs-down", "octagon-x"],
+    "clip": ["link", "paperclip", "link-horizontal", "link-interlocked"],
+    "pin": ["map-pin", "flag", "pin", "map", "target", "crosshair", "landmark"],
+    "ratchet": ["wrench", "hammer", "settings", "cog", "gauge", "drill", "construction"],
+    "zoom": ["plane", "car", "truck", "ship", "train-front", "wind", "send-horizontal", "fast-forward"],
+    "note": ["keyboard-music", "file-music", "list-music", "eighth-note", "eighth-notes", "half-note", "guitar", "piano", "headphones", "mic"],
+    "heartbeat": ["heart", "heart-pulse", "activity", "stethoscope"],
+    "splash": ["waves-horizontal", "fish", "sailboat", "anchor"],
+}
+for _sound, _icons in ICON_SOUNDS.items():  # the engine names a picture's sound kind "icon:<name>"
+    for _icon in _icons:
+        MAP[f"add:icon:{_icon}"] = MAP[f"morph:icon:{_icon}"] = _sound
 
 
 def sound_for(action: str, kind: str = "") -> str | None:
@@ -110,8 +159,43 @@ LIBRARY = {
     "blip": ["digital-blip-subtle"],  # an equation's next step, a shape morphing
     "chime": ["notification-success-chime"],  # a quick check's answer revealed
     "word": ["tone-step-1"],  # a word appearing as it's said: a marimba C the engine tunes up the key
+    # a picture's own sound (ICON_SOUNDS): what the thing itself sounds like. "id@from-to" is a cut
+    # of a longer recording, in seconds.
+    "clock": ["time-clock@0-1.25"],  # tick, tock
+    "timer": ["time-timer"],  # a click and a bright ting-ting
+    "coin": ["money-coin-drop"],  # a coin rings, bounces and rattles flat
+    "register": ["money-register"],  # a key, the bell's ching
+    "lock": ["mechanical-lock-light"],  # pins turning, a light bolt
+    "page": ["props-page-turn"],  # lifted, swung over, falling flat
+    "typing": ["keyboard-typing-quick-short"],  # a quick burst of keys
+    "message": ["notification-message-in-soft"],  # a bubble and a warm note
+    "shutter": ["mechanical-shutter-light"],  # ka-chik
+    "ding": ["tone-ding-mid"],  # a small bell
+    "spark": ["shimmer-short-soft"],  # a few soft glassy glints: an idea, a prize
+    "drip": ["props-drip@0-0.7"],  # plink
+    "snip": ["props-scissors"],
+    "power": ["digital-power-up"],  # a click, a hum rising, a ping
+    "process": ["digital-process-subtle"],  # a soft run of tiny pips: a machine at work
+    "scan": ["digital-scan-subtle"],  # a soft tone gliding up: searching
+    "glitch": ["digital-glitch-subtle"],
+    "buzz": ["phone-vibrate-hand"],
+    "latch": ["mechanical-latch-light"],  # a door or lid clicking shut
+    "unbox": ["props-box-open"],
+    "pen": ["writing-pen-tick"],  # a pen ticking a box
+    "check": ["writing-marker-tick"],  # a tick mark drawn
+    "nope": ["notification-failure-knock"],  # two wooden knocks, the second lower
+    "clip": ["click-clip-medium"],  # a link, a paperclip
+    "pin": ["impact-light-firm"],  # set down: a pin, a flag
+    "ratchet": ["mechanical-ratchet-light"],  # a tool turning
+    "zoom": ["whoosh-fast-soft"],  # something going fast: a rocket, a plane
+    "note": ["tone-step-3"],  # music
+    "heartbeat": ["impact-medium-soft@0-0.21"],
+    "splash": ["props-splash"],
 }
-LEVEL = {"passage": 0.42, "swoosh": 0.25, "resolve": 0.3, "bell": 0.44, "bell-up": 0.33, "bell-down": 0.35, "pip": 0.14,
+LEVEL = {**{name: 0.3 for name in ("clock", "timer", "coin", "register", "lock", "page", "typing", "message", "shutter", "ding",
+                                    "spark", "drip", "snip", "power", "process", "scan", "glitch", "buzz", "latch", "unbox",
+                                    "pen", "check", "nope", "clip", "pin", "ratchet", "zoom", "note", "heartbeat", "splash")},
+         "passage": 0.42, "swoosh": 0.25, "resolve": 0.3, "bell": 0.44, "bell-up": 0.33, "bell-down": 0.35, "pip": 0.14,
          "tap": 0.12, "tick": 0.12, "peg": 0.16, "tock": 0.14, "thump": 0.18, "blip": 0.12, "chime": 0.37, "word": 0.49}
 SOUNDS = tuple(LIBRARY)
 
@@ -141,17 +225,21 @@ def build(kit: Path) -> None:
 
     DIR.mkdir(parents=True, exist_ok=True)
     for name, ids in LIBRARY.items():
-        for k, sid in enumerate(ids):
+        for k, entry in enumerate(ids):
+            sid, _, cut = entry.partition("@")
             if sid not in files:
                 raise FileNotFoundError(f"{sid} isn't in {kit}")
             x, sr = sf.read(files[sid], always_2d=True)
             x = x.mean(axis=1)
+            if cut:  # "from-to" seconds of a longer recording
+                a, b = (float(v) for v in cut.split("-"))
+                x = x[int(a * sr) : int(b * sr)]
             if sr != RATE:
                 x = np.interp(np.arange(int(len(x) * RATE / sr)) * sr / RATE, np.arange(len(x)), x)
             # trailing silence off, a 10 ms fade at the end so a trimmed tail doesn't click
             loud = np.nonzero(np.abs(x) > 1e-4)[0]
             x = x[: (loud[-1] + 1) if len(loud) else len(x)]
-            fade = min(len(x), int(RATE * 0.01))
+            fade = min(len(x), int(RATE * (0.06 if cut else 0.01)))  # a cut ends on a longer fade
             x[len(x) - fade :] *= np.linspace(1, 0, fade)
             x = x * (LEVEL[name] / max(loudest(x), 1e-6))
             x = x * min(1.0, 0.98 / max(float(np.abs(x).max()), 1e-6))
