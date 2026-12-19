@@ -1747,7 +1747,16 @@ async function viewStudio(lesson) {
       await watchJobs(); paint();
     } catch (e) { toast(e.message); send.disabled = false; }
   } }, "Change the video");
-  const changeForm = h("div", { class: "studio-form" }, notes, h("div", { class: "row gap", style: "margin-top: 0" }, send, (lesson.video?.scenes.length || 0) > 1 ? scene : null));
+  // redraw: the pictures drawn again under today's rules (pictures of the things it names, with their
+  // motion and sounds), every word kept, so a new render reuses the recorded voice
+  const redrawBtn = h("button", { class: "btn", onclick: async () => {
+    redrawBtn.disabled = true;
+    try { await api(`/api/lessons/${id}/redraw`, { method: "POST" }); await watchJobs(); paint(); }
+    catch (e) { toast(e.message); redrawBtn.disabled = false; }
+  } }, isShort ? "Redraw the pictures" : "Redraw the pictures and shorts");
+  const changeForm = h("div", { class: "studio-form" }, notes, h("div", { class: "row gap", style: "margin-top: 0" }, send, (lesson.video?.scenes.length || 0) > 1 ? scene : null),
+    h("div", { class: "row gap" }, redrawBtn,
+      h("span", { class: "muted small" }, "Draws the pictures again with today's icons, motion and sounds. The words stay exactly the same, so the next render reuses the recorded voice.")));
 
   // render: the MP4, played here from the file itself before it's downloaded
   const renderBtn = h("button", { class: "btn primary", onclick: async () => {
@@ -1778,9 +1787,9 @@ async function viewStudio(lesson) {
     const j = busy();
     const changing = j?.kind === "video", rendering = j?.kind === "export";
     if (changing) changes.replaceChildren(h("div", { class: "gen-progress" },
-      h("strong", {}, `Changing the video… ${j.progress}%`), progressBar(j.progress, !/paused/.test(j.stage)),
+      h("strong", {}, `${/^Redrawing/.test(j.title) ? "Redrawing the pictures" : "Changing the video"}… ${j.progress}%`), progressBar(j.progress, !/paused/.test(j.stage)),
       h("span", { class: "muted" }, jobStage(j)), h("span", { class: "muted small" }, "The preview above updates when it's done.")));
-    else { send.disabled = false; changes.replaceChildren(changeForm); }
+    else { send.disabled = false; redrawBtn.disabled = false; changes.replaceChildren(changeForm); }
     const mp4 = files.find((f) => f.name.endsWith(".mp4"));
     const kids = [];
     const publishing = j?.kind === "publish";

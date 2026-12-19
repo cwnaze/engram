@@ -879,6 +879,28 @@ def revise_lesson_video(lesson_id: str, req: Revision):
     return {"job": job_id}
 
 
+@app.post("/api/lessons/{lesson_id}/redraw")
+def redraw_lesson_video(lesson_id: str):
+    """Redraw a finished video's pictures (and its shorts') with the words kept, so re-exporting
+    reuses the recorded voice."""
+    from .lessons import redraw_video
+
+    lesson = _lesson(lesson_id)
+    if not lesson.video:
+        raise HTTPException(400, "This lesson has no video to redraw.")
+    if any(j["status"] == "running" and (j.get("meta") or {}).get("kind") == "video" and j["meta"].get("lesson") == lesson_id for j in jobs.values()):
+        raise HTTPException(409, "This video is already being changed.")
+    job_id = ""
+
+    def work():
+        stage = lambda m: jobs[job_id].__setitem__("stage", m)
+        done = redraw_video(_vault(), lesson, log=stage)
+        return {"id": lesson.id, "title": lesson.title, "redrawn": len(done)}
+
+    job_id = _run_job(work, meta={"kind": "video", "title": f"Redrawing: {lesson.title}", "note": lesson.source_note, "lesson": lesson_id})
+    return {"job": job_id}
+
+
 @app.get("/api/lessons/{lesson_id}/reveals")
 def lesson_reveals(lesson_id: str):
     """What the YouTube export says and shows at each quick check (written once, then cached)."""

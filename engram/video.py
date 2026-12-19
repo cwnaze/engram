@@ -1668,13 +1668,96 @@ def review(video: Video, film: dict, table: str) -> list[str]:
 # ---------------------------------------------------------------- the whole loop
 
 
+LOCKED = ("(minor) The words are locked: keep every beat's narration and say, and each scene's check, exactly "
+          "as they are (they're already recorded). Fix the picture only: actions, objects, palette.")
+
+REDRAW_SYSTEM = f"""\
+You redraw the pictures of a finished educational motion-graphics video. Its narration is already
+recorded, so the words are fixed: keep every beat's "narration", "say", "teach" and "predict", and
+the scene's "heading", "kind", "check", "part" and "misconception", exactly as given, with the same
+beats in the same order. Rewrite each beat's "plan" and "actions" so the picture follows the rules
+below as well as it can, above all: show the thing, not its name (an icon for every concrete thing
+the narration names, with its own motion and sound), and keep what already works. Use American English.
+
+{RULES}
+
+{ENGINE_SPEC}
+
+OUTPUT: {{"palette"?: {{...}}, "scenes": [the scenes you were given, each whole, same order]}}.
+Include "palette" only if it changes. One JSON object and nothing else."""
+
+
+def lock_words(new: Video, words: Video, fallback: Video | None = None) -> Video:
+    """`new` with `words`' narration, pronunciation and quick checks put back, scene by scene. A
+    scene whose beats no longer line up (added, dropped or merged) takes `fallback`'s version (the
+    one before this change) or `words`' own; a changed number of scenes takes the fallback whole."""
+    back = fallback if fallback is not None and len(fallback.scenes) == len(words.scenes) else words
+    if len(new.scenes) != len(words.scenes):
+        return back
+    scenes = []
+    for sc, old, prev in zip(new.scenes, words.scenes, back.scenes):
+        if len(sc.beats) != len(old.beats):
+            sc = prev
+        sc = sc.model_copy(deep=True)
+        for nb, ob in zip(sc.beats, old.beats):
+            nb.narration, nb.say, nb.predict = ob.narration, ob.say, ob.predict
+        sc.heading, sc.kind, sc.check, sc.part, sc.misconception = old.heading, old.kind, old.check, old.part, old.misconception
+        scenes.append(sc)
+    return new.model_copy(update={"scenes": scenes, "parts": words.parts, "format": words.format})
+
+
+def redraw_board(lesson: Lesson, log=lambda m: None) -> Video:
+    """The lesson's video with its pictures drawn again under today's rules and its words unchanged:
+    a couple of scenes per call, each told what earlier scenes left on the canvas."""
+    old = lesson.video
+    if old is None:
+        raise llm.LLMError("this lesson has no video to redraw")
+    vertical = old.format == "vertical"
+    if vertical:
+        from . import shorts
+        system = REDRAW_SYSTEM.replace(RULES, shorts.RULES).replace(ENGINE_SPEC, shorts.SHORT_ENGINE)
+    else:
+        system = REDRAW_SYSTEM
+    palette = dict(old.palette)
+    done: list[MotionScene] = []
+    i, n = 0, len(old.scenes)
+    while i < n:
+        part = old.scenes[i : i + BATCH]
+        first, last = i + 1, i + len(part)
+        log(f"Redrawing the pictures (scenes {first}-{last} of {n})")
+        prompt = (f"Lesson: {lesson.title}\nPalette: {json.dumps(palette, ensure_ascii=False)}\n\n"
+                  + (f"Objects on the canvas after the earlier scenes (reuse them by id; move one into a scene first):\n"
+                     f"{_registry(done) or '(none)'}\n\n" if done else "")
+                  + f"Scenes {first}-{last} of {n} as they are now (scene numbers count from 1 for the whole video):\n"
+                  + json.dumps([s.model_dump(exclude_none=True) for s in part], ensure_ascii=False)
+                  + f"\n\nRedraw them. Reply with {{\"scenes\": [{len(part)} scenes]}} only.")
+        data = _ask_json(system, prompt, effort="low", tier="bulk", step="redraw",
+                         check=lambda d, k=len(part), a=first, b=last: batch_scenes(d, k, a, b))
+        palette.update(data.get("palette") or {})
+        got = Video(palette=palette, scenes=[MotionScene.model_validate({**x, "kind": p.kind}) for x, p in zip(data["scenes"], part)],
+                    format=old.format)
+        done += lock_words(got, old.model_copy(update={"scenes": list(part)})).scenes
+        i += len(part)
+    return Video(palette=palette, scenes=done, parts=old.parts, format=old.format)
+
+
+def redraw(lesson: Lesson, note_name: str, body: str, log=lambda m: None) -> Video:
+    """Redraw a finished video's pictures, then render, verify and repair it with its words locked."""
+    return make_video(lesson, note_name, body, log=log, board=lambda: redraw_board(lesson, log), audit=False,
+                      visual_review=lesson.video.format != "vertical", lock=lesson.video)[0]
+
+
 def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rounds: int = 1,
                log=lambda m: None, visual_review: bool = True, resume: bool = False,
-               board=None, audit: bool = True) -> tuple[Video, dict]:
+               board=None, audit: bool = True, lock: Video | None = None) -> tuple[Video, dict]:
     """Storyboard → render → verify → repair, until it passes or rounds run out. With `resume`,
     start from the newest saved storyboard (or the lesson's current video) instead of a new one.
     `board` writes the storyboard instead of `storyboard` (a short's); `audit` runs the new-student
-    read-through of the first draft."""
+    read-through of the first draft. With `lock` (the video as it was), every repair keeps its words:
+    the narration and the quick checks stay exactly as recorded, so its voice is reused (redraw)."""
+    def mend(video, failures, *a, **k):  # with a lock, a repair keeps the words
+        fixed = repair(video, failures + ([LOCKED] if lock is not None else []), *a, **k)
+        return fixed if lock is None else lock_words(fixed, lock, video)
     out = FILM / (lesson.id or "draft")
     out.mkdir(parents=True, exist_ok=True)
     saved = sorted((p for p in out.glob("storyboard-*.json") if p.stem.split("-")[1].isdigit()), key=lambda p: int(p.stem.split("-")[1]))
@@ -1686,7 +1769,7 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
             prior = json.loads((out / "report.json").read_text(encoding="utf-8")).get("failures", [])
         except (OSError, ValueError):
             prior = []
-        video = repair(video, static_check(video) + [f for f in prior if not f.removeprefix(MINOR).startswith("Scene")])
+        video = mend(video, static_check(video) + [f for f in prior if not f.removeprefix(MINOR).startswith("Scene")])
     elif resume and lesson.video:
         video = lesson.video
     else:
@@ -1729,7 +1812,7 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
             if attempt == rounds:
                 raise llm.LLMError(f"the video didn't render after {rounds + 1} attempts: {msg}")
             log(f"Fixing the video (round {attempt + 1})")
-            video = repair(video, fails)
+            video = mend(video, fails)
             continue
         if audit is not None:
             try:
@@ -1767,7 +1850,7 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
         log(f"Fixing the video (round {attempt + 1})")
         before = (video, checked, film["beats"])
         try:
-            video = repair(video, fails, film["beats"], log=log, broken_only=over)
+            video = mend(video, fails, film["beats"], log=log, broken_only=over)
         except llm.LimitError:
             raise
         except (llm.LLMError, ValidationError) as e:

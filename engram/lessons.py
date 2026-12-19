@@ -369,6 +369,47 @@ def revise_video(vault: Vault, lesson: Lesson, notes: str, scene: int | None = N
     return store.save(fresh)
 
 
+def redraw_video(vault: Vault, lesson: Lesson, log=lambda m: None) -> list[Lesson]:
+    """Redraw the pictures of a finished video and of each of its shorts under today's rules (icons
+    for the things it names, their motion and sounds), keeping every word: the narration is already
+    recorded, so an export reuses the voice. Each one is saved as it finishes; a short that fails is
+    logged and left as it was."""
+    from .video import redraw
+
+    note = vault.read(lesson.source_note)
+    if note is None:
+        raise KeyError(lesson.source_note)
+    body = strip_for_prompt(note["body"])
+    if lesson.source_section:
+        body = extract_section(body, lesson.source_section)
+    items = [lesson] if lesson.short_of else [lesson, *(s for s in (store.get(i) for i in lesson.shorts) if s and s.video)]
+    done = []
+    for n, item in enumerate(items, 1):
+        name = "the video" if not item.short_of else f"short {n - (0 if lesson.short_of else 1)} of {len(items) - (0 if lesson.short_of else 1)}"
+        say = lambda m, name=name: log(f"Redrawing {name}: {m}")
+        while True:
+            try:
+                with llm.usage_tag(f"{item.source_note} › redraw"):
+                    video = redraw(item, item.source_note, body, log=say)
+                break
+            except llm.LimitError as e:
+                wake = (e.reset + timedelta(minutes=2)) if e.reset else datetime.now().astimezone() + timedelta(minutes=30)
+                log(f"paused for the usage limit, resumes {wake.strftime('%I:%M %p').lstrip('0')}")
+                wait_until(wake)
+            except (llm.LLMError, ValueError) as e:
+                if not item.short_of:
+                    raise
+                log(f"Couldn't redraw {name} ({str(e)[:160]}); it stays as it was")
+                video = None
+                break
+        if video is None:
+            continue
+        fresh = store.get(item.id) or item
+        fresh.video, fresh.visualize = video, []
+        done.append(store.save(fresh))
+    return done
+
+
 class Stopped(Exception):
     """The learner stopped this generation (a unit's Stop button)."""
 
