@@ -627,6 +627,147 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
             "duration": round(duration / speed, 1), "voice": provider}
 
 
+# ---------------------------------------------------------------- everything YouTube needs
+
+THUMB_SYSTEM = """\
+You write the words set big on YouTube thumbnails for educational videos and shorts. For each one,
+2-4 words: the hook that makes someone click, plain and concrete, not the title repeated, no emoji,
+no clickbait words ("Matrices that only stretch", "Never divide by zero?"). Use American English.
+Reply with one JSON object and nothing else: {"thumbnails": [{"id": str, "text": str}]}"""
+
+
+def thumbnail_texts(lessons: list[Lesson]) -> None:
+    """Fill in the thumbnail words of any that have none (videos made before they were written),
+    in one small call, and keep them on the lessons."""
+    todo = [l for l in lessons if not l.thumbnail.strip()]
+    if not todo:
+        return
+    prompt = "\n".join(f"- id {l.id}: {'short' if l.short_of else 'video'} titled {l.title!r}: {l.summary}" for l in todo)
+    data = _ask_json(THUMB_SYSTEM, prompt, effort="low", tier="light", step="youtube")
+    got = {str(t.get("id")): " ".join(str(t.get("text") or "").split()[:5]) for t in data.get("thumbnails") or [] if isinstance(t, dict)}
+    for l in todo:
+        l.thumbnail = got.get(l.id) or l.title.split(":")[0][:40]
+        fresh = store.get(l.id)
+        if fresh:
+            fresh.thumbnail = l.thumbnail
+            store.save(fresh)
+
+
+def thumbnail(lesson: Lesson, out: Path, theme: str = "night") -> Path:
+    """The video's thumbnail as a JPEG (YouTube takes up to 2 MB): 1280x720 for a video, 1080x1920
+    for a short. Its strongest frame with the thumbnail words set big (film.js thumbnail)."""
+    from playwright.sync_api import sync_playwright
+
+    from .video import _server_url
+
+    token = uuid.uuid4().hex[:12]
+    DRAFTS.mkdir(parents=True, exist_ok=True)
+    draft = DRAFTS / f"{token}.json"
+    draft.write_text(json.dumps({"id": f"draft-{token}", "title": lesson.title, "summary": "",
+                                 "video": lesson.video.model_dump(exclude_none=True),
+                                 "theme": theme if theme.split("-")[0] in THEMES else "night"}), encoding="utf-8")
+    size = {"width": 1080, "height": 1920} if lesson.video.format == "vertical" else {"width": 1280, "height": 720}
+    base, server = _server_url()
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            try:
+                page = browser.new_page(viewport=size)
+                page.goto(f"{base}/film.html#draft-{token}")
+                page.wait_for_function("window.__film?.ready || window.__filmError", timeout=120000)
+                err = page.evaluate("window.__filmError")
+                if err:
+                    raise ExportError(f"the film page failed: {err[:300]}")
+                page.evaluate("(t) => __film.thumbnail(t)", lesson.thumbnail or lesson.title)
+                page.wait_for_timeout(300)  # fonts settle on the new words
+                page.screenshot(path=str(out), type="jpeg", quality=90)
+            finally:
+                browser.close()
+    finally:
+        draft.unlink(missing_ok=True)
+        if server is not None:
+            server.should_exit = True
+    return out
+
+
+def bundle_path(lesson: Lesson) -> Path:
+    return EXPORTS / lesson.id / f"{_slug(lesson.title)}.youtube.zip"
+
+
+def _fresh_render(lesson: Lesson) -> dict | None:
+    """The lesson's last export, if its MP4 is newer than the lesson (nothing changed since)."""
+    d = EXPORTS / lesson.id
+    name = _slug(lesson.title)
+    mp4, srt_, txt = d / f"{name}.mp4", d / f"{name}.srt", d / f"{name}.txt"
+    try:
+        changed = store._path(lesson.id).stat().st_mtime
+    except OSError:
+        return None
+    if all(p.is_file() for p in (mp4, srt_, txt)) and mp4.stat().st_mtime >= changed:
+        return {"mp4": str(mp4), "srt": str(srt_), "description": str(txt)}
+    return None
+
+
+def export_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, theme: str = "night",
+                   sound_effects: bool = True, voicestudio_voice: str = "", music: bool = True) -> Path:
+    """Everything YouTube needs for a video and its shorts, in one ZIP: each one's MP4, thumbnail,
+    captions and description, and an upload checklist. Renders that are already up to date are reused."""
+    main = store.get(lesson_id)
+    if main is None or not main.video:
+        raise ExportError("That lesson has no video to export.")
+    shorts = [s for s in (store.get(i) for i in main.shorts) if s and s.video]
+    items = [main, *shorts]
+    job["stage"] = "Writing the thumbnail words"
+    thumbnail_texts(items)
+    archive = bundle_path(main)
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    count = len(items)
+    with TemporaryDirectory(dir=archive.parent) as directory:
+        work = Path(directory)
+        temporary = work / archive.name
+        top = _slug(main.title)
+        lines = [f"# Uploading \"{main.title}\"", "",
+                 "## The video", "",
+                 f"- Title: {main.title}",
+                 "- Video: video/ (the MP4)",
+                 "- Description: paste description.txt (its chapter timestamps become YouTube chapters)",
+                 "- Thumbnail: thumbnail.jpg (Details > Thumbnail > Upload file)",
+                 "- Captions: captions.srt (Subtitles > Add language > Upload file > With timing)", ""]
+        with ZipFile(temporary, "w") as zf:
+            for index, item in enumerate(items):
+                label = "The video" if index == 0 else f"Short {index} of {count - 1}"
+                folder = f"{top}/video" if index == 0 else f"{top}/shorts/{index:02d}-{_slug(item.title)}"
+                job["pct"] = round(100 * index / count)
+                job["stage"] = label
+                result = _fresh_render(item)
+                if result is None:
+                    result = export(item.id, voice, gender, theme=theme, sound_effects=sound_effects,
+                                    voicestudio_voice=voicestudio_voice, music=music,
+                                    log=lambda msg, label=label: job.update(stage=f"{label} · {msg}"),
+                                    progress=lambda pct, index=index: job.update(pct=round((index * 100 + pct) / count)))
+                else:
+                    job["stage"] = f"{label} · already rendered"
+                thumb = thumbnail(item, work / f"{index:02d}-thumbnail.jpg", theme)
+                zf.write(result["mp4"], f"{folder}/{Path(result['mp4']).name}")
+                zf.write(thumb, f"{folder}/thumbnail.jpg")
+                zf.write(result["srt"], f"{folder}/captions.srt")
+                zf.write(result["description"], f"{folder}/description.txt")
+                if index:
+                    lines += [f"## Short {index}: {item.title}", "",
+                              f"- Folder: shorts/{index:02d}-{_slug(item.title)}/",
+                              f"- Title: {item.title}",
+                              "- Description: paste description.txt",
+                              f"- Related video: set \"{main.title}\" (this link, shown on the short, is what sends viewers to the full lesson)",
+                              "- Captions: already burned into the video; captions.srt is there too if you want them selectable",
+                              "- Thumbnail: thumbnail.jpg (the Shorts cover can be set from the YouTube app)", ""]
+            if len(items) > 1:
+                lines += ["Upload the video first, so each short can link to it as its Related Video.", ""]
+            zf.writestr(f"{top}/UPLOAD.md", "\n".join(lines))
+        temporary.replace(archive)
+    job["pct"] = 100
+    return archive
+
+
 def revoice(lesson_id: str, name: str, provider: str | None = None, gender: str = "female", voice: str = "",
             log=print, progress=lambda pct: None) -> dict:
     """Swap the voice of an exported MP4 without rendering its picture again: record every line in the

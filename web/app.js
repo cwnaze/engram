@@ -1598,6 +1598,12 @@ async function viewStudio(lesson) {
     try { const r = await api(`/api/lessons/${id}/export`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") !== "0", ...exportVoice() } }); toast(`Rendering with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
     catch (e) { toast(e.message, 5000); renderBtn.disabled = false; }
   } }, "Render the MP4");
+  // the video, its shorts, thumbnails, captions and descriptions: one ZIP ready to upload
+  const everythingBtn = isShort ? null : h("button", { class: "btn", onclick: async () => {
+    everythingBtn.disabled = true;
+    try { const r = await api(`/api/lessons/${id}/export/everything`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") !== "0", ...exportVoice() } }); toast(`Exporting everything with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
+    catch (e) { toast(e.message, 5000); everythingBtn.disabled = false; }
+  } }, "Export everything for YouTube");
   let files = await api(`/api/lessons/${id}/exports`).catch(() => []);
   let shownMp4 = "";
   function paint() {
@@ -1610,11 +1616,16 @@ async function viewStudio(lesson) {
     else { send.disabled = false; changes.replaceChildren(changeForm); }
     const mp4 = files.find((f) => f.name.endsWith(".mp4"));
     const kids = [];
-    if (rendering) kids.push(h("div", { class: "gen-progress" }, h("strong", {}, `${/^New voice/.test(j.title) ? "Changing the voice" : "Rendering"}… ${j.progress}%`), progressBar(j.progress), h("span", { class: "muted" }, jobStage(j))));
+    if (rendering) kids.push(h("div", { class: "gen-progress" }, h("strong", {}, `${/^New voice/.test(j.title) ? "Changing the voice" : /^Exporting everything/.test(j.title) ? "Exporting the video, shorts and thumbnails" : "Rendering"}… ${j.progress}%`), progressBar(j.progress), h("span", { class: "muted" }, jobStage(j))));
     else {
       renderBtn.disabled = changing;
-      kids.push(h("div", { class: "row gap", style: "margin-top: 0" }, renderBtn,
+      if (everythingBtn) everythingBtn.disabled = changing || !!shortsJob();
+      kids.push(h("div", { class: "row gap", style: "margin-top: 0" }, renderBtn, everythingBtn,
         mp4?.stale ? h("span", { class: "muted small" }, "The video changed since this render: render it again.") : null));
+      if (everythingBtn) kids.push(h("p", { class: "muted small" }, (lesson.shorts?.length
+        ? `Export everything renders the video and its ${lesson.shorts.length === 1 ? "short" : `${lesson.shorts.length} shorts`} (reusing renders that are up to date), makes a thumbnail for each, and zips them with every caption file, description and an upload checklist.`
+        : "Export everything renders the video, makes its thumbnail, and zips it with the captions, description and an upload checklist.")
+        + (shortsJob() ? " Wait for the shorts to finish first." : "")));
     }
     if (mp4) {
       const player = mp4.url === shownMp4 ? render.querySelector("video") : h("video", { class: "studio-mp4", controls: true, preload: "metadata", src: `${mp4.url}?v=${mp4.bytes}` });

@@ -151,6 +151,7 @@ class Lesson(BaseModel):
     shorts: list[str] = []
     short_of: str = ""
     angle: str = ""
+    thumbnail: str = ""  # the 2-4 words set big on a YouTube video's or short's thumbnail
     guided: list[GuidedExercise] = []
     practice: list[Card] = []
 

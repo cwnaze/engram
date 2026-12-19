@@ -1144,3 +1144,14 @@ p.revoice-row { display: block; }
 .short-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .short-angle { position: absolute; top: 12px; left: 12px; font-size: 11.5px; font-weight: 700; text-transform: capitalize; color: var(--m-c1); background: color-mix(in srgb, var(--m-bg-a) 80%, transparent); padding: 2px 8px; border-radius: 99px; }
 .short-title { font: 700 16px/1.25 var(--m-display); text-wrap: balance; }
+
+/* ---------- thumbnails (film page, __film.thumbnail): the frame eased aside, 2-4 words big ----------
+   Landscape: words on the left third over a fade of the ground, the camera eased right. Vertical:
+   words across the top, the camera lower. Sized to the frame's width. */
+body.thumb #film::after { content: ""; position: absolute; inset: 0; pointer-events: none; }
+body.thumb-h #film::after { background: linear-gradient(90deg, var(--m-bg-b) 0%, color-mix(in srgb, var(--m-bg-b) 85%, transparent) 30%, transparent 58%); }
+body.thumb-v #film::after { background: linear-gradient(180deg, var(--m-bg-b) 0%, color-mix(in srgb, var(--m-bg-b) 80%, transparent) 26%, transparent 44%); }
+.thumb-text { position: absolute; z-index: 2; font: 800 8.6vw/1.02 var(--m-display); letter-spacing: -0.02em; color: var(--m-ink); text-wrap: balance; }
+body.thumb-h .thumb-text { left: 5.5%; top: 50%; translate: 0 -50%; width: 39%; font-size: 7.6vw; }
+body.thumb-v .thumb-text { left: 7%; right: 7%; top: 6%; font-size: 14vw; text-align: left; }
+.thumb-text .accent { color: var(--m-c2); }

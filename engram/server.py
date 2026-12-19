@@ -833,6 +833,29 @@ def export_lesson(lesson_id: str, req: ExportReq):
     return {"job": job_id, "voice": voice}
 
 
+@app.post("/api/lessons/{lesson_id}/export/everything")
+def export_everything(lesson_id: str, req: ExportReq):
+    """A YouTube video and its shorts, ready to upload: every MP4, thumbnail, caption file and
+    description, and an upload checklist, in one ZIP."""
+    lesson = _lesson(lesson_id)
+    if not lesson.youtube or lesson.short_of or not lesson.video:
+        raise HTTPException(400, "Export everything from the YouTube video's page.")
+    try:
+        exporter.ffmpeg()
+        voice = exporter.pick_provider(req.voice or None)
+    except exporter.ExportError as e:
+        raise HTTPException(400, str(e)) from e
+
+    def work(job):
+        exporter.export_youtube(lesson_id, voice, req.gender, job, theme=req.theme, sound_effects=req.sound_effects,
+                                voicestudio_voice=req.voicestudio_voice, music=req.music)
+        return {"id": lesson_id, "title": f"{lesson.title} (everything for YouTube)", "files": _export_files(lesson_id)}
+
+    job_id = _run_job(work, meta={"kind": "export", "title": f"Exporting everything: {lesson.title}", "note": lesson.source_note,
+                                  "lesson": lesson_id}, with_status=True)
+    return {"job": job_id, "voice": voice}
+
+
 @app.post("/api/plans/{plan_id}/export/youtube")
 def export_unit_youtube(plan_id: str, req: ExportReq):
     plan = _plan(plan_id)
@@ -876,7 +899,7 @@ def download_unit_youtube(plan_id: str):
 
 def _export_files(lesson_id: str) -> list[dict]:
     d = exporter.EXPORTS / lesson_id
-    kinds = {".mp4": "Video", ".srt": "Captions", ".txt": "Description + chapters"}
+    kinds = {".zip": "Everything for YouTube (ZIP)", ".mp4": "Video", ".srt": "Captions", ".txt": "Description + chapters"}
     files = sorted((p for p in d.glob("*") if p.suffix in kinds), key=lambda p: list(kinds).index(p.suffix)) if d.exists() else []
     # a render older than the lesson (its video was revised since) is out of date
     try:
@@ -919,7 +942,7 @@ def list_exports(lesson_id: str):
 @app.get("/api/lessons/{lesson_id}/exports/{name}")
 def get_export(lesson_id: str, name: str):
     path = exporter.EXPORTS / lesson_id / name
-    if "/" in name or "\\" in name or name.startswith(".") or not path.is_file() or path.suffix not in (".mp4", ".srt", ".txt"):
+    if "/" in name or "\\" in name or name.startswith(".") or not path.is_file() or path.suffix not in (".zip", ".mp4", ".srt", ".txt"):
         raise HTTPException(404, "no such export")
     return FileResponse(path, filename=name)
 

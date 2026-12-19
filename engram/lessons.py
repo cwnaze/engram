@@ -269,11 +269,13 @@ def add_video(vault: Vault, lesson: Lesson, context: str = "", log=lambda m: Non
 
 YOUTUBE_SYSTEM = """\
 You name a short educational YouTube video made from a student's lecture note. Reply with one
-JSON object and nothing else: {"title": str, "summary": str}.
+JSON object and nothing else: {"title": str, "summary": str, "thumbnail": str}.
 - title: what a viewer would search for, specific and plain, at most 70 characters, no clickbait,
   no emoji ("Green's Theorem: Turning a Loop Integral into an Area Integral").
 - summary: one sentence starting "You will be able to", saying what the viewer can do after
   watching. It is the video's teaching goal.
+- thumbnail: the 2-4 words set big on the thumbnail. Not the title again: the hook that makes
+  someone click, plain and concrete ("Matrices that only stretch", "Why loops become areas").
 Use American English."""
 
 
@@ -296,7 +298,8 @@ def generate_youtube(vault: Vault, note_name: str, section: str = "", focus: str
         named = _ask_json(YOUTUBE_SYSTEM, prompt, tier="light", step="youtube")
     lesson = Lesson(title=str(named.get("title") or section or note_name)[:90],
                     summary=str(named.get("summary") or f"You will be able to explain {section or note_name}."),
-                    source_note=note_name, source_section=section, youtube=True)
+                    source_note=note_name, source_section=section, youtube=True,
+                    thumbnail=" ".join(str(named.get("thumbnail") or "").split()[:5]))
     lesson.id = slug(lesson.title)
     lesson = add_video(vault, lesson, context, log=log)
     from . import export
