@@ -117,6 +117,13 @@ SECTIONS = [
         _f("ENGRAM_ELEVENLABS_SPEED", "Video speed with ElevenLabs", "number", "1.0", restart=True, builtin="1×",
            help="ElevenLabs already reads at a natural pace."),
     ]},
+    {"id": "youtube", "title": "YouTube", "link": "https://console.cloud.google.com/apis/credentials",
+     "intro": "Publishing straight to your channel through the YouTube Data API. In Google Cloud, turn on the YouTube Data API v3, "
+              "create an OAuth client of type Desktop app, and paste its ID and secret here; then connect your channel below.",
+     "fields": [
+         _f("YOUTUBE_CLIENT_ID", "OAuth client ID", placeholder="…apps.googleusercontent.com"),
+         _f("YOUTUBE_CLIENT_SECRET", "OAuth client secret", "secret", placeholder="GOCSPX-…"),
+     ]},
     {"id": "server", "title": "Server and files", "intro": "These take effect when engram restarts.", "fields": [
         _f("ENGRAM_HOST", "Host", default="127.0.0.1", restart=True, help="127.0.0.1 keeps engram on this computer only."),
         _f("ENGRAM_PORT", "Port", "int", "8765", restart=True),

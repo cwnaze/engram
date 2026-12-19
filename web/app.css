@@ -1155,3 +1155,45 @@ body.thumb-v #film::after { background: linear-gradient(180deg, var(--m-bg-b) 0%
 body.thumb-h .thumb-text { left: 5.5%; top: 50%; translate: 0 -50%; width: 39%; font-size: 7.6vw; }
 body.thumb-v .thumb-text { left: 7%; right: 7%; top: 6%; font-size: 14vw; text-align: left; }
 .thumb-text .accent { color: var(--m-c2); }
+
+/* YouTube publishing: the channel, the weekly schedule, and the posts on the queue */
+.yt-connect { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 10px; }
+.yt-connect .set-note { margin: 0; }
+.yt-rule { display: flex; flex-direction: column; gap: 10px; }
+.day-picks { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; max-width: 400px; }
+.day-pick { min-width: 0; padding: 7px 0; border-radius: 9px; border: 1px solid var(--line); background: var(--card); color: var(--ink-2); font: 600 13px var(--sans); cursor: pointer; transition: background .15s, border-color .15s, color .15s; }
+.day-pick:hover { border-color: var(--accent); color: var(--ink); }
+.day-pick[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.time-picks { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.time-pick { display: inline-flex; align-items: center; gap: 2px; }
+.time-pick .input { width: auto; padding: 7px 10px; font-variant-numeric: tabular-nums; }
+.yt-next { display: flex; flex-direction: column; gap: 4px; padding: 14px 0 12px; border-top: 1px solid var(--line); font-size: 13px; color: var(--ink-3); }
+.yt-next p { margin: 0; }
+.yt-next strong { color: var(--ink-2); font-weight: 600; margin-right: 4px; }
+.set-section .yt-sub, .yt-posts .yt-sub { margin: 18px 0 4px; font: 600 14px var(--sans); letter-spacing: 0; color: var(--ink-2); }
+.yt-posts { border-top: 1px solid var(--line); margin-top: 4px; }
+.yt-posts .post-list { margin-bottom: 0; }
+.post-list { list-style: none; margin: 10px 0 12px; padding: 0; }
+.post { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; align-items: center; gap: 4px 14px; padding: 11px 0; border-top: 1px solid var(--line); font-size: 13.5px; }
+.post:first-child { border-top: 0; }
+.post-kind { font-size: 11px; font-weight: 700; letter-spacing: .04em; color: var(--ink-3); border: 1px solid var(--line); border-radius: 99px; padding: 1px 8px; }
+.post-main { min-width: 0; }
+.post-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--ink); text-decoration: none; }
+.post-title:hover { color: var(--accent); }
+.post-detail { margin: 2px 0 0; font-size: 12.5px; line-height: 1.4; color: var(--ink-3); }
+.st-error .post-detail { color: var(--bad); }
+.post-when { color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.post-state { font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 99px; background: var(--paper-2); color: var(--ink-2); white-space: nowrap; }
+.post-state.scheduled { background: var(--accent-soft); color: var(--accent); }
+.post-state.published { background: var(--teal-soft); color: var(--teal); }
+.post-state.error { background: var(--bad-soft); color: var(--bad); }
+.post-state.uploading { background: var(--gold-soft); color: var(--ink); }
+.post-actions { display: inline-flex; align-items: center; gap: 12px; font-size: 12.5px; }
+.post-actions a { color: var(--ink-2); font-weight: 600; }
+.post-actions a:hover { color: var(--accent); }
+.post-actions .linkish { align-self: center; }
+@media (max-width: 640px) {
+  .post { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+  .post-kind { margin-top: 1px; }
+  .post-when, .post-state, .post-actions { grid-column: 2; justify-self: start; }
+}

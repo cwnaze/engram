@@ -768,6 +768,53 @@ def export_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, th
     return archive
 
 
+def publish_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, theme: str = "night",
+                    sound_effects: bool = True, voicestudio_voice: str = "", music: bool = True) -> list[dict]:
+    """Render a YouTube video and its shorts that aren't posted yet (or one short, from its own page),
+    make each one's thumbnail, put them on the upload queue in the schedule's next free slots, and
+    upload them (engram/youtube.py). Renders that are up to date are reused."""
+    from . import youtube
+
+    lesson = store.get(lesson_id)
+    if lesson is None or not lesson.video:
+        raise ExportError("That lesson has no video to publish.")
+    main = store.get(lesson.short_of) if lesson.short_of else lesson
+    if lesson.short_of:
+        items = [lesson]
+    else:
+        items = [lesson, *(s for s in (store.get(i) for i in lesson.shorts) if s and s.video)]
+    items = [i for i in items if not youtube.posted(i.id)]
+    if not items:
+        raise ExportError("Everything here is already on the YouTube queue.")
+    job["stage"] = "Writing the thumbnail words"
+    thumbnail_texts(items)
+    count = len(items)
+    posts = []
+    for index, item in enumerate(items):
+        label = "The video" if not item.short_of else f"Short: {item.title}"
+        job["pct"] = round(80 * index / count)
+        job["stage"] = label
+        result = _fresh_render(item)
+        if result is None:
+            result = export(item.id, voice, gender, theme=theme, sound_effects=sound_effects,
+                            voicestudio_voice=voicestudio_voice, music=music,
+                            log=lambda msg, label=label: job.update(stage=f"{label} · {msg}"),
+                            progress=lambda pct, index=index: job.update(pct=round(80 * (index * 100 + pct) / (count * 100))))
+        job["stage"] = f"{label} · thumbnail"
+        thumb = thumbnail(item, EXPORTS / item.id / "thumbnail.jpg", theme)
+        posts.append({"lesson_id": item.id, "kind": "short" if item.short_of else "video",
+                      "parent": item.short_of or "", "title": item.title, "parent_title": main.title if main and item.short_of else "",
+                      "description": Path(result["description"]).read_text(encoding="utf-8"),
+                      "mp4": result["mp4"], "srt": result["srt"], "thumbnail": str(thumb)})
+    added = youtube.enqueue(posts)
+    job["pct"] = 80
+    job["stage"] = "Uploading"
+    youtube.process(log=lambda m: job.update(stage=m), progress=lambda pct: job.update(pct=80 + round(pct / 5)))
+    job["pct"] = 100
+    ids = {e["id"] for e in added}
+    return [e for e in youtube.queue() if e["id"] in ids]
+
+
 def revoice(lesson_id: str, name: str, provider: str | None = None, gender: str = "female", voice: str = "",
             log=print, progress=lambda pct: None) -> dict:
     """Swap the voice of an exported MP4 without rendering its picture again: record every line in the

@@ -837,6 +837,37 @@ function pattern(src, onChange, examples) {
   return el;
 }
 
+// ---------------------------------------------------------------- YouTube posts
+
+const fmtSlot = (d) => new Date(d).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+// "Sun at 10:00 AM", "Mon–Sat at 12:00 PM", "Tue, Thu at 9:00 AM and 5:00 PM"
+function dayList(rule) {
+  const names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  const d = [...rule.days].sort();
+  const run = d.length > 2 && d.every((x, i) => !i || x === d[i - 1] + 1);
+  const days = d.length === 7 ? "daily" : run ? `${names[d[0]]}–${names[d[d.length - 1]]}` : d.map((x) => names[x]).join(", ");
+  const times = rule.times.map((t) => { const [hh, mm] = t.split(":").map(Number); return new Date(2000, 0, 1, hh, mm).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }); });
+  return `${days} at ${times.length > 1 ? `${times.slice(0, -1).join(", ")} and ${times[times.length - 1]}` : times[0]}`;
+}
+const POST_STATES = { queued: "Waiting to upload", uploading: "Uploading", scheduled: "Scheduled", published: "Live", error: "Failed" };
+
+// a list of posts on the YouTube queue: what it is, when it goes live, where it stands
+function postList(posts, { onChange = () => {}, manage = false } = {}) {
+  return h("ul", { class: "post-list" }, posts.map((p) => h("li", { class: `post st-${p.status}` },
+    h("span", { class: "post-kind" }, p.kind === "video" ? "Video" : "Short"),
+    h("div", { class: "post-main" },
+      h("a", { class: "post-title", href: `#/lesson/${p.lesson_id}` }, p.title),
+      p.error || p.note ? h("p", { class: "post-detail" }, p.error || p.note) : null),
+    h("time", { class: "post-when", datetime: p.publish_at }, fmtSlot(p.publish_at)),
+    h("span", { class: `post-state ${p.status}` }, POST_STATES[p.status] || p.status),
+    h("span", { class: "post-actions" },
+      p.video_id ? h("a", { href: `https://studio.youtube.com/video/${p.video_id}/edit`, target: "_blank", rel: "noopener" }, "Studio") : null,
+      manage && p.status !== "uploading" && p.status !== "published" ? h("button", { class: "linkish", onclick: async () => {
+        if (!confirm(p.video_id ? `Delete "${p.title}" from YouTube and the schedule?` : `Take "${p.title}" off the schedule?`)) return;
+        try { await api(`/api/youtube/posts/${p.id}`, { method: "DELETE" }); onChange(); } catch (e) { toast(e.message, 5000); }
+      } }, p.video_id ? "Delete" : "Remove") : null))));
+}
+
 // ---------------------------------------------------------------- settings
 
 // Everything engram reads from .env, editable here: voices and their keys, model backends, generation.
@@ -849,12 +880,22 @@ const SETTING_GROUPS = [
   { id: "voice", title: "Voice", sections: ["voice", "elevenlabs", "voicestudio", "local"] },
   { id: "models", title: "Models", sections: ["llm", "routes", "openai", "other-models"] },
   { id: "generation", title: "Generation", sections: ["generation"] },
+  { id: "youtube", title: "YouTube", sections: ["youtube"] },
   { id: "advanced", title: "Advanced", sections: ["server"] },
 ];
 
 async function viewSettings(tab) {
+  // back from Google's sign-in: #/settings/youtube?yt=connected (or the reason it didn't work)
+  const [tabName, query] = (tab || "").split("?");
+  tab = tabName;
+  const ytResult = new URLSearchParams(query || "").get("yt");
+  if (ytResult) {
+    history.replaceState(null, "", "#/settings/youtube");
+    toast(ytResult === "connected" ? "Your YouTube channel is connected." : ytResult === "cancelled" || ytResult === "access_denied" ? "YouTube wasn't connected." : ytResult, 6000);
+  }
   let info;
   try { info = await api("/api/settings"); } catch (e) { return setMain(h("p", { class: "error" }, e.message)); }
+  let yt = tab === "youtube" ? await api("/api/youtube").catch(() => null) : null;
   const here = location.hash;
   let elVoices = null; // the ElevenLabs account's voices, once loaded
   let elState = "idle", elError = ""; // idle · loading · ready · error
@@ -887,6 +928,7 @@ async function viewSettings(tab) {
       if (location.hash !== here) return;
       if (!value) overriding.delete(f.key);
       redraw(f.key, f.key);
+      if (f.key.startsWith("YOUTUBE_")) ytReload();
       if (f.key === "ELEVENLABS_API_KEY") { if (value) loadVoices(); else { elVoices = null; elState = "idle"; redraw(f.key, f.key); } }
       if (focus) document.getElementById(focus)?.focus();
     } catch (err) {
@@ -1021,6 +1063,7 @@ async function viewSettings(tab) {
     const names = (list) => list.join(", ");
     if (s.id === "voice") return h("p", { class: "set-note" }, "Ready on this computer: ", h("strong", {}, names(a.tts.map((p) => VOICE_NAMES[p]?.split(" (")[0] || p))));
     if (s.id === "llm") return h("p", { class: "set-note" }, "Set up here: ", h("strong", {}, names(Object.keys(BACKEND_NAMES).filter((b) => a.llm[b]).map((b) => BACKEND_NAMES[b])) || "none"));
+    if (s.id === "youtube") return ytConnection();
     if (s.id === "elevenlabs") {
       if (elState === "ready") return h("p", { class: "set-note" }, h("span", { class: "dot ok" }), `Connected · ${elVoices.length} voices on your account`);
       if (elState === "loading") return h("p", { class: "set-note" }, "Checking your key…");
@@ -1037,6 +1080,7 @@ async function viewSettings(tab) {
     if (s.id === "voicestudio") return a.tts.includes("voicestudio") ? ["ok", "Running"] : ["off", "Not running"];
     if (s.id === "local") { const on = ["qwen", "kokoro", "say"].filter((p) => a.tts.includes(p)); return on.length ? ["ok", on.map((p) => VOICE_NAMES[p].split(" (")[0].replace(/ voice$/, "")).join(", ")] : ["off", "None installed"]; }
     if (s.id === "openai") return a.llm.openai ? ["ok", "Set up"] : ["off", "Not set up"];
+    if (s.id === "youtube") return null;
     if (s.id === "other-models") { const on = ["codex", "agy"].filter((b) => a.llm[b]); return on.length ? ["ok", on.map((b) => BACKEND_NAMES[b]).join(", ")] : ["off", "Not installed"]; }
     return null;
   }
@@ -1057,6 +1101,115 @@ async function viewSettings(tab) {
     return d;
   }
 
+  // ---- YouTube: the channel, the weekly schedule, and the posts on the queue
+  async function ytReload() {
+    yt = await api("/api/youtube").catch(() => yt);
+    if (location.hash.startsWith("#/settings/youtube")) draw();
+  }
+  function ytConnection() {
+    if (!yt) return null;
+    if (!yt.configured) return h("p", { class: "set-note" }, "Add the client ID and secret, then connect your channel here. In the OAuth client, ",
+      h("code", {}, yt.redirect_uri), " is where Google sends you back.");
+    if (!yt.connected) return h("div", { class: "yt-connect" },
+      h("p", { class: "set-note" }, h("span", { class: "dot bad" }), "No channel connected"),
+      h("a", { class: "btn primary small", href: "/api/youtube/connect" }, "Connect a YouTube channel"));
+    return h("div", { class: "yt-connect" },
+      h("p", { class: "set-note" }, h("span", { class: "dot ok" }), "Connected to ", h("strong", {}, yt.channel || "your channel")),
+      h("button", { class: "btn ghost small", onclick: async () => {
+        if (!confirm("Disconnect this channel? Posts already on YouTube stay scheduled; waiting uploads wait until you connect again.")) return;
+        await api("/api/youtube/disconnect", { method: "POST" }).catch((e) => toast(e.message));
+        ytReload();
+      } }, "Disconnect"));
+  }
+
+  function ytSchedule() {
+    const sched = structuredClone(yt.schedule);
+    const note = h("span", { role: "status" }); // "Saved", fading, after each change
+    async function save() {
+      try { yt.schedule = await api("/api/youtube/schedule", { method: "PUT", body: sched }); note.replaceChildren(h("span", { class: "setting-saved" }, "Saved")); next.replaceChildren(...nextSlots()); }
+      catch (e) { toast(e.message, 5000); note.replaceChildren(); }
+    }
+    const next = h("div", { class: "yt-next" });
+    function nextSlots() {
+      // the next few slots of each kind, worked out here the way the server does (local time)
+      const out = [];
+      for (const kind of ["video", "short"]) {
+        const r = sched[kind]; const got = []; const d = new Date(); d.setHours(0, 0, 0, 0);
+        const soon = Date.now() + 30 * 60e3;
+        for (let i = 0; i < 60 && got.length < 3 && r.days.length && r.times.length; i++, d.setDate(d.getDate() + 1)) {
+          const wd = (d.getDay() + 6) % 7; // Monday = 0, as the server counts
+          if (!r.days.includes(wd)) continue;
+          for (const t of r.times) { const [hh, mm] = t.split(":").map(Number); const at = new Date(d); at.setHours(hh, mm); if (at > soon && got.length < 3) got.push(at); }
+        }
+        out.push(h("p", {}, h("strong", {}, kind === "video" ? "Next video slots" : "Next short slots"), " ", got.map(fmtSlot).join(" · ") || "none"));
+      }
+      return out;
+    }
+    next.replaceChildren(...nextSlots());
+    function kindRow(kind, label, help) {
+      const r = sched[kind];
+      const days = h("div", { class: "day-picks", role: "group", "aria-label": `${label}: days` },
+        ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d, i) => h("button", { type: "button", class: "day-pick",
+          "aria-pressed": String(r.days.includes(i)), onclick: (e) => {
+            if (r.days.length === 1 && r.days[0] === i) return toast("Keep at least one day.");
+            r.days = r.days.includes(i) ? r.days.filter((x) => x !== i) : [...r.days, i].sort();
+            e.currentTarget.setAttribute("aria-pressed", String(r.days.includes(i)));
+            save();
+          } }, d)));
+      const times = h("div", { class: "time-picks" });
+      function paintTimes() {
+        times.replaceChildren(...r.times.map((t, i) => h("span", { class: "time-pick" },
+          h("input", { type: "time", class: "input", value: t, "aria-label": `${label}: time ${i + 1}`, onchange: (e) => {
+            if (!e.target.value) return; r.times[i] = e.target.value; r.times = [...new Set(r.times)].sort(); paintTimes(); save();
+          } }),
+          r.times.length > 1 ? h("button", { type: "button", class: "btn ghost small", "aria-label": `Remove ${t}`, onclick: () => {
+            r.times.splice(i, 1); paintTimes(); save();
+          } }, "Remove") : null)),
+          h("button", { type: "button", class: "btn ghost small", onclick: () => {
+            const last = r.times[r.times.length - 1] || "12:00";
+            const hh = (Number(last.slice(0, 2)) + 4) % 24;
+            r.times = [...new Set([...r.times, `${String(hh).padStart(2, "0")}:${last.slice(3)}`])].sort(); paintTimes(); save();
+          } }, "Add a time"));
+      }
+      paintTimes();
+      return h("div", { class: "set-row" },
+        h("div", { class: "set-label" }, h("label", {}, label), h("p", {}, help)),
+        h("div", { class: "set-control yt-rule" }, days, times));
+    }
+    const privacy = h("select", { class: "input", id: "yt-privacy", onchange: (e) => { sched.privacy = e.target.value; save(); } },
+      h("option", { value: "public", selected: sched.privacy === "public" }, "Public at its time (default)"),
+      h("option", { value: "unlisted", selected: sched.privacy === "unlisted" }, "Unlisted as soon as it uploads"));
+    return h("section", { class: "set-section" },
+      h("div", { class: "set-head" }, h("h2", {}, "Posting schedule"), note),
+      h("p", { class: "set-intro" }, "Each upload takes the next free slot of its kind. A video's shorts always come after the video, so the link in each short works on day one. Times are this computer's time zone."),
+      h("div", { class: "set-rows" },
+        kindRow("video", "Videos", "Days and times a full lesson goes live."),
+        kindRow("short", "Shorts", "One time is one short that day."),
+        h("div", { class: "set-row" },
+          h("div", { class: "set-label" }, h("label", { for: "yt-privacy" }, "When a post goes live"),
+            h("p", {}, "Uploads stay private until their slot, then YouTube makes them public. Unlisted skips the schedule.")),
+          h("div", { class: "set-control" }, privacy))),
+      next);
+  }
+
+  function ytQueue() {
+    const posts = [...yt.queue].sort((a, b) => a.publish_at.localeCompare(b.publish_at));
+    const live = posts.filter((p) => p.status !== "published");
+    const done = posts.filter((p) => p.status === "published").slice(-5).reverse();
+    const waiting = posts.some((p) => p.status === "queued" || (p.status === "error" && !p.video_id));
+    return h("section", { class: "set-section" },
+      h("div", { class: "set-head" }, h("h2", {}, "Upcoming posts"),
+        waiting && yt.connected ? h("button", { class: "btn ghost small set-link", onclick: async (e) => {
+          e.currentTarget.disabled = true;
+          await api("/api/youtube/retry", { method: "POST" }).catch((err) => toast(err.message));
+          toast("Uploading what's waiting.");
+          setTimeout(ytReload, 4000);
+        } }, "Upload waiting posts now") : null),
+      live.length ? postList(live, { onChange: ytReload, manage: true })
+        : h("p", { class: "set-intro" }, "Nothing scheduled. Open a YouTube video and press Publish to YouTube."),
+      done.length ? [h("h3", { class: "yt-sub" }, "Recently live"), postList(done, { onChange: ytReload })] : null);
+  }
+
   function draw() {
     panels.clear();
     const group = SETTING_GROUPS.find((g) => g.id === tab) || SETTING_GROUPS[0];
@@ -1070,6 +1223,7 @@ async function viewSettings(tab) {
           SETTING_GROUPS.map((g) => h("a", { href: `#/settings/${g.id}`, class: g === group ? "active" : "", "aria-current": g === group ? "page" : null }, g.title)),
           h("a", { href: "#/setup", class: "nav-out" }, "Vault setup")),
         h("div", { class: "settings-pane" }, list,
+          group.id === "youtube" && yt ? [ytSchedule(), ytQueue()] : null,
           group.id === "advanced" ? h("p", { class: "set-note env-file" }, "Saved to ", h("code", {}, info.env_file)) : null))));
   }
   draw();
@@ -1533,7 +1687,7 @@ async function viewStudio(lesson) {
   const id = lesson.id;
   const isShort = !!lesson.short_of;
   const parent = isShort ? state.lessons.find((l) => l.id === lesson.short_of) : null;
-  const busy = () => state.jobs.find((j) => j.lesson === id && j.status === "running" && ["video", "export"].includes(j.kind));
+  const busy = () => state.jobs.find((j) => j.lesson === id && j.status === "running" && ["video", "export", "publish"].includes(j.kind));
   const shortsJob = () => state.jobs.find((j) => j.lesson === id && j.kind === "shorts" && j.status === "running");
   const stage = h("div", { class: "studio-player" }, h("p", { class: "muted pad" }, "Loading the preview…"));
   const changes = h("div", { class: "panel studio-panel" });
@@ -1604,6 +1758,16 @@ async function viewStudio(lesson) {
     try { const r = await api(`/api/lessons/${id}/export/everything`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") !== "0", ...exportVoice() } }); toast(`Exporting everything with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
     catch (e) { toast(e.message, 5000); everythingBtn.disabled = false; }
   } }, "Export everything for YouTube");
+  // publish: render what isn't yet, then upload each to the channel in its slot on the schedule
+  const ytInfo = await api("/api/youtube").catch(() => null);
+  const postIds = [id, ...(isShort ? [] : lesson.shorts || [])];
+  let posts = await api(`/api/youtube/posts?lessons=${postIds.join(",")}`).catch(() => []);
+  const unposted = () => postIds.filter((x) => (x === id || state.lessons.find((l) => l.id === x)) && !posts.some((p) => p.lesson_id === x && p.status !== "error"));
+  const publishBtn = h("button", { class: "btn", onclick: async () => {
+    publishBtn.disabled = true;
+    try { const r = await api(`/api/lessons/${id}/publish`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") !== "0", ...exportVoice() } }); toast(`Publishing with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
+    catch (e) { toast(e.message, 5000); publishBtn.disabled = false; }
+  } }, "Publish to YouTube");
   let files = await api(`/api/lessons/${id}/exports`).catch(() => []);
   let shownMp4 = "";
   function paint() {
@@ -1616,17 +1780,23 @@ async function viewStudio(lesson) {
     else { send.disabled = false; changes.replaceChildren(changeForm); }
     const mp4 = files.find((f) => f.name.endsWith(".mp4"));
     const kids = [];
-    if (rendering) kids.push(h("div", { class: "gen-progress" }, h("strong", {}, `${/^New voice/.test(j.title) ? "Changing the voice" : /^Exporting everything/.test(j.title) ? "Exporting the video, shorts and thumbnails" : "Rendering"}… ${j.progress}%`), progressBar(j.progress), h("span", { class: "muted" }, jobStage(j))));
+    const publishing = j?.kind === "publish";
+    if (rendering || publishing) kids.push(h("div", { class: "gen-progress" }, h("strong", {}, `${publishing ? "Publishing to YouTube" : /^New voice/.test(j.title) ? "Changing the voice" : /^Exporting everything/.test(j.title) ? "Exporting the video, shorts and thumbnails" : "Rendering"}… ${j.progress}%`), progressBar(j.progress), h("span", { class: "muted" }, jobStage(j))));
     else {
       renderBtn.disabled = changing;
       if (everythingBtn) everythingBtn.disabled = changing || !!shortsJob();
-      kids.push(h("div", { class: "row gap", style: "margin-top: 0" }, renderBtn, everythingBtn,
+      const left = unposted();
+      publishBtn.disabled = changing || !!shortsJob() || !ytInfo?.connected || !left.length;
+      publishBtn.textContent = !left.length ? "On the YouTube schedule" : posts.some((p) => p.status !== "error") ? "Publish the rest to YouTube" : "Publish to YouTube";
+      kids.push(h("div", { class: "row gap", style: "margin-top: 0" }, renderBtn, everythingBtn, publishBtn,
         mp4?.stale ? h("span", { class: "muted small" }, "The video changed since this render: render it again.") : null));
       if (everythingBtn) kids.push(h("p", { class: "muted small" }, (lesson.shorts?.length
         ? `Export everything renders the video and its ${lesson.shorts.length === 1 ? "short" : `${lesson.shorts.length} shorts`} (reusing renders that are up to date), makes a thumbnail for each, and zips them with every caption file, description and an upload checklist.`
         : "Export everything renders the video, makes its thumbnail, and zips it with the captions, description and an upload checklist.")
         + (shortsJob() ? " Wait for the shorts to finish first." : "")));
+      kids.push(publishNote(left));
     }
+
     if (mp4) {
       const player = mp4.url === shownMp4 ? render.querySelector("video") : h("video", { class: "studio-mp4", controls: true, preload: "metadata", src: `${mp4.url}?v=${mp4.bytes}` });
       shownMp4 = mp4.url;
@@ -1638,8 +1808,26 @@ async function viewStudio(lesson) {
       : "Renders a 1080p MP4 with narration, plus captions (.srt) and a description with chapter timestamps."));
     if (isShort && parent) kids.push(h("p", { class: "muted small" }, "When you upload it, set ", h("strong", {}, parent.title),
       " as the short's Related Video in YouTube Studio. That link, shown on the short itself, is what sends viewers to the full lesson."));
+    if (posts.length) kids.push(h("div", { class: "yt-posts" }, h("h3", { class: "yt-sub" }, "On YouTube"), postList(posts, { onChange: refreshPosts })));
     render.replaceChildren(...kids);
     paintShelf();
+  }
+
+  function publishNote(left) {
+    if (!ytInfo) return null;
+    if (!ytInfo.connected) return h("p", { class: "muted small" }, "To publish straight to your channel, ",
+      h("a", { href: "#/settings/youtube" }, "connect YouTube in Settings"), ".");
+    if (!left.length) return null;
+    const sched = ytInfo.schedule;
+    const n = left.filter((x) => x !== id).length, shorts = n === 1 ? "short" : `${n} shorts`;
+    const what = isShort ? "this short" : !left.includes(id) ? `the ${shorts} not yet posted` : n ? `the video and its ${shorts}` : "the video";
+    return h("p", { class: "muted small" }, `Publish renders ${what}, uploads ${left.length === 1 ? "it" : "them"} to `, h("strong", {}, ytInfo.channel || "your channel"),
+      ` and schedules each for the next free slot (videos ${dayList(sched.video)}, shorts ${dayList(sched.short)}). `,
+      h("a", { href: "#/settings/youtube" }, "Change the schedule"), ".");
+  }
+  async function refreshPosts() {
+    posts = await api(`/api/youtube/posts?lessons=${postIds.join(",")}`).catch(() => posts);
+    paint();
   }
 
   // the video's shorts: a shelf of vertical tiles, each opening its own studio page
@@ -1674,6 +1862,7 @@ async function viewStudio(lesson) {
       // a change or render just finished: a changed video reloads the page, a render shows its file
       if (was === "video") return viewLesson(id, "");
       files = await api(`/api/lessons/${id}/exports`).catch(() => files);
+      if (was === "publish") posts = await api(`/api/youtube/posts?lessons=${postIds.join(",")}`).catch(() => posts);
     }
     was = now;
     paint();

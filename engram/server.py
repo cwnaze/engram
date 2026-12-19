@@ -13,12 +13,12 @@ from typing import Literal
 from urllib.parse import quote
 
 from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 
 from . import export as exporter
-from . import llm, narration, plans, secretary, tts
+from . import llm, narration, plans, secretary, tts, youtube
 from .config import ROOT, settings
 from .lessons import add_video, generate, generate_youtube, grade, more_practice, revise_video, slug, stage_progress, store, wake_paused
 from .schema import Exam, Lesson, Plan
@@ -64,6 +64,7 @@ def _seed_examples() -> None:
 _seed_examples()
 tts.warm()
 threading.Thread(target=lambda: __import__("engram.sfx", fromlist=["ensure"]).ensure(), daemon=True).start()
+youtube.start()  # uploads what's waiting on the YouTube queue (after a quota stop or a restart)
 
 
 def _run_job(fn, *args, meta: dict | None = None, with_status: bool = False) -> str:
@@ -854,6 +855,113 @@ def export_everything(lesson_id: str, req: ExportReq):
     job_id = _run_job(work, meta={"kind": "export", "title": f"Exporting everything: {lesson.title}", "note": lesson.source_note,
                                   "lesson": lesson_id}, with_status=True)
     return {"job": job_id, "voice": voice}
+
+
+@app.post("/api/lessons/{lesson_id}/publish")
+def publish_lesson(lesson_id: str, req: ExportReq):
+    """Render a YouTube video and its shorts (or one short), then upload them to the channel, each
+    scheduled for the next free slot of its kind (engram/youtube.py)."""
+    lesson = _lesson(lesson_id)
+    if not lesson.youtube or not lesson.video:
+        raise HTTPException(400, "Only a YouTube video or short can be published.")
+    st = youtube.status()
+    if not st["connected"]:
+        raise HTTPException(400, "Connect your YouTube channel in Settings › YouTube first.")
+    try:
+        exporter.ffmpeg()
+        voice = exporter.pick_provider(req.voice or None)
+    except exporter.ExportError as e:
+        raise HTTPException(400, str(e)) from e
+
+    def work(job):
+        posts = exporter.publish_youtube(lesson_id, voice, req.gender, job, theme=req.theme, sound_effects=req.sound_effects,
+                                         voicestudio_voice=req.voicestudio_voice, music=req.music)
+        return {"id": lesson_id, "title": f"{lesson.title} (on the YouTube schedule)", "posts": posts}
+
+    job_id = _run_job(work, meta={"kind": "publish", "title": f"Publishing {lesson.title}", "note": lesson.source_note,
+                                  "lesson": lesson_id}, with_status=True)
+    return {"job": job_id, "voice": voice}
+
+
+@app.get("/api/youtube")
+def youtube_info(request: Request):
+    _local_only(request)
+    youtube.refresh_published()
+    return {**youtube.status(), "schedule": youtube.schedule(), "queue": youtube.queue()}
+
+
+@app.get("/api/youtube/posts")
+def youtube_posts(lessons: str = ""):
+    """The queue's posts for these lessons (comma-separated ids)."""
+    youtube.refresh_published()
+    return youtube.for_lessons([x for x in lessons.split(",") if x])
+
+
+@app.put("/api/youtube/schedule")
+def youtube_schedule(request: Request, req: dict = Body()):
+    _local_only(request)
+    try:
+        return youtube.save_schedule(req)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@app.get("/api/youtube/connect")
+def youtube_connect(request: Request):
+    _local_only(request)
+    try:
+        return RedirectResponse(youtube.auth_url())
+    except youtube.YouTubeError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@app.get("/api/youtube/callback")
+def youtube_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+    _local_only(request)
+    if error or not code:
+        return RedirectResponse(f"/#/settings/youtube?yt={quote(error or 'cancelled')}")
+    try:
+        youtube.finish_auth(code, state)
+    except youtube.YouTubeError as e:
+        return RedirectResponse(f"/#/settings/youtube?yt={quote(str(e))}")
+    return RedirectResponse("/#/settings/youtube?yt=connected")
+
+
+@app.post("/api/youtube/disconnect")
+def youtube_disconnect(request: Request):
+    _local_only(request)
+    youtube.disconnect()
+    return youtube.status()
+
+
+@app.post("/api/youtube/retry")
+def youtube_retry(request: Request):
+    """Try the waiting uploads now (the quota was reset, or a failed one was fixed)."""
+    _local_only(request)
+    for e in youtube.queue():
+        if e["status"] == "error" and e.get("video_id") == "" and Path(e.get("mp4", "")).is_file():
+            youtube._update(e["id"], status="queued", error="")
+    youtube.wake()
+    return {"ok": True}
+
+
+@app.put("/api/youtube/posts/{entry_id}")
+def youtube_move(request: Request, entry_id: str, req: dict = Body()):
+    _local_only(request)
+    try:
+        return youtube.reschedule(entry_id, str(req.get("publish_at") or ""))
+    except youtube.YouTubeError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@app.delete("/api/youtube/posts/{entry_id}")
+def youtube_remove(request: Request, entry_id: str):
+    _local_only(request)
+    try:
+        youtube.remove(entry_id)
+    except youtube.YouTubeError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"ok": True}
 
 
 @app.post("/api/plans/{plan_id}/export/youtube")

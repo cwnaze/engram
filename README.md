@@ -70,6 +70,28 @@ for a revised storyboard, up to two rounds; the loop stops early once only minor
 ./engram.sh lesson video <lesson-id> [--rounds 2] [--no-review]   # (re)make a lesson's video
 ```
 
+## Publishing to YouTube
+
+A YouTube video's page has **Publish to YouTube**: it renders the video and its shorts (reusing renders
+that are up to date), makes their thumbnails, and uploads each one through the YouTube Data API v3,
+private, with a `publishAt` time. YouTube itself makes it public at that time, so engram doesn't have to be
+running then. Each upload takes the next free slot on the **posting schedule** (Settings › YouTube): days
+of the week and times, one set for videos and one for shorts. The default is videos on Sundays at 10:00 and
+one short a day Monday to Saturday at noon. A video's shorts always go after the video, and each short's
+description links to it. A short's page publishes just that short.
+
+Setup: in Google Cloud, turn on the YouTube Data API v3, make an OAuth client of type **Desktop app**, paste
+its ID and secret into Settings › YouTube, and press **Connect a YouTube channel**. Upcoming posts are listed
+there and on each video's page. A post that hasn't uploaded yet can be removed, and deleting one that has
+also deletes it on YouTube.
+
+Each upload costs about 1,600 of the API's default 10,000 daily quota units, so a video with six shorts
+won't all upload in one day. What's left waits on the queue (`data/youtube/queue.json`) and engram tries
+again every half hour. The quota resets at midnight Pacific. A post whose slot passed while it waited moves
+to the next free one. Google keeps uploads from an unaudited API project private, so to post publicly the
+project must pass YouTube's API compliance audit. While the OAuth consent screen is in Testing, the sign-in
+also expires after 7 days, so publish the app (it can stay unverified for your own use).
+
 ## Sharing lessons
 
 Open **Export** on a lesson and choose **Engram** to download a JSON
