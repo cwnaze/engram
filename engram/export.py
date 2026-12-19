@@ -19,6 +19,7 @@ import random
 import re
 import shutil
 import subprocess
+import threading
 import uuid
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -165,8 +166,21 @@ def _order(lesson: Lesson, si: int, choices: list[str]) -> list[str]:
     return out
 
 
+_REVEAL_LOCKS: dict[str, threading.Lock] = {}
+_REVEAL_GUARD = threading.Lock()
+
+
 def reveals(lesson: Lesson, log=print) -> dict[int, dict]:
-    """{scene index: {order, answer, ask, reveal, why}} for every scene with a check, cached."""
+    """{scene index: {order, answer, ask, reveal, why}} for every scene with a check, cached. One
+    writer per lesson: a second caller (a reload, the export) waits and then reads the cache, instead
+    of starting the same Claude calls again (reloads had six running at once)."""
+    with _REVEAL_GUARD:
+        lock = _REVEAL_LOCKS.setdefault(lesson.id, threading.Lock())
+    with lock:
+        return _reveals(lesson, log)
+
+
+def _reveals(lesson: Lesson, log=print) -> dict[int, dict]:
     checks = {si: sc.check for si, sc in enumerate(lesson.video.scenes) if sc.check}
     if not checks:
         return {}

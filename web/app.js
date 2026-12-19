@@ -1724,16 +1724,19 @@ async function viewStudio(lesson) {
     shelf ? [h("h2", { class: "sub" }, "4 · Shorts"), shelf] : null));
 
   // the preview: the player in YouTube mode, with the reveals the export will narrate
-  if (lesson.video) {
+  // the reveals are written by Claude the first time (a minute or two after the checks change): the
+  // preview waits for them on its own, and the rest of the page fills in meanwhile
+  if (lesson.video) (async () => {
     await mathReady();
     await themeFonts();
-    stage.replaceChildren(h("p", { class: "muted pad" }, "Preparing the quick-check reveals (only slow the first time)…"));
+    stage.replaceChildren(h("p", { class: "muted pad" }, "Writing the quick-check reveals. This takes a minute or two after the checks change; the rest of the page works meanwhile."));
     const reveals = await api(`/api/lessons/${id}/reveals`).catch(() => ({}));
-    if (location.hash.split("/")[2] !== id) return;
+    if (location.hash.split("/")[2] !== id || !stage.isConnected) return;
     cleanup(); // a render that finished while this one waited left a player running: stop it first
     cleanup = runVideo(lesson, stage, { h, rich, shuffle, stripMd, narrator, speeds, onFinish: () => render.scrollIntoView({ behavior: "smooth" }),
       markDone: () => {}, safeSet, VOICE_NAMES, videoTheme, setVideoTheme, onTheme: route, youtube: { reveals, hold: 10 } });
-  } else stage.replaceChildren(h("p", { class: "muted pad" }, "The video isn't made yet."));
+  })();
+  else stage.replaceChildren(h("p", { class: "muted pad" }, "The video isn't made yet."));
 
   // changes: plain notes, for the whole video or one scene; the storyboard is rewritten, then
   // rendered and checked again like a new video
