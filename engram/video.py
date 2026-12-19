@@ -449,6 +449,25 @@ def _registry(scenes: list[MotionScene]) -> str:
                      for k, v in live.items())
 
 
+def batch_scenes(data, n: int, first: int, last: int) -> dict:
+    """A storyboard batch reply as {"scenes": [n scenes]}, or ValueError saying what's wrong (so
+    _ask_json keeps it and asks again). Takes the near misses: one scene on its own, or the scenes
+    under "scene"."""
+    if isinstance(data, dict) and "scenes" not in data:
+        if isinstance(data.get("scene"), (dict, list)):
+            data = {**data, "scenes": data["scene"] if isinstance(data["scene"], list) else [data["scene"]]}
+        elif "beats" in data:
+            data = {"scenes": [data]}
+    scenes = data.get("scenes") if isinstance(data, dict) else None
+    if not isinstance(scenes, list) or len(scenes) != n:
+        got = len(scenes) if isinstance(scenes, list) else 0
+        raise ValueError(f"asked for scenes {first}-{last} ({n} scene{'s' if n != 1 else ''}) and got {got}. "
+                         f"Reply with {{\"scenes\": [...]}} holding exactly those {n}, each whole.")
+    for s in scenes:
+        MotionScene.model_validate(s)  # a malformed scene is a bad reply too (ValidationError)
+    return {**data, "scenes": scenes}
+
+
 def storyboard(note_name: str, body: str, lesson: Lesson, context: str = "", log=lambda m: None, keep: Path | None = None) -> Video:
     """Outline the whole video, then storyboard it a couple of scenes at a time."""
     head = f"Lesson: {lesson.title}\nGoal: {lesson.summary}\nNote: {note_name}"
@@ -461,7 +480,13 @@ def storyboard(note_name: str, body: str, lesson: Lesson, context: str = "", log
     # progress survives a usage limit: the outline and each finished batch are saved to `keep`, and a
     # resumed run continues from them instead of paying for them twice
     saved = json.loads(keep.read_text(encoding="utf-8")) if keep and keep.exists() else {}
-    outline = saved.get("outline") or _ask_json(OUTLINE_SYSTEM, head + "\n\nPlan the video.", effort="low", tier="bulk", step="outline")
+    def full_outline(data):
+        if not isinstance(data, dict) or len(data.get("scenes") or []) < 3:
+            raise ValueError("the outline needs a \"scenes\" list: a hook, the concept scenes and a recap (at least three)")
+        return data
+
+    outline = saved.get("outline") or _ask_json(OUTLINE_SYSTEM, head + "\n\nPlan the video.", effort="low", tier="bulk", step="outline",
+                                                 check=full_outline)
     if keep and not saved:
         keep.write_text(json.dumps({"outline": outline, "scenes": []}, ensure_ascii=False), encoding="utf-8")
     plan = outline.get("scenes") or []
@@ -488,10 +513,9 @@ def storyboard(note_name: str, body: str, lesson: Lesson, context: str = "", log
                   f"{{\"scenes\": [{len(part)} scenes]}} only.")
         # medium effort: the outline (high) already decided what each scene teaches and explains;
         # a batch carries that plan out, and high effort here made each lecture ~20 minutes slower
-        data = _ask_json(STORYBOARD_SYSTEM, prompt, effort="low", tier="bulk", step="storyboard")
-        got = [MotionScene.model_validate(x) for x in (data.get("scenes") or [])]
-        if len(got) != len(part):
-            raise llm.LLMError(f"asked for scenes {first}-{last} and got {len(got)}")
+        data = _ask_json(STORYBOARD_SYSTEM, prompt, effort="low", tier="bulk", step="storyboard",
+                         check=lambda d, n=len(part), first=first, last=last: batch_scenes(d, n, first, last))
+        got = [MotionScene.model_validate(x) for x in data["scenes"]]
         scenes += got
         i += len(part)
         if keep:

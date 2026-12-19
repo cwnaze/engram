@@ -192,14 +192,21 @@ def _keep_bad_reply(text: str, err: str) -> None:
 
 
 def _ask_json(system: str, prompt: str, model_cls=None, *, effort: str | None = None, retries: int = 1, tier: str | None = None,
-              step: str | None = None):
-    """Ask for JSON, validate it, and on a bad reply retry once with the error attached."""
+              step: str | None = None, check=None):
+    """Ask for JSON, validate it, and on a bad reply retry once with the error attached.
+
+    `check(data)` judges the reply's shape beyond being JSON (a storyboard batch with the scenes it
+    was asked for, a plan that isn't empty): it returns the data, tidied if it was a near miss, or
+    raises ValueError saying what's wrong. A wrong shape is kept in bad-replies/ and retried just
+    like a reply that didn't parse (a batch that came back with no scenes used to fail the lesson)."""
     last_err = ""
     for _ in range(retries + 1):
         p = prompt if not last_err else f"{prompt}\n\nYour previous reply was invalid: {last_err}\nReply again with corrected JSON only."
         text = llm.complete(system, p, effort=effort, tier=tier, step=step)
         try:
             data = llm.extract_json(text)
+            if check is not None:
+                data = check(data)
             return model_cls.model_validate(data) if model_cls else data
         except (ValueError, ValidationError) as e:
             last_err = str(e)[:1500]

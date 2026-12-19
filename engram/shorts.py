@@ -239,11 +239,14 @@ def plan(video_lesson: Lesson, body: str) -> list[dict]:
                        for i, sc in enumerate(video_lesson.video.scenes, 1))
     prompt = (f"The long video: {video_lesson.title}\nIts goal: {video_lesson.summary}\nIts scenes:\n{scenes}\n\n"
               f"<note>\n{body[:6000]}\n</note>\n\nPlan the {COUNT} shorts.")
-    data = _ask_json(PLAN_SYSTEM, prompt, effort="low", tier="light", step="youtube")
-    got = [s for s in (data.get("shorts") or []) if isinstance(s, dict) and s.get("title") and s.get("hook")]
-    if not got:
-        raise llm.LLMError("the shorts plan came back empty")
-    return got[:COUNT]
+    def usable(data):
+        got = [s for s in (data.get("shorts") or []) if isinstance(s, dict) and s.get("title") and s.get("hook")] \
+            if isinstance(data, dict) else []
+        if not got:
+            raise ValueError(f"the plan needs \"shorts\": {COUNT} objects, each with at least a title and a hook")
+        return {**data, "shorts": got}
+
+    return _ask_json(PLAN_SYSTEM, prompt, effort="low", tier="light", step="youtube", check=usable)["shorts"][:COUNT]
 
 
 def storyboard(spec: dict, video_lesson: Lesson, body: str) -> Video:
@@ -252,10 +255,17 @@ def storyboard(spec: dict, video_lesson: Lesson, body: str) -> Video:
     covers = f"\n\nHow the long video explains it (scene {scene}, {sc.heading}):\n" + " ".join(b.narration for b in sc.beats) if sc else ""
     prompt = (f"The short's plan:\n{json.dumps(spec, ensure_ascii=False)}\n\nThe angle: {ANGLES.get(spec.get('angle'), spec.get('angle', ''))}"
               f"{covers}\n\n<note>\n{body[:5000]}\n</note>\n\nWrite the short.")
-    data = _ask_json(STORYBOARD_SYSTEM, prompt, effort="low", tier="bulk", step="storyboard")
-    scenes = [MotionScene.model_validate({**s, "kind": "short", "check": None}) for s in (data.get("scenes") or [])[:1]]
-    if not scenes:
-        raise llm.LLMError("the short's storyboard came back with no scene")
+    def one_scene(data):
+        if isinstance(data, dict) and "scenes" not in data and "beats" in data:
+            data = {"scenes": [data]}  # the scene on its own
+        scenes = data.get("scenes") if isinstance(data, dict) else None
+        if not isinstance(scenes, list) or not scenes or not isinstance(scenes[0], dict):
+            raise ValueError("the short needs {\"scenes\": [one scene]} with its beats")
+        MotionScene.model_validate({**scenes[0], "kind": "short", "check": None})
+        return data
+
+    data = _ask_json(STORYBOARD_SYSTEM, prompt, effort="low", tier="bulk", step="storyboard", check=one_scene)
+    scenes = [MotionScene.model_validate({**data["scenes"][0], "kind": "short", "check": None})]
     return Video(palette=data.get("palette") or {}, scenes=scenes, format="vertical")
 
 
