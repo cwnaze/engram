@@ -86,6 +86,15 @@ class Card(BaseModel):
     explanation: str = ""
 
 
+class Predict(BaseModel):
+    """The learner commits to a guess before a scene's reveal: the player pauses after the beat that
+    carries it and asks. No feedback then; the reveal is the feedback."""
+    prompt: str
+    # 2-4 options, one of them the natural wrong guess; empty means a one-line free answer
+    choices: list[str] = []
+    answer: str = ""  # exact text of the right choice (empty for a free answer)
+
+
 class MotionBeat(BaseModel):
     """One idea, usually one sentence. Actions are engine instructions anchored to words
     (see web/motion.js); they stay loosely typed so the verifier, not the parser, judges them."""
@@ -97,6 +106,8 @@ class MotionBeat(BaseModel):
     teach: str = ""  # what is being taught during this beat (the verification table's column)
     plan: str = ""  # the motion plan: what builds, transforms, highlights, and on which word
     actions: list[dict] = []
+    # set on the beat that asks the scene's key question out loud, before its payoff
+    predict: Optional[Predict] = None
 
 
 class MotionScene(BaseModel):

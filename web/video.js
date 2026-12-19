@@ -127,6 +127,9 @@ export function runVideo(lesson, root, d) {
 
   let idx = 0, playing = false, finished = false, token = 0, tl = null, entered = -1, speaking = false, resumeAt = 0, closeCheck = null, started = false;
   const checked = new Map(Object.entries(resumeBeat ? resume.checks || {} : {}).map(([k, v]) => [Number(k), v]));
+  // scene index -> the guess made before its reveal ({pick, right}; right is null for a free answer)
+  const guessed = new Map();
+  const told = new Set(); // scenes whose guess has been shown back after the payoff
   let savedBeat = -1;
   function savePos(i) {
     if (i === savedBeat) return;
@@ -194,8 +197,13 @@ export function runVideo(lesson, root, d) {
     speaking = false;
     if (my !== token || !playing) { resumeAt = i + 1; return; }
     resumeAt = i + 1;
+    if (payoff && guessed.get(si) && !told.has(si)) { told.add(si); showGuess(guessed.get(si), predictOf(si)); }
     await wait(payoff ? POST_REVEAL : 0.12);
     if (my !== token || !playing) return;
+    if (b.predict && !yt && !guessed.has(si)) {
+      const outcome = await askPredict(si, b.predict);
+      if (outcome !== "continue" || !playing) return;
+    }
     const sceneEnds = flat[i + 1]?.si !== si;
     const check = video.scenes[si].check;
     if (sceneEnds && check && yt) {
@@ -364,6 +372,70 @@ export function runVideo(lesson, root, d) {
       closeCheck = () => finish("closed");
       raf = requestAnimationFrame(tick);
     });
+  }
+
+  const predictOf = (si) => video.scenes[si].beats.find((x) => x.predict)?.predict;
+
+  // Before a scene's reveal the learner commits to a guess. Nothing says whether it's right: the
+  // reveal does. The picture stays in view above the card, since that's what they reason from.
+  function askPredict(si, p) {
+    return new Promise((resolve) => {
+      const free = !p.choices?.length;
+      const done = (outcome) => { box.remove(); closeCheck = null; document.removeEventListener("keydown", keys, true); resolve(outcome); };
+      const commit = (pick) => {
+        guessed.set(si, pick == null ? null : { pick, right: free ? null : pick === p.answer });
+        done("continue");
+      };
+      let buttons = [], field = null, body;
+      if (free) {
+        field = h("input", { class: "input", type: "text", maxlength: "140", "aria-label": "Your guess", placeholder: "Your guess",
+          onkeydown: (e) => { if (e.key === "Enter" && field.value.trim()) { e.preventDefault(); commit(field.value.trim()); } } });
+        body = h("form", { class: "guess-free", onsubmit: (e) => { e.preventDefault(); if (field.value.trim()) commit(field.value.trim()); } },
+          field, h("button", { class: "btn primary", type: "submit" }, "Lock it in"));
+      } else {
+        const choices = p._order || (p._order = shuffle(p.choices));
+        buttons = choices.map((c, k) => h("button", { class: "choice", "data-value": c, onclick: () => choose(k) },
+          h("span", { class: "key" }, String.fromCharCode(65 + k)), rich(c)));
+        body = h("div", { class: "choices" }, buttons);
+      }
+      const box = h("div", { class: "stage-check stage-predict", role: "dialog", "aria-label": "Make a guess before the answer" },
+        h("div", { class: "check-card" },
+          h("p", { class: "question" }, rich(p.prompt)),
+          body,
+          h("div", { class: "guess-foot" },
+            h("span", {}, "Commit to a guess. The answer comes next."),
+            h("button", { class: "guess-skip", type: "button", onclick: () => commit(null) }, "Skip"))));
+      stage.append(box);
+      setTimeout(() => (field || buttons[0])?.focus({ preventScroll: true }), 60);
+      // a pick shows for a moment before the video moves on, so the click registers
+      function choose(k) {
+        if (box.dataset.locked) return;
+        box.dataset.locked = "1";
+        buttons.forEach((b, j) => { b.disabled = true; b.classList.toggle("chosen", j === k); });
+        setTimeout(() => commit(buttons[k].dataset.value), 380);
+      }
+      function keys(e) {
+        if (free || e.target === field) return;
+        const k = "1234".indexOf(e.key) >= 0 ? "1234".indexOf(e.key) : "abcd".indexOf(e.key.toLowerCase());
+        if (k >= 0 && buttons[k] && e.key.length === 1) { e.preventDefault(); e.stopPropagation(); choose(k); }
+        else if (e.code === "Space") e.stopPropagation();
+      }
+      document.addEventListener("keydown", keys, true);
+      closeCheck = () => done("closed");
+    });
+  }
+
+  // after the payoff, the guess comes back for a few seconds (the next beat explains the tempting wrong one)
+  function showGuess(g, p) {
+    stage.querySelector(".guess-note")?.remove();
+    const verdict = g.right === true ? h("span", { class: "verdict good" }, "Right")
+      : g.right === false ? h("span", { class: "guess-line" }, h("span", { class: "guess-label" }, "Answer"), h("span", { class: "guess-pick" }, rich(p?.answer || ""))) : null;
+    const note = h("div", { class: `guess-note${g.right === true ? " good" : ""}`, role: "status" },
+      h("span", { class: "guess-line" }, h("span", { class: "guess-label" }, "You guessed"), h("span", { class: "guess-pick" }, rich(g.pick)),
+        g.right === true ? verdict : null),
+      g.right === false ? verdict : null);
+    stage.append(note);
+    setTimeout(() => { note.classList.add("leaving"); setTimeout(() => note.remove(), 400); }, 5000 / narrator.rate);
   }
 
   function askCheck(si, check) {

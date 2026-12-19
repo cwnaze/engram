@@ -595,6 +595,42 @@ h2.sub { font: 600 20px var(--display); margin: 28px 0 12px; }
 .check-card .fb { padding: 10px 12px; font-size: 14px; }
 .check-card .feedback:not(:empty) { margin-top: 2px; display: flex; flex-direction: column; gap: 8px; }
 
+/* the guess before a reveal: a low, short card with the picture left clear above it, since the
+   learner reasons from what's on screen */
+.stage-predict {
+  align-items: flex-end; padding: 2.5% 4%; backdrop-filter: none;
+  background: linear-gradient(to top, color-mix(in srgb, var(--stage) 90%, transparent) 0%, color-mix(in srgb, var(--stage) 50%, transparent) 30%, transparent 55%);
+}
+.stage-predict .check-card { width: min(760px, 100%); gap: 10px; padding: clamp(12px, 1.8vw, 18px) clamp(14px, 2vw, 22px); }
+.stage-predict .question { margin: 0; font-size: clamp(15px, 1.6vw, 18px); text-wrap: balance; }
+.stage-predict .choices { flex-direction: row; flex-wrap: wrap; gap: 6px; }
+.stage-predict .choice { flex: 1 1 180px; padding: 7px 10px; gap: 10px; }
+.stage-predict .choice .key { width: 22px; height: 22px; font-size: 11.5px; }
+.stage-predict .choice.chosen { border-color: var(--accent); background: var(--accent-soft); }
+.stage-predict .choice:disabled:not(.chosen) { opacity: .5; }
+.guess-free { display: flex; gap: 8px; }
+.guess-free .input { flex: 1; min-width: 0; padding: 8px 12px; }
+.guess-free .btn { padding: 8px 16px; }
+.guess-foot { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 13px; color: var(--ink-2); }
+@media (max-width: 560px) { .guess-foot > span { display: none; } .guess-foot { justify-content: flex-end; } }
+.guess-skip { flex: none; padding: 2px 0; border: 0; background: none; color: var(--ink-2); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.guess-skip:hover { color: var(--ink); }
+.guess-skip:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+
+.guess-note {
+  position: absolute; z-index: 4; top: 4%; left: 50%; translate: -50% 0; width: max-content; max-width: min(560px, 88%);
+  display: flex; flex-direction: column; gap: 3px; padding: 9px 16px; border-radius: 14px;
+  background: var(--card); box-shadow: var(--shadow); border: 1px solid var(--line); font-size: 14.5px;
+  animation: guess-in .5s var(--out) both; transition: opacity .4s, translate .4s var(--out);
+}
+.guess-note.good { border-color: var(--teal); }
+.guess-note.leaving { opacity: 0; translate: -50% -8px; }
+.guess-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.guess-label { color: var(--ink-2); min-width: 6.5em; }
+.guess-pick { font-weight: 600; }
+.guess-note .verdict.good { color: var(--teal); font-weight: 700; }
+@keyframes guess-in { from { opacity: 0; translate: -50% -10px; filter: blur(3px); } }
+
 /* ---------- motion engine palette (one color per concept) ----------
    Neutral, lightly cool ground with a diagonal falloff; concept colors are for the few objects that
    are that concept, and the focus ring is ink so it never reads as one of them. */

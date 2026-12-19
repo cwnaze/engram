@@ -8,6 +8,9 @@ GOOD = {
             {"narration": "What comes out first?", "teach": "the question",
              "actions": [{"do": "add", "at": "What comes", "obj": {"type": "title", "id": "q", "x": 960, "y": 500, "text": "first?", "color": "c1"}}]}]},
         {"heading": "Insert", "kind": "concept", "beats": [
+            {"narration": "Which number sits at the top?", "teach": "where the minimum is",
+             "actions": [{"do": "add", "at": "Which number", "obj": {"type": "caption", "id": "cap", "x": 960, "y": 900, "text": "where is the smallest?"}}],
+             "predict": {"prompt": "Where does the smallest key sit?", "choices": ["at the root", "at a leaf"], "answer": "at the root"}},
             {"narration": "Here is a heap with three at the top.", "teach": "min at root",
              "actions": [{"do": "add", "at": "Here is a heap", "obj": {"type": "tree", "id": "h", "x": 960, "y": 500, "w": 600, "h": 300,
                                                                         "root": {"id": "n3", "label": "3", "children": [{"id": "n5", "label": "5"}]}}},
@@ -26,14 +29,28 @@ def test_good_storyboard_passes_static_checks():
 
 def test_static_check_catches_rule_breaks():
     bad = Video.model_validate(GOOD).model_dump()
-    beat = bad["scenes"][1]["beats"][0]
+    beat = bad["scenes"][1]["beats"][1]
     beat["teach"] = ""
     beat["actions"].append({"do": "add", "at": "not said", "obj": {"type": "text", "id": "t", "x": 5, "y": 500, "text": "a whole sentence on the screen here"}})
     beat["actions"].append({"do": "focus", "at": "heap", "ids": ["ghost"]})
-    bad["scenes"][1]["beats"][0]["actions"] = [a for a in beat["actions"] if a["do"] != "payoff"]
+    bad["scenes"][1]["beats"][1]["actions"] = [a for a in beat["actions"] if a["do"] != "payoff"]
     fails = "\n".join(static_check(Video.model_validate(bad)))
     for expect in ["'teach' is empty", "isn't in the narration", "is a sentence", "outside the safe area", "'ghost'", "0 payoffs"]:
         assert expect in fails, expect
+
+
+def test_static_check_wants_a_prediction_before_the_payoff():
+    sb = Video.model_validate(GOOD).model_dump()
+    scene = sb["scenes"][1]
+    predict = scene["beats"][0].pop("predict")
+    assert any("has no predict prompt" in f for f in static_check(Video.model_validate(sb)))
+    scene["beats"][1]["predict"] = predict  # on the payoff's own beat: too late
+    assert any("before the payoff" in f for f in static_check(Video.model_validate(sb)))
+    scene["beats"][1].pop("predict")
+    scene["beats"][0]["predict"] = {**predict, "answer": "in the middle"}
+    assert any("isn't one of its choices" in f for f in static_check(Video.model_validate(sb)))
+    sb["scenes"][0]["beats"][0]["predict"] = predict
+    assert any("only concept scenes" in f for f in static_check(Video.model_validate(sb)))
 
 
 def test_verify_finds_dead_air_and_static_frames():
@@ -276,7 +293,7 @@ def test_repair_sends_only_broken_scenes_and_patches_beats(monkeypatch):
 
     video = Video.model_validate(GOOD)
     fails = [
-        "Scene 2 beat 1 (4.0s): n5 \"5\" overlaps the text of n3; move one of them so ~40px separates them.",
+        "Scene 2 beat 2 (4.0s): n5 \"5\" overlaps the text of n3; move one of them so ~40px separates them.",
         "Scene 1 beat 1: 8 words with nothing new: \"x\". Anchor an action inside that stretch.",  # pacing, not a broken frame
         MINOR + "Scene 3 beat 1: something small.",
     ]
@@ -284,14 +301,14 @@ def test_repair_sends_only_broken_scenes_and_patches_beats(monkeypatch):
 
     def ask(system, prompt, **k):
         sent.append(prompt)
-        beat = video.scenes[1].beats[0].model_dump()
+        beat = video.scenes[1].beats[1].model_dump()
         beat["actions"] = beat["actions"] + [{"do": "move", "id": "n5", "at": "heap", "x": 1200, "y": 700}]
-        return {"beats": [{"scene": 2, "beat": 1, **beat}]}
+        return {"beats": [{"scene": 2, "beat": 2, **beat}]}
 
     monkeypatch.setattr(V, "_ask_json", ask)
     fixed = V.repair(video, fails, broken_only=True)
     assert len(sent) == 1 and "Scene 2:" in sent[0] and "Scene 1:" not in sent[0] and "words with nothing new" not in sent[0]
-    assert fixed.scenes[1].beats[0].actions[-1]["do"] == "move"
+    assert fixed.scenes[1].beats[1].actions[-1]["do"] == "move"
     assert fixed.scenes[0] == video.scenes[0] and fixed.scenes[2] == video.scenes[2]
 
 

@@ -153,7 +153,11 @@ Story (teach it as a discovery, the way the best math explainers do)
   for something the viewer already understands ("this shape has a name: ..."), not as a definition
   to memorize.
 - Let the viewer almost get there first. Before the key step, ask it out loud ("so what would have
-  to be true for these to match?"), leave one quiet beat, then answer it with the picture.
+  to be true for these to match?"), then answer it with the picture. The player stops after that
+  beat and the learner commits to a guess (the beat's "predict"), so the beat ends on the question
+  and the next beat starts the answer; don't say "pause and think", the player does that.
+- After the payoff, name the tempting wrong guess and say why it feels right and where it breaks
+  ("if you guessed ..., that's the natural first thought, but ...").
 - Show why, not just that. When a rule or formula appears, the picture shows the reason it holds
   (the area that matches, the step that cancels), so the viewer could rebuild it.
 - Name the natural wrong guess, try it on screen, and show where it breaks; then fix it.
@@ -247,6 +251,12 @@ PROCESS. Work in this order:
    motion: what builds, what transforms, what gets highlighted, and on which word. Think it through;
    don't write the plan out, the actions are the plan.
 3. Then write "actions" that carry it out, each anchored to its word with "at".
+Each concept scene has one "predict" on the beat that asks its key question out loud, before the
+payoff: {"prompt": the question in at most 15 words, "choices": 2-4 short options, one of them the
+natural wrong guess a beginner would make, "answer": exact text of the right choice}. It tests the
+idea the payoff reveals, so a learner who guesses wrong sees exactly where their idea breaks. Use
+"choices": [] only when the answer can't be put as options (then it's a one-line free answer). Write
+it with math as inline LaTeX in $…$, like the check.
 Each concept scene ends with a "check": one multiple-choice question about what that scene showed
 (test understanding, not wording), 3-4 choices with real misconceptions as distractors, "answer"
 = exact text of the right choice, "explanation" = two or three sentences that say why, in plain
@@ -258,7 +268,8 @@ explanation with math as inline LaTeX in $…$ (e.g. "$A\\mathbf{x} = \\lambda\\
 OUTPUT: one JSON object and nothing else:
 {"palette": {"c1": "<concept>", "c2": "...", ...},
  "scenes": [{"heading": str, "kind": "hook"|"concept"|"recap",
-             "beats": [{"narration": str, "teach": str, "actions": [...]}],
+             "beats": [{"narration": str, "teach": str, "actions": [...],
+                        "predict"?: {"prompt": str, "choices": [str], "answer": str}}],
              "check": {"question": str, "choices": [str], "answer": str, "explanation": str} | null}]}"""
 
 STORYBOARD_SYSTEM = f"""\
@@ -306,7 +317,7 @@ every action, as it should now be), with its 1-based scene and beat number. Beat
 exactly as they are. Ids you use must exist on the canvas at that point. One JSON object and nothing
 else:
 {{"beats": [{{"scene": int, "beat": int, "narration": str, "say": str, "teach": str, "plan": str,
-             "actions": [...]}}],
+             "actions": [...], "predict"?: {{...}}}}],
  "checks"?: [{{"scene": int, "check": {{...}}}}]}}   (only when a failure asks for a scene's check question)"""
 
 REVIEW_SYSTEM = """\
@@ -1034,6 +1045,36 @@ def _pointer_pairs(video: Video) -> list[str]:
     return fails
 
 
+def _predict_fails(si: int, sc: MotionScene) -> list[str]:
+    """A concept scene asks the learner to commit to a guess before its payoff (see schema.Predict)."""
+    where = f"Scene {si} ({sc.heading})"
+    asks = [bi for bi, b in enumerate(sc.beats) if b.predict]
+    pay = next((bi for bi, b in enumerate(sc.beats) if any(a.get("do") == "payoff" for a in b.actions)), None)
+    fails = []
+    if len(asks) > 1:
+        fails.append(f"{where} has {len(asks)} predict prompts; give it one, on the beat that asks the key question.")
+    if sc.kind != "concept":
+        if asks:
+            fails.append(f"{where}: only concept scenes have a predict prompt.")
+        return fails
+    if pay is None:
+        return fails  # the payoff count is reported on its own
+    if not asks:
+        fails.append(f"{where} has no predict prompt. Before its payoff, the beat that asks the key question out "
+                     f"loud gets \"predict\" (prompt, 2-4 choices with the natural wrong guess, answer), so the "
+                     f"learner commits to a guess before the reveal.")
+    elif asks[0] >= pay:
+        fails.append(f"{where}: the predict prompt is on beat {asks[0] + 1}, but the payoff lands on beat {pay + 1}. "
+                     f"Put it on the beat that asks the question, before the payoff.")
+    for bi in asks:
+        p = sc.beats[bi].predict
+        if p.choices and p.answer not in p.choices:
+            fails.append(f"Scene {si} beat {bi + 1}: the predict answer isn't one of its choices.")
+        if p.choices and not 2 <= len(p.choices) <= 4:
+            fails.append(f"Scene {si} beat {bi + 1}: a predict prompt has 2-4 choices, not {len(p.choices)}.")
+    return fails
+
+
 def static_check(video: Video) -> list[str]:
     """The rules that can be checked from the storyboard alone."""
     fails = _pointer_pairs(video)
@@ -1059,6 +1100,7 @@ def static_check(video: Video) -> list[str]:
             fails.append(f"Scene {si} ({sc.heading}) needs a check question.")
         if sc.check and sc.check.answer not in sc.check.choices:
             fails.append(f"Scene {si} check: the answer isn't one of the choices.")
+        fails += _predict_fails(si, sc)
         added = [o for b in sc.beats for a in b.actions if a.get("do") == "add"
                  for o in (a.get("objs") or ([a["obj"]] if a.get("obj") else [])) if isinstance(o, dict)
                  and o.get("type") not in ("edge", "arrow", "title")]
