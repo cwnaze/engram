@@ -915,7 +915,8 @@ class ExportReq(BaseModel):
     voicestudio_voice: str = ""  # a voice id for a provider with a menu of voices (VoiceStudio, Qwen); else by gender
     theme: str = "night"  # the theme to render in (export.THEMES), optionally with its mode: "notebook-dark"
     sound_effects: bool = True  # whooshes, ticks and chimes on the video's events
-    music: bool = False  # the quiet music bed from data/music (music.py): off unless asked for
+    music: bool | None = None  # music in videos (music.py): only where no one speaks; off unless asked for
+    music_shorts: bool | None = None  # a quiet music bed under shorts: on unless turned off
 
 
 @app.get("/api/lessons/{lesson_id}/export/engram")
@@ -942,7 +943,7 @@ def export_lesson(lesson_id: str, req: ExportReq):
 
     def work(job):
         exporter.export(lesson_id, voice, req.gender, voicestudio_voice=req.voicestudio_voice, log=lambda m: job.__setitem__("stage", m),
-                        progress=lambda p: job.__setitem__("pct", p), theme=req.theme, sound_effects=req.sound_effects, music=req.music)
+                        progress=lambda p: job.__setitem__("pct", p), theme=req.theme, sound_effects=req.sound_effects, music=req.music, music_shorts=req.music_shorts)
         return {"id": lesson_id, "title": f"{lesson.title} (video)", "files": _export_files(lesson_id)}
 
     job_id = _run_job(work, meta={"kind": "export", "title": f"Exporting {lesson.title}", "note": lesson.source_note, "lesson": lesson_id},
@@ -965,7 +966,7 @@ def export_everything(lesson_id: str, req: ExportReq):
 
     def work(job):
         exporter.export_youtube(lesson_id, voice, req.gender, job, theme=req.theme, sound_effects=req.sound_effects,
-                                voicestudio_voice=req.voicestudio_voice, music=req.music)
+                                voicestudio_voice=req.voicestudio_voice, music=req.music, music_shorts=req.music_shorts)
         return {"id": lesson_id, "title": f"{lesson.title} (everything for YouTube)", "files": _export_files(lesson_id)}
 
     job_id = _run_job(work, meta={"kind": "export", "title": f"Exporting everything: {lesson.title}", "note": lesson.source_note,
@@ -991,7 +992,7 @@ def publish_lesson(lesson_id: str, req: ExportReq):
 
     def work(job):
         posts = exporter.publish_youtube(lesson_id, voice, req.gender, job, theme=req.theme, sound_effects=req.sound_effects,
-                                         voicestudio_voice=req.voicestudio_voice, music=req.music)
+                                         voicestudio_voice=req.voicestudio_voice, music=req.music, music_shorts=req.music_shorts)
         return {"id": lesson_id, "title": f"{lesson.title} (on the YouTube schedule)", "posts": posts}
 
     job_id = _run_job(work, meta={"kind": "publish", "title": f"Publishing {lesson.title}", "note": lesson.source_note,
@@ -1096,7 +1097,7 @@ def export_unit_youtube(plan_id: str, req: ExportReq):
 
     def work(job):
         exporter.export_unit_videos(plan, voice, req.gender, job, theme=req.theme, sound_effects=req.sound_effects,
-                                    voicestudio_voice=req.voicestudio_voice, music=req.music)
+                                    voicestudio_voice=req.voicestudio_voice, music=req.music, music_shorts=req.music_shorts)
         return {"title": plan.title, "files": unit_exports(plan_id)}
 
     job_id = _run_job(work, with_status=True, meta={"kind": "unit-export", "plan": plan_id,

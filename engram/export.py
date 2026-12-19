@@ -446,7 +446,7 @@ def _tempo(samples, factor: float, exe: str):
 
 
 def _soundtrack(lines: list[dict], duration: float, events: list, checks: dict, sound_effects: bool,
-                seed: str, exe: str, wav: Path, speed: float = SPEED, music: bool = False) -> None:
+                seed: str, exe: str, wav: Path, speed: float = SPEED, music: bool = False, short: bool = False) -> None:
     """Mix the narration (each line's samples at its start on the film clock), the sound effects and
     the music bed (music.py), speed it all up by `speed`, and write it to `wav`."""
     import numpy as np
@@ -458,10 +458,10 @@ def _soundtrack(lines: list[dict], duration: float, events: list, checks: dict, 
         track[i : i + len(s)] += s[: max(0, len(track) - i)]
     if sound_effects:  # the player's sounds, on the same events
         _mix_sfx(track, events or [], checks or {}, seed)
-    if music:  # quiet under the voice, a little fuller in the silences
+    if music:  # a short: a quiet bed under it all; a video: only where no one is speaking
         from . import music as bed_music
 
-        b = bed_music.bed(seed, len(track), RATE, lines, _decode)
+        b = bed_music.bed(seed, len(track), RATE, lines, _decode, short=short)
         if b is not None:
             track += b
     peak = float(np.abs(track).max() or 1)
@@ -475,9 +475,16 @@ def _plan_path(mp4: Path) -> Path:
     return mp4.with_suffix(".voice.json")
 
 
+def music_on(short: bool, music: bool | None = None, music_shorts: bool | None = None) -> bool:
+    """Whether a render gets the music bed: as asked for its kind, else on for a short (a bed is
+    expected there and there's little to explain) and off for a video (music.py)."""
+    asked = music_shorts if short else music
+    return short if asked is None else bool(asked)
+
+
 def export(lesson_id: str, provider: str | None = None, gender: str = "female", log=print,
            progress=lambda pct: None, *, output_root: Path | None = None, theme: str = "night",
-           sound_effects: bool = True, voicestudio_voice: str = "", music: bool = False) -> dict:
+           sound_effects: bool = True, voicestudio_voice: str = "", music: bool | None = None, music_shorts: bool | None = None) -> dict:
     """Render the lesson to EXPORTS/<id>/<title>.mp4 (+ .srt captions, + a description with chapters)."""
     import numpy as np
     from playwright.sync_api import sync_playwright
@@ -490,6 +497,8 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
     exe = ffmpeg()
     provider = pick_provider(provider)
     speed = speed_for(provider)
+    short = bool(lesson.short_of)
+    music = music_on(short, music, music_shorts)
     video = lesson.video
     checks = reveals(lesson, log)
 
@@ -562,9 +571,9 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
                 line.update(samples=voiced[line["key"]]["samples"], duration=voiced[line["key"]]["duration"], starts=voiced[line["key"]]["starts"])
             cues = [cue for line in lines for cue in _cues(line["caption"], line["start"], line["start"] + line["duration"],
                                                             line["starts"] if "." in line["key"] and not line["key"].startswith(("ask", "reveal")) else [])]
-            _soundtrack(lines, duration, info.get("events") or [], info["checks"] or {}, sound_effects, lesson.id, exe, wav, speed, music=music)
+            _soundtrack(lines, duration, info.get("events") or [], info["checks"] or {}, sound_effects, lesson.id, exe, wav, speed, music=music, short=short)
             _plan_path(mp4).write_text(json.dumps({
-                "duration": duration, "speed": speed, "sound_effects": sound_effects, "music": music, "events": info.get("events") or [],
+                "duration": duration, "speed": speed, "sound_effects": sound_effects, "music": music, "short": short, "mix": _mix(), "events": info.get("events") or [],
                 "checks": info["checks"] or {}, "voice": {"provider": provider, "gender": gender, "id": voicestudio_voice},
                 "lines": [{k: line[k] for k in ("key", "text", "caption", "start", "duration")} for line in lines]}), encoding="utf-8")
 
@@ -694,8 +703,18 @@ def bundle_path(lesson: Lesson) -> Path:
     return EXPORTS / lesson.id / f"{_slug(lesson.title)}.youtube.zip"
 
 
-def _fresh_render(lesson: Lesson) -> dict | None:
-    """The lesson's last export, if its MP4 is newer than the lesson (nothing changed since)."""
+def _mix() -> str:
+    """Which sound effects and music an export's soundtrack was mixed from: a render made with
+    older ones isn't reused."""
+    from . import music as bed_music
+    from . import sfx
+
+    return f"sfx{sfx.VERSION}-music{bed_music.VERSION}"
+
+
+def _fresh_render(lesson: Lesson, music: bool = False) -> dict | None:
+    """The lesson's last export, if its MP4 is newer than the lesson (nothing changed since) and its
+    soundtrack was mixed from today's sounds, with the music as asked."""
     d = EXPORTS / lesson.id
     name = _slug(lesson.title)
     mp4, srt_, txt = d / f"{name}.mp4", d / f"{name}.srt", d / f"{name}.txt"
@@ -703,13 +722,19 @@ def _fresh_render(lesson: Lesson) -> dict | None:
         changed = store._path(lesson.id).stat().st_mtime
     except OSError:
         return None
+    try:
+        plan = json.loads(_plan_path(mp4).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if plan.get("mix") != _mix() or bool(plan.get("music")) != music:
+        return None
     if all(p.is_file() for p in (mp4, srt_, txt)) and mp4.stat().st_mtime >= changed:
         return {"mp4": str(mp4), "srt": str(srt_), "description": str(txt)}
     return None
 
 
 def export_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, theme: str = "night",
-                   sound_effects: bool = True, voicestudio_voice: str = "", music: bool = False) -> Path:
+                   sound_effects: bool = True, voicestudio_voice: str = "", music: bool | None = None, music_shorts: bool | None = None) -> Path:
     """Everything YouTube needs for a video and its shorts, in one ZIP: each one's MP4, thumbnail,
     captions and description, and an upload checklist. Renders that are already up to date are reused."""
     main = store.get(lesson_id)
@@ -739,10 +764,10 @@ def export_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, th
                 folder = f"{top}/video" if index == 0 else f"{top}/shorts/{index:02d}-{_slug(item.title)}"
                 job["pct"] = round(100 * index / count)
                 job["stage"] = label
-                result = _fresh_render(item)
+                result = _fresh_render(item, music_on(bool(item.short_of), music, music_shorts))
                 if result is None:
                     result = export(item.id, voice, gender, theme=theme, sound_effects=sound_effects,
-                                    voicestudio_voice=voicestudio_voice, music=music,
+                                    voicestudio_voice=voicestudio_voice, music=music, music_shorts=music_shorts,
                                     log=lambda msg, label=label: job.update(stage=f"{label} · {msg}"),
                                     progress=lambda pct, index=index: job.update(pct=round((index * 100 + pct) / count)))
                 else:
@@ -769,7 +794,7 @@ def export_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, th
 
 
 def publish_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, theme: str = "night",
-                    sound_effects: bool = True, voicestudio_voice: str = "", music: bool = False) -> list[dict]:
+                    sound_effects: bool = True, voicestudio_voice: str = "", music: bool | None = None, music_shorts: bool | None = None) -> list[dict]:
     """Render a YouTube video and its shorts that aren't posted yet (or one short, from its own page),
     make each one's thumbnail, put them on the upload queue in the schedule's next free slots, and
     upload them (engram/youtube.py). Renders that are up to date are reused."""
@@ -794,10 +819,10 @@ def publish_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, t
         label = "The video" if not item.short_of else f"Short: {item.title}"
         job["pct"] = round(80 * index / count)
         job["stage"] = label
-        result = _fresh_render(item)
+        result = _fresh_render(item, music_on(bool(item.short_of), music, music_shorts))
         if result is None:
             result = export(item.id, voice, gender, theme=theme, sound_effects=sound_effects,
-                            voicestudio_voice=voicestudio_voice, music=music,
+                            voicestudio_voice=voicestudio_voice, music=music, music_shorts=music_shorts,
                             log=lambda msg, label=label: job.update(stage=f"{label} · {msg}"),
                             progress=lambda pct, index=index: job.update(pct=round(80 * (index * 100 + pct) / (count * 100))))
         job["stage"] = f"{label} · thumbnail"
@@ -866,7 +891,7 @@ def revoice(lesson_id: str, name: str, provider: str | None = None, gender: str 
     wav, tmp = out_dir / f"{mp4.stem}.revoice.wav", out_dir / f"{mp4.stem}.revoice.mp4"
     try:
         _soundtrack(lines, plan["duration"], plan["events"], plan["checks"], plan["sound_effects"], lesson_id, exe, wav, speed,
-                    music=plan.get("music", False))
+                    music=plan.get("music", False), short=plan.get("short", False))
         run = subprocess.run([exe, "-y", "-v", "error", "-i", str(mp4), "-i", str(wav), "-map", "0:v", "-map", "1:a",
                               "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(tmp)],
                              capture_output=True)
@@ -890,7 +915,7 @@ def unit_archive(plan_id: str) -> Path:
 
 
 def export_unit_videos(plan, voice: str, gender: str, job: dict, theme: str = "night", sound_effects: bool = True,
-                       voicestudio_voice: str = "", music: bool = False) -> None:
+                       voicestudio_voice: str = "", music: bool | None = None, music_shorts: bool | None = None) -> None:
     archive = unit_archive(plan.id)
     archive.parent.mkdir(parents=True, exist_ok=True)
     count = len(plan.lessons)
@@ -903,7 +928,7 @@ def export_unit_videos(plan, voice: str, gender: str, job: dict, theme: str = "n
                 job["stage"] = prefix
                 job["pct"] = round(100 * index / count)
                 result = export(entry.lesson_id, voice, gender, output_root=work, theme=theme, sound_effects=sound_effects,
-                                voicestudio_voice=voicestudio_voice, music=music,
+                                voicestudio_voice=voicestudio_voice, music=music, music_shorts=music_shorts,
                                 log=lambda msg: job.update(stage=f"{prefix} · {msg}"),
                                 progress=lambda pct: job.update(pct=round((index * 100 + pct) / count)))
                 for key in ("mp4", "srt", "description"):

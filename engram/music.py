@@ -1,25 +1,35 @@
-"""Background music for the videos: solo jazz piano, very quiet and steady under the whole video
-(it doesn't duck or swell around the narration), fading in at the start and out at the end.
+"""Background music for the videos: calm CC0 ambient tracks (assets/music, listed in its
+SOURCES.md), each with a gentle dip in the voice's range so it doesn't crowd the narration.
 
-The tracks are the audio files in data/music (drop them in; nothing is bundled). One is picked per
-lesson, the same one every time, so the preview and the MP4 match. An optional data/music/credits.json
-maps a file name to the credit line the YouTube description should carry, e.g.
-{"silken-notes.mp3": "Silken Notes by Sascha Ende (ende.app), CC BY 4.0"}.
+Music under an explanation costs learning (Moreno & Mayer 2000, the coherence principle), so the two
+kinds of video use it differently:
+- a video: music only where no one is speaking (the opening, a quick check's thinking time, the end).
+  It eases in after a few seconds of quiet and is gone before the voice comes back, so a breath
+  between sentences never brings it up.
+- a short: a quiet, steady bed under the whole thing, about 20 dB below the voice. Viewers expect one,
+  and a short has little explaining in it. On by default; videos have it off unless turned on.
+
+One track is picked per lesson, the same one every time, so the preview and the MP4 match.
 """
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
-from .config import settings
+from .config import ROOT
 
-DIR = settings.data / "music"
+DIR = ROOT / "assets" / "music"
 KINDS = {".mp3", ".m4a", ".aac", ".wav", ".ogg", ".flac"}
+VERSION = "2"  # bump when the tracks or how they're mixed change: older renders aren't reused
 
-LEVEL = 0.03  # the whole video through (about -30 dB): barely there under the voice
-TEMPO = 0.9  # played a little slower (same pitch): more relaxed
+TARGET_RMS = 0.1  # every track is prepared at this loudness (and brought to it again when mixed)
+SHORT = 0.07  # a short's bed: ~0.007 RMS against a voice around 0.07, about 20 dB under it
+GAP = 0.15  # a video's quiet stretches: fuller, ~14 dB under the voice, since nothing competes with it
+QUIET = 2.5  # seconds without speech before the music comes up in a video (shorter pauses stay silent)
+RISE, FALL = 1.5, 0.6  # seconds to ease in after the quiet starts; to ease out, ending as the voice begins
+TEMPO = 1.0  # played as recorded
 FADE_IN, FADE_OUT = 3.0, 5.0  # seconds, at the start and end of the video
-TARGET_RMS = 0.1  # every track is brought to the same loudness before the levels above apply
+# kept for the player: the same numbers drive web/video.js
 
 
 def tracks() -> list[Path]:
@@ -50,19 +60,52 @@ def _ease(x):
     return ((1 - np.cos(np.pi * x)) / 2).astype(np.float32)
 
 
-def envelope(n: int, rate: int, lines: list[dict] | None = None):
-    """The music's gain over `n` samples: LEVEL throughout, easing in over FADE_IN and out over
-    FADE_OUT. (`lines`, the narration, doesn't change it: the music stays put under the voice.)"""
+def _speech(n: int, rate: int, lines: list[dict]):
+    """A 0/1 mask over `n` samples: 1 where someone is speaking, with pauses under QUIET filled in."""
     import numpy as np
 
-    g = np.full(n, LEVEL, dtype=np.float32)
+    spans = sorted((float(l["start"]), float(l["start"]) + float(l.get("duration") or len(l.get("samples", ())) / rate))
+                   for l in lines)
+    merged: list[list[float]] = []
+    for a, b in spans:
+        if merged and a - merged[-1][1] < QUIET:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    mask = np.zeros(n, dtype=np.float32)
+    for a, b in merged:
+        mask[max(0, int(a * rate)) : max(0, int(b * rate))] = 1
+    return mask, merged
+
+
+def envelope(n: int, rate: int, lines: list[dict] | None = None, short: bool = False):
+    """The music's gain over `n` samples. A short: SHORT throughout. A video: GAP where no one has
+    spoken for QUIET seconds, easing up over RISE once the voice stops and down over FALL so it is
+    gone when the voice starts, silent under speech. Both ease in over FADE_IN and out over FADE_OUT."""
+    import numpy as np
+
+    if short or not lines:
+        g = np.full(n, SHORT if short else GAP, dtype=np.float32)
+    else:
+        _, spans = _speech(n, rate, lines)
+        g = np.full(n, GAP, dtype=np.float32)
+        fall, rise = int(FALL * rate), int(RISE * rate)
+        for a, b in spans:
+            i, j = max(0, int(a * rate)), min(n, int(b * rate))
+            g[i:j] = 0
+            k = max(0, i - fall)  # out before the voice
+            if i > k:
+                g[k:i] = np.minimum(g[k:i], GAP * _ease(np.linspace(1, 0, i - k, dtype=np.float32)))
+            e = min(n, j + rise)  # back up after it
+            if e > j:
+                g[j:e] = np.minimum(g[j:e], GAP * _ease(np.linspace(0, 1, e - j, dtype=np.float32)))
     fi, fo = min(n, int(FADE_IN * rate)), min(n, int(FADE_OUT * rate))
     g[:fi] *= _ease(np.linspace(0, 1, fi, dtype=np.float32))
     g[n - fo :] *= _ease(np.linspace(1, 0, fo, dtype=np.float32))
     return g
 
 
-def bed(seed: str, n: int, rate: int, lines: list[dict], decode) -> "object | None":
+def bed(seed: str, n: int, rate: int, lines: list[dict], decode, short: bool = False) -> "object | None":
     """The music for `n` samples, levelled and faded, or None with no tracks.
     `decode(path, tempo)` gives a file's mono samples at `rate`, slowed by `tempo` (same pitch). A
     track shorter than the video loops with a 2-second crossfade."""
@@ -86,4 +129,4 @@ def bed(seed: str, n: int, rate: int, lines: list[dict], decode) -> "object | No
             out[i : i + x] *= np.linspace(1, 0, x, dtype=np.float32)
         out[i : i + len(take)] += take
         i += len(s) - x
-    return out * envelope(n, rate, lines)
+    return out * envelope(n, rate, lines, short)

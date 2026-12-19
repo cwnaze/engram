@@ -59,7 +59,10 @@ Each choice here follows the research collected in issue #4, and the stats below
   optional.
 - **Misconceptions.** Every concept scene names the wrong idea a beginner holds, offers it among the
   guesses, and shows it breaking on screen; the verifier fails a scene without one.
-- **Quiet by default.** Background music is off unless turned on (live and in exports); the repetitive
+- **Quiet by default.** Music never plays under an explanation. In a video it's off unless turned on, and
+  then plays only where no one has spoken for a few seconds (the opening, a quick check's thinking
+  time, the end); a short has a quiet bed under it, on unless turned off. The tracks are calm CC0
+  ambient pieces in `assets/music/` (sources in its SOURCES.md), with a dip in the voice's range. The repetitive
   sounds (the camera swoosh, ticks, bells) are spaced out, and sounds tied to an event stay.
   Captions under the picture are **off** by default, with **Key terms** (what the beat teaches) and
   **Full** as options; with the voice off they're always full.

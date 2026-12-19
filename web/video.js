@@ -35,15 +35,16 @@ export function runVideo(lesson, root, d) {
   const sfxBtn = h("button", { class: "ctl small", "aria-pressed": String(sfx.enabled), title: "Sound effects", onclick: () => {
     sfx.setEnabled(!sfx.enabled); sfxBtn.setAttribute("aria-pressed", String(sfx.enabled)); sfxBtn.textContent = sfx.enabled ? "♪ Sounds" : "♪ Off";
   } }, sfx.enabled ? "♪ Sounds" : "♪ Off");
-  // the music (data/music, see engram/music.py): the track the export would mix for this lesson, solo
-  // jazz piano, very quiet and steady while the video plays (no ducking around the voice)
+  // the music (assets/music, see engram/music.py): the track the export would mix for this lesson.
+  // A short has a quiet, steady bed under it all; a video only where no one has spoken for a few
+  // seconds (music under an explanation costs learning: Moreno & Mayer 2000, the coherence principle)
+  const short = !!lesson.short_of;
+  const musicKey = short ? "engram.music.short" : "engram.music";
   const bgm = new Audio();
   bgm.loop = true; bgm.preload = "auto"; bgm.volume = 0;
-  bgm.preservesPitch = true; bgm.playbackRate = 0.9; // a little slower, same pitch (music.TEMPO)
   liveBgm?.pause(); liveBgm = bgm;
-  // off unless turned on: background music under narration cost retention and transfer in Moreno &
-  // Mayer 2000 (the coherence principle), so learning starts without it
-  let musicOn = (() => { try { return localStorage.getItem("engram.music") === "1"; } catch { return false; } })();
+  // a short starts with it on, a video with it off, until turned the other way
+  let musicOn = (() => { try { const v = localStorage.getItem(musicKey); return v === null ? short : v === "1"; } catch { return short; } })();
   let musicRaf = 0;
   fetch("/api/music").then((r) => r.json()).then(({ tracks }) => {
     if (!tracks?.length) return noMusic();
@@ -52,17 +53,18 @@ export function runVideo(lesson, root, d) {
   }).catch(() => noMusic());
   const noMusic = () => {
     musicBtn.disabled = true; musicBtn.textContent = "♫ No music";
-    musicBtn.title = "Add music files to data/music in the engram folder, then restart engram";
+    musicBtn.title = "No music tracks in assets/music";
   };
-  // it eases in when the video plays and out when it pauses, on an S-curve: in slowly, out quickly
-  // (a pause should sound like a pause)
-  const LEVEL = 0.03, RISE = 3, FALL = 0.35; // LEVEL as engram/music.py
-  let last = 0, level = 0; // level: 0..1 along the fade, eased into the volume
+  // eased on an S-curve: in over RISE once it's wanted, out over FALL (a pause should sound like a pause)
+  const LEVEL = short ? 0.07 : 0.15, QUIET = 2.5, RISE = 1.5, FALL = 0.6; // as engram/music.py (SHORT, GAP, QUIET, RISE, FALL)
+  let last = 0, level = 0, quietSince = 0; // level: 0..1 along the fade, eased into the volume
   const music = (now) => {
     // this player was replaced or taken off the page: its music stops for good
     if (liveBgm !== bgm || (player && !player.isConnected)) { bgm.pause(); return; }
     const dt = Math.min(0.1, (now - (last || now)) / 1000); last = now;
-    const want = musicOn && playing ? 1 : 0;
+    if (talking()) quietSince = 0; else if (!quietSince) quietSince = now;
+    const quiet = short || (quietSince && now - quietSince >= QUIET * 1000);
+    const want = musicOn && playing && quiet ? 1 : 0;
     level = want > level ? Math.min(1, level + dt / RISE) : Math.max(0, level - dt / FALL);
     bgm.volume = LEVEL * (1 - Math.cos(Math.PI * level)) / 2; // the same S-curve as the export
     if (want > 0 && bgm.paused && bgm.src) bgm.play().catch(() => {});
@@ -72,7 +74,7 @@ export function runVideo(lesson, root, d) {
   musicRaf = requestAnimationFrame(music);
   const musicBtn = h("button", { class: "ctl small", "aria-pressed": String(musicOn), title: "Background music", onclick: () => {
     musicOn = !musicOn;
-    try { localStorage.setItem("engram.music", musicOn ? "1" : "0"); } catch {}
+    try { localStorage.setItem(musicKey, musicOn ? "1" : "0"); } catch {}
     musicBtn.setAttribute("aria-pressed", String(musicOn)); musicBtn.textContent = musicOn ? "♫ Music" : "♫ Off";
   } }, musicOn ? "♫ Music" : "♫ Off");
   const caption = h("p", { class: "caption", "aria-live": "polite" });

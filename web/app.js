@@ -92,6 +92,8 @@ function markActive() {
   document.querySelectorAll("#lesson-list a, #plan-list a").forEach((a) => a.classList.toggle("active", !!here && a.getAttribute("href") === here));
 }
 
+// the player's music choice for videos and for shorts (null: not chosen, so each kind's default)
+const musicChoice = () => { const v = (k) => { const x = safeGet(k); return x === null ? null : x === "1"; }; return { music: v("music"), music_shorts: v("music.short") }; };
 function safeGet(k) { try { return localStorage.getItem(`engram.${k}`); } catch { return null; } }
 function safeSet(k, v) { try { localStorage.setItem(`engram.${k}`, v); } catch {} }
 
@@ -1555,7 +1557,7 @@ function exportControls(id, unit, hasVideo) {
     starting = true;
     refresh();
     try {
-      const result = await api(base + (unit ? "/export/youtube" : "/export"), { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") === "1", ...exportVoice() } });
+      const result = await api(base + (unit ? "/export/youtube" : "/export"), { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", ...musicChoice(), ...exportVoice() } });
       jobSeen.set(result.job, "running");
       await watchJobs();
     } catch (e) { toast(e.message); }
@@ -1750,13 +1752,13 @@ async function viewStudio(lesson) {
   // render: the MP4, played here from the file itself before it's downloaded
   const renderBtn = h("button", { class: "btn primary", onclick: async () => {
     renderBtn.disabled = true;
-    try { const r = await api(`/api/lessons/${id}/export`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") === "1", ...exportVoice() } }); toast(`Rendering with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
+    try { const r = await api(`/api/lessons/${id}/export`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", ...musicChoice(), ...exportVoice() } }); toast(`Rendering with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
     catch (e) { toast(e.message, 5000); renderBtn.disabled = false; }
   } }, "Render the MP4");
   // the video, its shorts, thumbnails, captions and descriptions: one ZIP ready to upload
   const everythingBtn = isShort ? null : h("button", { class: "btn", onclick: async () => {
     everythingBtn.disabled = true;
-    try { const r = await api(`/api/lessons/${id}/export/everything`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") === "1", ...exportVoice() } }); toast(`Exporting everything with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
+    try { const r = await api(`/api/lessons/${id}/export/everything`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", ...musicChoice(), ...exportVoice() } }); toast(`Exporting everything with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
     catch (e) { toast(e.message, 5000); everythingBtn.disabled = false; }
   } }, "Export everything for YouTube");
   // publish: render what isn't yet, then upload each to the channel in its slot on the schedule
@@ -1766,7 +1768,7 @@ async function viewStudio(lesson) {
   const unposted = () => postIds.filter((x) => (x === id || state.lessons.find((l) => l.id === x)) && !posts.some((p) => p.lesson_id === x && p.status !== "error"));
   const publishBtn = h("button", { class: "btn", onclick: async () => {
     publishBtn.disabled = true;
-    try { const r = await api(`/api/lessons/${id}/publish`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", music: safeGet("music") === "1", ...exportVoice() } }); toast(`Publishing with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
+    try { const r = await api(`/api/lessons/${id}/publish`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", ...musicChoice(), ...exportVoice() } }); toast(`Publishing with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
     catch (e) { toast(e.message, 5000); publishBtn.disabled = false; }
   } }, "Publish to YouTube");
   let files = await api(`/api/lessons/${id}/exports`).catch(() => []);

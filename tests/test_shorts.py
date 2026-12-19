@@ -1,3 +1,4 @@
+import json
 from engram.schema import Video
 from engram.shorts import short_fails
 from engram.video import MINOR, static_check
@@ -90,6 +91,8 @@ def test_everything_for_youtube_bundles_the_video_and_its_shorts(tmp_path, monke
         name = export._slug(store.get(lesson_id).title)
         for ext in ("mp4", "srt", "txt"):
             (d / f"{name}.{ext}").write_text(ext)
+        # the real export's plan: which sounds it was mixed from and whether it has music (a short: on)
+        (d / f"{name}.voice.json").write_text(json.dumps({"mix": export._mix(), "music": bool(store.get(lesson_id).short_of)}))
         rendered.append(lesson_id)
         return {"mp4": str(d / f"{name}.mp4"), "srt": str(d / f"{name}.srt"), "description": str(d / f"{name}.txt")}
 
