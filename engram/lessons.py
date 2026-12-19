@@ -256,6 +256,17 @@ def add_video(vault: Vault, lesson: Lesson, context: str = "", log=lambda m: Non
     if lesson.source_section:
         body = extract_section(body, lesson.source_section)
     tag = f"{lesson.source_note} › {lesson.source_section}" if lesson.source_section else lesson.source_note
+    # remaking one: the old video's storyboards move aside (kept, not deleted), so a usage-limit pause
+    # resumes from this run's storyboards, never quietly from the video being replaced
+    from .video import FILM
+
+    folder = FILM / lesson.id
+    if lesson.video and folder.exists() and not (folder / "remake.json").exists():
+        import shutil
+
+        shutil.move(str(folder), str(FILM / f"{lesson.id}-before-remake-{int(time.time())}"))
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "remake.json").write_text(json.dumps({"started": int(time.time())}), encoding="utf-8")
     work = lesson.model_copy(deep=True)
     work.video = None
     resume = False
@@ -271,6 +282,7 @@ def add_video(vault: Vault, lesson: Lesson, context: str = "", log=lambda m: Non
             resume = True
     fresh = store.get(lesson.id) or lesson  # keep anything that changed meanwhile (more practice)
     fresh.video, fresh.visualize = video, []
+    (folder / "remake.json").unlink(missing_ok=True)
     return store.save(fresh)
 
 

@@ -912,12 +912,15 @@ def lesson_reveals(lesson_id: str):
 
 @app.post("/api/lessons/{lesson_id}/video")
 def make_lesson_video(lesson_id: str):
-    """Make the video for a lesson made with questions only (in the background, like a new lesson)."""
+    """Make the video for a lesson made with questions only, or make a new one for a lesson that has
+    one (in the background, like a new lesson; the old video plays until the new one replaces it)."""
     lesson = _lesson(lesson_id)
     if not lesson.source_note:
         raise HTTPException(400, "This lesson has no source note to make a video from.")
     if any(j["status"] == "running" and (j.get("meta") or {}).get("kind") == "video" and j["meta"].get("lesson") == lesson_id for j in jobs.values()):
-        raise HTTPException(409, "This lesson's video is already being made.")
+        raise HTTPException(409, "This lesson's video is already being made or changed.")
+    if lesson.short_of:
+        raise HTTPException(400, "A short is made from its video's plan: redraw it, or regenerate its video's shorts.")
     # a lesson in a unit is storyboarded with the unit's context, as when the unit made it
     context = next((p.context for p in plans.all_plans() if any(l.lesson_id == lesson_id for l in p.lessons)), "")
     job_id = ""
@@ -927,7 +930,8 @@ def make_lesson_video(lesson_id: str):
         fresh = add_video(_vault(), lesson, context, log=stage)
         return {"id": fresh.id, "title": fresh.title}
 
-    job_id = _run_job(work, meta={"kind": "video", "title": f"Video: {lesson.title}", "note": lesson.source_note, "lesson": lesson_id})
+    title = f"{'New video' if lesson.video else 'Video'}: {lesson.title}"
+    job_id = _run_job(work, meta={"kind": "video", "title": title, "note": lesson.source_note, "lesson": lesson_id})
     return {"job": job_id}
 
 

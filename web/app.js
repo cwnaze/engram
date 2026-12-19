@@ -1747,6 +1747,7 @@ async function viewStudio(lesson) {
       await watchJobs(); paint();
     } catch (e) { toast(e.message); send.disabled = false; }
   } }, "Change the video");
+  const studioRegen = !isShort && lesson.source_note ? regenVideoControl(lesson, () => route(), { cls: "btn", label: "Regenerate this video" }) : null;
   // redraw: the pictures drawn again under today's rules (pictures of the things it names, with their
   // motion and sounds), every word kept, so a new render reuses the recorded voice
   const redrawBtn = h("button", { class: "btn", onclick: async () => {
@@ -1756,7 +1757,9 @@ async function viewStudio(lesson) {
   } }, isShort ? "Redraw the pictures" : "Redraw the pictures and shorts");
   const changeForm = h("div", { class: "studio-form" }, notes, h("div", { class: "row gap", style: "margin-top: 0" }, send, (lesson.video?.scenes.length || 0) > 1 ? scene : null),
     h("div", { class: "row gap" }, redrawBtn,
-      h("span", { class: "muted small" }, "Draws the pictures again with today's icons, motion and sounds. The words stay exactly the same, so the next render reuses the recorded voice.")));
+      h("span", { class: "muted small" }, "Draws the pictures again with today's icons, motion and sounds. The words stay exactly the same, so the next render reuses the recorded voice.")),
+    studioRegen ? h("div", { class: "row gap" }, studioRegen.button,
+      h("span", { class: "muted small" }, "Writes the whole video again from its note, words included, under today's rules. The next render records the new narration.")) : null);
 
   // render: the MP4, played here from the file itself before it's downloaded
   const renderBtn = h("button", { class: "btn primary", onclick: async () => {
@@ -1787,7 +1790,7 @@ async function viewStudio(lesson) {
     const j = busy();
     const changing = j?.kind === "video", rendering = j?.kind === "export";
     if (changing) changes.replaceChildren(h("div", { class: "gen-progress" },
-      h("strong", {}, `${/^Redrawing/.test(j.title) ? "Redrawing the pictures" : "Changing the video"}… ${j.progress}%`), progressBar(j.progress, !/paused/.test(j.stage)),
+      h("strong", {}, `${/^Redrawing/.test(j.title) ? "Redrawing the pictures" : /^New video/.test(j.title) ? "Making a new video" : "Changing the video"}… ${j.progress}%`), progressBar(j.progress, !/paused/.test(j.stage)),
       h("span", { class: "muted" }, jobStage(j)), h("span", { class: "muted small" }, "The preview above updates when it's done.")));
     else { send.disabled = false; redrawBtn.disabled = false; changes.replaceChildren(changeForm); }
     const mp4 = files.find((f) => f.name.endsWith(".mp4"));
@@ -1906,6 +1909,7 @@ async function viewLesson(id, phase, unit = null) {
   } }, "Delete");
 
   const { menu, downloads } = exportControls(id, false, !!lesson.video);
+  const regen = lesson.video && lesson.source_note ? regenVideoControl(lesson, () => viewLesson(id, phase, unit)) : null;
   const body = h("div", { class: "phase-body" });
   const chat = lessonChat(lesson, phase, body);
   setMain(h("section", { class: "lesson" },
@@ -1915,7 +1919,7 @@ async function viewLesson(id, phase, unit = null) {
         h("h1", { class: "display sm" }, lesson.title),
         h("p", { class: "muted" }, lesson.summary), narrationBadge(lesson), downloads),
       h("div", { class: "lesson-actions" },
-        chat.button, menu, del)),
+        chat.button, regen?.button, menu, del)),
     tabs, body, chat.panel));
 
   const next = (p) => () => markDone(id, phase).then(() => { location.hash = `#/lesson/${id}/${p}${tail}`; });
@@ -1936,6 +1940,7 @@ async function viewLesson(id, phase, unit = null) {
     // "rewatch at 2x" from a study session: this viewing only
     let rate = 0;
     try { rate = Number(sessionStorage.getItem(`engram.rate-once.${id}`)) || 0; sessionStorage.removeItem(`engram.rate-once.${id}`); } catch {}
+    if (regen) body.before(regen.panel);
     const stop = runVideo(lesson, body, { h, rich, shuffle, stripMd, narrator, speeds, onFinish: next("guided"), markDone, safeSet, VOICE_NAMES, videoTheme, setVideoTheme, onTheme: route, resume, savePosition, rate,
       warmVoice: narrator.provider === "elevenlabs" ? !!state.status?.warm_voice : undefined });
     const stats = videoStats(lesson);
@@ -1987,6 +1992,42 @@ function videoStats(lesson) {
             h("td", { class: "num" }, String(r.sessions)), h("td", { class: "num" }, pct(r.finished)), cell(r.check, r.checks)))))))) : null);
   }
   return { el, stop: () => { alive = false; } };
+}
+
+// Regenerate this lesson's video from its note: a whole new storyboard under today's rules (new
+// words and pictures; the narration is recorded again on the next render). It runs in the background
+// like a new lesson, and the old video keeps playing until the new one replaces it. Returns the
+// button and a progress panel that shows while it runs (and the error if it failed).
+function regenVideoControl(lesson, onDone, { cls = "btn ghost small", label = "↻ Regenerate video" } = {}) {
+  const job = (st) => state.jobs.find((j) => j.kind === "video" && j.lesson === lesson.id && /^New video/.test(j.title || "") && (!st || j.status === st));
+  const panel = h("div", {});
+  const btn = h("button", { class: cls, title: "Write this video again from its note: new storyboard, new narration", onclick: async () => {
+    if (!confirm(`Regenerate "${lesson.title}" from its note?\n\nThe storyboard and narration are written again under today's rules (10–20 minutes). The old video plays until the new one replaces it. The next render records the new narration.`)) return;
+    btn.disabled = true;
+    try { await api(`/api/lessons/${lesson.id}/video`, { method: "POST" }); await watchJobs(); paint(); }
+    catch (e) { toast(e.message, 5000); btn.disabled = false; }
+  } }, label);
+  let seen = false, running = null; // running: the id of the job this page watched run
+  function paint() {
+    if (!btn.isConnected && seen) return document.removeEventListener("jobs", paint);
+    seen = seen || btn.isConnected;
+    const j = job("running"), failed = !j && job("error");
+    btn.disabled = !!j;
+    if (j) running = j.id;
+    // the new video is in: show it (only for a run this page watched, not one that ended earlier)
+    if (!j && running && state.jobs.some((x) => x.id === running && x.status === "done")) {
+      document.removeEventListener("jobs", paint);
+      return onDone?.();
+    }
+    panel.replaceChildren(j ? h("div", { class: "panel gen-progress" },
+      h("strong", {}, `Making a new video… ${j.progress}%`), progressBar(j.progress, !/paused/.test(j.stage)),
+      h("span", { class: "muted" }, jobStage(j)),
+      h("span", { class: "muted small" }, "The video below is the old one until this finishes. It keeps going if you leave."))
+      : failed ? h("p", { class: "error" }, `Regenerating failed: ${failed.error}`) : "");
+  }
+  document.addEventListener("jobs", paint);
+  queueMicrotask(paint);
+  return { button: btn, panel };
 }
 
 // The video tab of a lesson made with questions only: make the video now (it runs in the background
