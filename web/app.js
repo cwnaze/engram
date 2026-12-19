@@ -1703,6 +1703,8 @@ async function viewStudio(lesson) {
     location.hash = isShort ? `#/lesson/${lesson.short_of}` : "#/";
   } }, "Delete");
   const shelf = isShort ? null : h("div", { class: "panel studio-panel" });
+  // the same regenerate as a lesson's, up top where it's found (its progress shows under Request changes)
+  const headRegen = !isShort && lesson.source_note ? regenVideoControl(lesson, null) : null;
   setMain(h("section", { class: `lesson studio${isShort ? " studio-short" : ""}` },
     h("header", { class: "lesson-head" },
       h("div", {},
@@ -1711,7 +1713,7 @@ async function viewStudio(lesson) {
           : ["YouTube video", lesson.source_note ? ` · ${lesson.source_note}${lesson.source_section ? ` › ${lesson.source_section}` : ""}` : ""]),
         h("h1", { class: "display sm" }, lesson.title),
         h("p", { class: "muted" }, lesson.summary), narrationBadge(lesson)),
-      del),
+      h("div", { class: "lesson-actions" }, headRegen?.button, del)),
     h("h2", { class: "sub" }, "1 · Preview"),
     h("p", { class: "muted small" }, isShort
       ? "This plays as the exported short will. The export also burns the spoken words in as big captions, for viewers watching with the sound off."
