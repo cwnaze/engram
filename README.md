@@ -41,8 +41,11 @@ a lock, a server, a person), the storyboard draws it as an icon from the [Lucide
 set (ISC license, bundled in `web/icons.js`; `python -m engram.icons build <lucide-static>` refreshes
 it), and the picture brings its own motion and sound: a clock's hands sweep as it ticks, a coin drops,
 a lock clicks, a bell rings. An icon can flip into another as the thing changes (a lock opening).
-Changing values and labels flip like a split-flap display (an array value rolls up as it rises and
-down as it falls) instead of fading.
+Every motion the narration describes happens on screen as that motion: values that shift slide
+into the next slot (an array's insert and remove, or a run of sets that copies a neighbor), a value
+written into an empty slot drops in, and only a value changing in place flips like a split-flap
+display. A row that grows (a node added at either end of a chain, a slot added to a full array)
+slides over first so it stays centered.
 
 Videos also have **sound effects**, recordings from the [Wyzowl SFX Kit](https://github.com/wyzowl/sfx-kit)
 (CC0: free for anything, no credit required) kept in `assets/sfx/`, chosen by what's happening on screen:

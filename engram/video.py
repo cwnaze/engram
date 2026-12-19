@@ -94,9 +94,15 @@ beat's narration, and fires on the first word of that phrase; optional "offset" 
                                            code id it carries the WHOLE thing, layout intact (x, y = its new
                                            center). This is how objects come along into a new scene.
 - swap     {a, b} | {array, i, j}          two objects (or two array values) trade places on arcs
-- set      {array, i, value}               an array value flips to its new one like a split-flap display
-                                           (rolling up for a rise, down for a fall; also how a value is written
-                                           into an empty slot: give the array "" for empty slots, then set)
+- set      {array, i, value}               an array value changes in place: it flips like a split-flap display
+                                           (rolling up for a rise, down for a fall); written into an empty slot
+                                           (give the array "" for empty slots) it drops in
+- insert   {array, i, value}               make room and put a value in: every value from i on SLIDES one slot
+                                           right (a wave from the far end), then the new value drops in at i.
+                                           A full array grows a slot and stays centered. Use this, never a run
+                                           of sets, whenever the narration says things shift, slide or move over.
+- remove   {array, i}                      take a value out: it lifts away and every value after it slides one
+                                           slot left to close the gap
 - morph    {id, label?, text?, color?, tag?, w?, h?, r?, x?, y?, icon?}   the object turns into its new role
                                            (labels and text flip over to the new words; an icon given a new
                                            "icon" flips over into that picture: "lock" -> "lock-open")
@@ -233,6 +239,24 @@ Design
   only on the objects that ARE the concept it names (the pivot, the visited set, the new term), and
   in any one moment usually just one thing carries the accent. If everything is colored, nothing is
   marked. The picture's hierarchy should still read in grayscale.
+Every motion the narration describes happens on screen, as that motion (visual reinforcement)
+- When the narration says things slide, shift, move over, grow, shrink, fall, hop, swap, or fill up,
+  the picture does exactly that, at the same moment, in the same direction: an array making room uses
+  insert (the values visibly slide), closing a gap uses remove, a walk along a chain moves a pointer
+  one hop per step. A value that changes in place flips; a value that moves travels. Never stand in
+  a different motion (a row of flips for a shift, a jump for a slide).
+- The engine keeps a growing row balanced: add the next node of a chain one step past its end at the
+  row's own spacing and the row slides over to stay centered; don't move it yourself.
+Easy to follow, always (a first-time viewer should never be lost)
+- One new idea per beat, said in plain everyday words, with the picture showing only that idea.
+  Never introduce two things at once (two analogies, two structures, a term and its use).
+- Name what's on screen before using it: say what the picture is the first time it appears ("this
+  row of boxes is an array: each box holds one number").
+- At most one analogy per idea, and only one that maps exactly onto the picture; drop it once the
+  real thing is on screen rather than switching between the analogy and the real thing.
+- The hook asks one concrete question with one picture; it doesn't preview several ideas at once.
+- Prefer short sentences; after a dense step, one beat says plainly what just happened.
+
 Show the thing, not its name (the picture and its sound say what the words say)
 - When the narration names a concrete thing or a familiar stand-in for an idea (a clock, money, a lock,
   a server, a letter, a person, a book, a light bulb for an idea), DRAW it as an icon, not a box or a

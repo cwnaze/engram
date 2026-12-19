@@ -116,6 +116,11 @@ The frame
 - At most four things on screen at once. Color only the object that is the concept.
 - On-screen text is key terms and short equations (at most 5 words), never the narration: the
   engine burns the spoken words in as captions already.
+- Every motion the narration describes happens on screen as that motion, at that moment: things
+  that shift slide (an array uses insert / remove), a value that changes in place flips, a walk
+  moves a pointer hop by hop. Never a different motion in its place.
+- Easy to follow on one watch: one idea per beat in plain words, say what each new picture is the
+  first time it appears, at most one analogy and only one that maps exactly onto the picture.
 - Show the thing, not its name: a concrete thing the narration names (a clock, money, a lock, a
   server, a person) is an icon, size 260 or more, not a box or a word. Its motion and sound (hands
   sweeping as it ticks, a coin dropping) carry the idea at a glance. Change its state with morph icon.

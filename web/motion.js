@@ -231,6 +231,7 @@ export class Motion {
     this.focused = new Set();
     this.events = [];
     this.floating = []; // staged groups: {scene, dx, dy, parts: Set}, offset from their storyboard spots
+    this.rowShift = new Map(); // {scene, y} -> how far a row has slid to stay centered as it grew (_extendRow)
     // storyboard actions the engine couldn't show, with why: the player logs them and the export
     // lists them, so a mismatch between the narration and the picture is never silent
     this.warnings = [];
@@ -262,6 +263,7 @@ export class Motion {
     this.focused.clear(); this.focusIds = [];
     this.events = [];
     this.floating = [];
+    this.rowShift = new Map();
     this.camAimed = false;
     this.warnings = [];
     this.scene = 0;
@@ -307,7 +309,10 @@ export class Motion {
   // arrow arrives from below (a vector ending at a labeled point), the tag moves to whichever of
   // below / right / above / left points furthest from every line at that object.
   _placeTags() {
-    const lines = [...this.objs.values()].filter((l) => !l.removed && (l.type === "edge" || l.type === "arrow"));
+    // only lines that are drawn now: one still to come (built ahead in the timeline) flipped a tag
+    // above its shape for a moment while things moved
+    const shown = (l) => Number(gsap.getProperty(l.path || l.g, "opacity")) > 0.05 && Number(gsap.getProperty(l.path, "stroke-dashoffset") || 0) < 0.95;
+    const lines = [...this.objs.values()].filter((l) => !l.removed && (l.type === "edge" || l.type === "arrow") && shown(l));
     for (const o of this.objs.values()) {
       if (!o.tagEl || o.removed) continue;
       const c = this.pos(o.id);
@@ -328,8 +333,11 @@ export class Motion {
           if (Math.hypot(x - c.x, y - c.y) <= reach) { const [ox, oy] = ends[1 - k]; dirs.push([ox - c.x, oy - c.y]); }
         }
       }
-      const side = !dirs.length ? "below" : [["below", 0, 1], ["right", 1, 0], ["above", 0, -1], ["left", -1, 0]]
-        .map(([name, ux, uy]) => [name, Math.max(...dirs.map(([x, y]) => (x * ux + y * uy) / (Math.hypot(x, y) || 1)))])
+      // under its shape unless a line runs down from it; then whichever side no line heads toward
+      const down = Math.max(-1, ...dirs.map(([x, y]) => y / (Math.hypot(x, y) || 1)));
+      const side = down < 0.35 ? "below" : [["below", 0, 1], ["right", 1, 0], ["above", 0, -1], ["left", -1, 0]]
+        // below wins a near tie: a tag hopping sides as a line's far end bobs a few pixels reads as a glitch
+        .map(([name, ux, uy]) => [name, Math.max(...dirs.map(([x, y]) => (x * ux + y * uy) / (Math.hypot(x, y) || 1))) - (name === "below" ? 0.2 : 0)])
         .sort((p, q) => p[1] - q[1])[0][0];
       if (side === o.tagSide) continue;
       o.tagSide = side;
@@ -505,6 +513,122 @@ export class Motion {
     // copy (the variable is 0 inside the halo), or the glow smeared it into a blur
     o.tagEl.style.opacity = "var(--m-tag-shown, 1)";
     this._trackLabel(o.tagEl, 2);
+  }
+
+  // A value sliding from slot `from` to slot `to` of an array, the way memory shifts: the value travels
+  // over (a low arc), whatever was in the destination lifts away, and the slot it left is empty.
+  _slideValue(tl, arr, from, to, t) {
+    const mover = this.objs.get(arr.vals[from]), old = this.objs.get(arr.vals[to]);
+    const sTo = arr.slots[to], sFrom = arr.slots[from], oTo = this.objs.get(sTo), oFrom = this.objs.get(sFrom);
+    if (!mover || !old || !oTo || !oFrom) return t;
+    const d = DUR.standard * 1.1;
+    if (String(old.value ?? plainOf(old.spec?.text)) !== "") tl.to(old.inner, { y: 46, opacity: 0, duration: DUR.small, ease: "power2.in" }, t); // overwritten: it drops away
+    this._arcMove(tl, mover, () => this._posOr(sTo, oTo).x, () => this._posOr(sTo, oTo).y, t, d, 0.18, EASE.move);
+    // the old one (now nothing) takes the slot that was left, empty and in place for what comes next
+    tl.set(old.g, { x: () => this._posOr(sFrom, oFrom).x, y: () => this._posOr(sFrom, oFrom).y }, t + d);
+    tl.call(() => this._rich(old.words[0], ""), null, t + d);
+    tl.set(old.inner, { y: 0, opacity: 1 }, t + d);
+    old.value = "";
+    old.readyAt = t + d; // empty and in place from here: a value written into it waits until then
+    [arr.vals[from], arr.vals[to]] = [arr.vals[to], arr.vals[from]];
+    this._pulse(tl, oTo, t + d * 0.8, 1.06);
+    return t + d;
+  }
+
+  // A value written into an empty slot drops in from above and settles, like a card set down.
+  _dropValue(tl, v, text, t) {
+    if (!v) return t;
+    t = Math.max(t, v.readyAt || 0);
+    v.words[0].__said = text;
+    tl.call(() => this._rich(v.words[0], text), null, t);
+    tl.fromTo(v.inner, { y: -80, opacity: 0 }, { y: 0, opacity: 1, duration: DUR.standard, ease: "back.out(1.8)", immediateRender: false }, t);
+    return t;
+  }
+
+  // An array with no room left grows a slot at its end: the row slides half a slot the other way
+  // so it stays centered where it was, and the new (empty) slot draws in. Returns when it's ready.
+  _growArray(tl, arr, t) {
+    const step = arr.cell + 14, half = step / 2, n = arr.vals.length;
+    const lastSlot = this.objs.get(arr.slots[n - 1]);
+    const at = lastSlot.home || this.pos(lastSlot.id), r = region(this.scene);
+    const parts = [...arr.slots, ...arr.vals].map((id) => this.objs.get(id)).filter(Boolean);
+    parts.forEach((m, k) => {
+      const h = m.home || this.pos(m.id);
+      if (h) m.home = { x: h.x - half, y: h.y };
+      this._arcMove(tl, m, () => this._posOr(m.id, m).x - half, () => this._posOr(m.id, m).y, t + Math.min(k, 4) * FR, DUR.standard, 0);
+    });
+    const id = arr.spec.id, x = at.x + half - r.x, y = at.y - r.y;
+    const slot = this.create({ type: "box", id: `${id}[${n}]`, x, y, w: arr.cell, h: arr.h, label: "", color: arr.spec.color, tag: arr.spec.indices === false ? "" : String(n) })[0];
+    const val = this.create({ type: "text", id: `${id}#${n}`, x, y, text: "", size: "M", px: arr.valuePx })[0];
+    const below = this.objs.get(arr.vals[0])?.g; // the new box goes under the values that will slide onto it
+    if (below?.parentNode === slot.g.parentNode) slot.g.parentNode.insertBefore(slot.g, below);
+    val.words.forEach((w) => w.classList.remove("m-free"));
+    val.value = "";
+    arr.slots.push(slot.id); arr.vals.push(val.id);
+    arr.w += step;
+    this._enter(tl, [slot, val], t + DUR.small);
+    return t + DUR.standard * 1.2;
+  }
+
+  // A thing added just past the end of a row of things (a node after the last of a linked list, a
+  // card in front of the first) extends that row: the row first slides half a step the other way, so
+  // the whole row, the new thing included, stays balanced where it stood (kept inside the frame),
+  // then the new thing comes in. Later spots the storyboard gave on that row are read in the row's
+  // original frame, so they still land one step past its end.
+  _extendRow(tl, specs, t) {
+    const kinds = new Set(["node", "box", "icon"]), r = region(this.scene);
+    const grouped = new Set([...this.objs.values()].filter((o) => o.type === "treeref" && !o.removed).flatMap((o) => o.members || []));
+    const center = (o) => { const h = this._home(o); return h && { x: (h.x0 + h.x1) / 2, y: (h.y0 + h.y1) / 2 - (o.tagEl ? 28 : 0) }; };
+    let moved = false;
+    for (const s of specs) {
+      if (!kinds.has(s.type) || s.on != null || s.x == null || s.y == null) continue;
+      const band = [...this.rowShift.keys()].find((k) => k.scene === this.scene && Math.abs(k.y - s.y) < 24);
+      if (band) s.x = Number(s.x) + this.rowShift.get(band);
+      const wx = r.x + Number(s.x), wy = r.y + Number(s.y);
+      const row = [...this.objs.values()].filter((o) => !o.removed && o.g && o.scene === this.scene && kinds.has(o.type)
+        && !/[[#]/.test(o.id) && !grouped.has(o.id) && o.id !== s.id && (() => { const c = center(o); return c && Math.abs(c.y - wy) < 24; })());
+      if (!row.length) continue;
+      const xs = row.map((o) => center(o).x).sort((p, q) => p - q);
+      const width = (o) => o.w || (o.r ? o.r * 2 : o.size) || 170;
+      let d;
+      if (xs.length >= 2) {
+        const gaps = xs.slice(1).map((x, k) => x - xs[k]).sort((p, q) => p - q);
+        d = gaps[Math.floor(gaps.length / 2)];
+        if (gaps.some((g) => Math.abs(g - d) > d * 0.3)) continue; // not an evenly spaced row
+      } else {
+        d = Math.abs(wx - xs[0]);
+        if (d < width(row[0]) * 1.1 || d > width(row[0]) * 3.2) continue;
+      }
+      const side = Math.abs(wx - (xs[xs.length - 1] + d)) < d * 0.3 ? 1 : Math.abs(wx - (xs[0] - d)) < d * 0.3 ? -1 : 0;
+      if (!side) continue;
+      // what rides with the row: its members and any label or end marker on the same line ("null")
+      const riders = [...this.objs.values()].filter((o) => !o.removed && o.g && o.scene === this.scene && o.type === "text"
+        && (() => { const c = center(o); return c && Math.abs(c.y - wy) < 30 && c.x > xs[0] - d * 1.3 && c.x < xs[xs.length - 1] + d * 1.3; })());
+      const all = [...row, ...riders];
+      const span = this._union(all);
+      const nw = Number(s.w || (s.r ? s.r * 2 : s.size) || 170) / 2;
+      const x0 = Math.min(span.x0, wx - nw), x1 = Math.max(span.x1, wx + nw);
+      // alone at its height (nothing else beside it but its own markers, pointers and captions), the
+      // grown row centers in the frame; sharing the height with something, it stays balanced in place
+      const others = [...this.objs.values()].some((o) => !o.removed && o.g && o.scene === this.scene && !all.includes(o)
+        && !["edge", "arrow", "pointer", "caption", "treeref", "term", "line"].includes(o.type) && !/[[#]/.test(o.id)
+        && (() => { const h = this._home(o); return h && h.y1 > span.y0 - 60 && h.y0 < span.y1 + 60; })());
+      let shift = others ? -side * d / 2 : r.x + W / 2 - (x0 + x1) / 2;
+      if (x0 + shift < r.x + 96) shift = r.x + 96 - x0;
+      if (x1 + shift > r.x + W - 96) shift = r.x + W - 96 - x1;
+      if (x0 + shift < r.x + 96 - 1) continue; // too wide to fit either way: leave it
+      if (Math.abs(shift) < 4) { const key = band || { scene: this.scene, y: Number(s.y) }; if (!band) this.rowShift.set(key, 0); continue; }
+      all.forEach((m, k) => {
+        const h = m.home || this.pos(m.id);
+        if (h) m.home = { x: h.x + shift, y: h.y };
+        this._arcMove(tl, m, () => this._posOr(m.id, m).x + shift, () => this._posOr(m.id, m).y, t + Math.min(k, 4) * FR, DUR.standard, 0);
+      });
+      s.x = Number(s.x) + shift;
+      const key = band || { scene: this.scene, y: Number(s.y) };
+      this.rowShift.set(key, (this.rowShift.get(key) || 0) + shift);
+      moved = true;
+    }
+    return moved ? t + DUR.standard * 0.9 : t;
   }
 
   // An icon's drawing: its parts on the 24-unit grid, scaled to the icon's size, stroked in its color
@@ -719,6 +843,8 @@ export class Motion {
           cursor += widths[i] + space;
           o.words.push(t);
         });
+        // an empty text (an array's empty slot) still has its element, for the value written into it later
+        if (!o.words.length) o.words.push(this._free(this._label(group, "", size, color(c || "ink"), spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)")));
         this._trackLabel(group, 1);
         o.w = total + 30; o.h = size * 1.3;
         o.font = [size, spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)"];
@@ -765,16 +891,19 @@ export class Motion {
         o.cell = cell;
         this._halo(o, "rect");
         const made = [o];
+        // every box first, then every value: values travel between boxes (a swap, a shift), and one
+        // drawn before the next box slid in under it and vanished
+        const xs = (spec.values || []).map((v, i) => spec.x - o.w / 2 + cell / 2 + i * (cell + gap));
+        const slots = (spec.values || []).map((v, i) => this.create({ type: "box", id: `${spec.id}[${i}]`, x: xs[i], y: spec.y, w: cell, h: high, label: "", color: spec.color, tag: spec.indices === false ? "" : String(i) })[0]);
         (spec.values || []).forEach((v, i) => {
-          const sx = spec.x - o.w / 2 + cell / 2 + i * (cell + gap);
-          const slot = this.create({ type: "box", id: `${spec.id}[${i}]`, x: sx, y: spec.y, w: cell, h: high, label: "", color: spec.color, tag: spec.indices === false ? "" : String(i) })[0];
-          const val = this.create({ type: "text", id: `${spec.id}#${i}`, x: sx, y: spec.y, text: String(v), size: "M", px: valuePx })[0];
+          const val = this.create({ type: "text", id: `${spec.id}#${i}`, x: xs[i], y: spec.y, text: String(v), size: "M", px: valuePx })[0];
           // a value sits on its box, not on the background: no knockout outline (in the background
           // color, it drew a dark smudge around each digit that made it look off-center)
           val.words.forEach((w) => w.classList.remove("m-free"));
-          o.slots.push(slot.id); o.vals.push(val.id);
-          made.push(slot, val);
+          o.slots.push(slots[i].id); o.vals.push(val.id);
+          made.push(slots[i], val);
         });
+        o.valuePx = valuePx;
         o.inner.style.display = "none"; // the array is its slots; its own group only holds the halo
         return made;
       }
@@ -1787,12 +1916,15 @@ export class Motion {
     const size = DUR[a.size] || DUR.standard;
     switch (a.do) {
       case "add": {
-        const specs = a.objs || (a.obj ? [a.obj] : []);
+        const specs = (a.objs || (a.obj ? [a.obj] : [])).map((s) => ({ ...s }));
+        const t0 = t;
+        t = this._extendRow(tl, specs, t);
+        const extended = t !== t0;
         const made = specs.flatMap((s) => this.create(s));
         // a picture brings its own sound (a clock ticks, a coin drops): "icon:<name>" (sfx.py ICON_SOUNDS)
         const pic = made.find((o) => o.type === "icon");
         if (pic) this._kind = `icon:${pic.icon}`;
-        t = this._stageAdd(tl, made, t);
+        if (!extended) t = this._stageAdd(tl, made, t); // a row that grew is already balanced
         // text the narration says appears as it's said, phrase by phrase, each with a soft sound
         this._glide = made.every((o) => o.type === "edge" || o.type === "arrow") ? PITCH.level : PITCH.arrive; // a line draws out; a shape rises in
         const spoken = made.filter((o) => this._revealSpoken(tl, o, t, a));
@@ -1882,13 +2014,58 @@ export class Motion {
         const arr = this.objs.get(a.array);
         const v = arr && this.objs.get(arr.vals[Number(a.i)]);
         if (!v) { this._warn(a, arr ? `no box ${a.i} in ${a.array}` : "no array by that id"); return t; }
+        const i = Number(a.i), now = plainOf(a.value);
+        const valueAt = (k) => { const x = this.objs.get(arr.vals[k]); return x ? String(x.value ?? plainOf(x.spec?.text)) : null; };
+        const was = valueAt(i);
+        // a shift (the value next door moving over, as in making room or closing a gap) slides that
+        // value into this slot, so the learner watches everything move over one, never a row of flips:
+        // the neighbor holds the same value, and this slot is empty or the neighbor is written next
+        const later = (this._beat?.src?.actions || []).slice((this._beat?.ai ?? 0) + 1);
+        const from = [i - 1, i + 1].find((k) => k >= 0 && k < arr.vals.length && now !== "" && valueAt(k) === now
+          && (was === "" || later.some((x) => x.do === "set" && x.array === a.array && Number(x.i) === k)));
+        if (from != null) {
+          this._glide = from < i ? PITCH.up : PITCH.down;
+          this._kind = "slide";
+          return this._slideValue(tl, arr, from, i, t);
+        }
         // counting up rises, counting down falls (the value as it stands at this point in the video)
-        const was = Number(v.value ?? plainOf(v.spec?.text)), now = Number(plainOf(a.value));
-        if (Number.isFinite(was) && Number.isFinite(now) && was !== now) this._glide = now > was ? PITCH.up : PITCH.down;
+        const wn = Number(was), nn = Number(now);
+        if (Number.isFinite(wn) && Number.isFinite(nn) && was !== "" && wn !== nn) this._glide = nn > wn ? PITCH.up : PITCH.down;
         v.value = a.value;
-        this._squashLabel(tl, v.words[0], String(a.value), t, Number.isFinite(was) && Number.isFinite(now) && now < was ? -1 : 1);
-        this._pulse(tl, this.objs.get(arr.slots[Number(a.i)]), t, 1.12);
+        if (was === "") return this._dropValue(tl, v, String(a.value), t) + DUR.standard; // written into an empty slot: it drops in
+        this._squashLabel(tl, v.words[0], String(a.value), t, Number.isFinite(wn) && Number.isFinite(nn) && nn < wn ? -1 : 1);
+        this._pulse(tl, this.objs.get(arr.slots[i]), t, 1.12);
         return t + DUR.standard;
+      }
+      case "insert":
+      case "remove": {
+        // an array making room (insert) or closing a gap (remove): every value past the spot slides
+        // over one slot, in a quick wave from the far end, and the new value drops in (or the removed
+        // one lifts out first). A full array grows a slot for an insert, re-centering as it grows.
+        const arr = this.objs.get(a.array);
+        const i = Number(a.i);
+        if (!arr || !arr.vals || !(i >= 0 && i <= arr.vals.length - (a.do === "remove" ? 1 : 0))) { this._warn(a, arr ? `no box ${a.i} in ${a.array}` : "no array by that id"); return t; }
+        t = this._settle(tl, t);
+        const blank = (k) => { const x = this.objs.get(arr.vals[k]); return !x || String(x.value ?? plainOf(x.spec?.text)) === ""; };
+        const wave = 4 * FR;
+        if (a.do === "insert") {
+          if (!blank(arr.vals.length - 1)) t = this._growArray(tl, arr, t);
+          const last = arr.vals.length - 1;
+          let k = 0;
+          for (let j = last; j > i; j--) this._slideValue(tl, arr, j - 1, j, t + wave * k++);
+          const at = t + wave * k + DUR.small;
+          const landed = this._dropValue(tl, this.objs.get(arr.vals[i]), String(a.value ?? ""), at);
+          this.objs.get(arr.vals[i]).value = a.value ?? "";
+          this._steps = Array.from({ length: k }, (_, n) => t + wave * n);
+          return landed + DUR.standard;
+        }
+        const gone = this.objs.get(arr.vals[i]);
+        tl.to(gone.inner, { y: -70, opacity: 0, duration: DUR.small, ease: "power2.in" }, t);
+        gone.value = "";
+        let at = t + DUR.small, k = 0;
+        for (let j = i + 1; j < arr.vals.length; j++) this._slideValue(tl, arr, j, j - 1, at + wave * k++);
+        this._steps = Array.from({ length: k }, (_, n) => at + wave * n);
+        return at + wave * k + DUR.standard;
       }
       case "morph": {
         const o = this._resolve(a.id)[0];

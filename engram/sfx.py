@@ -37,6 +37,9 @@ MAP = {
     "pointer": "peg", "focus": "", "focus:item": "peg", "unfocus": "", "morph": "blip", "payoff": "resolve", "exit": "",
     # an array value flipping to a new one: the detent (counting up ticks a touch higher, down lower)
     "set": "tick",
+    # a value sliding over a slot (a shift) ticks like a step; an insert or remove clicks once per
+    # value that moves (the engine's steps) and pops as the new value lands or the old one leaves
+    "set:slide": "tick", "insert": "pip", "remove": "pip",
     # a word of on-screen text appearing as the narrator says it: a very soft chime, each word of a
     # label a note higher up the key (the engine picks the note), well under the payoff chord
     "reveal:word": "word",
