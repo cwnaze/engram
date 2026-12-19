@@ -17,7 +17,7 @@ from pathlib import Path
 from .config import ROOT
 
 RATE = 48000
-VERSION = "25"  # in the files' URLs: bump after changing a sound, so browsers don't keep the old one
+VERSION = "26"  # in the files' URLs: bump after changing a sound, so browsers don't keep the old one
 DIR = ROOT / "assets" / "sfx"
 
 # engine action -> sound. "do:kind" (the object it acts on) wins over "do"; actions not listed are
@@ -51,7 +51,9 @@ MAP = {
 # (clicks 8 dB under, bells 8, the payoff chord 6, a new section 5, the camera swoosh 11: clear, never
 # over the words). The short detent clicks need far more gain than a long sound to be heard at all;
 # set by ear-level rather than peak, they had sunk 15-17 dB under the voice and went unheard.
-GAIN = {"passage": 0.26, "swoosh": 0.17, "resolve": 0.2, "bell": 0.12, "bell-up": 0.15, "bell-down": 0.15, "pip": 0.42, "tap": 0.49, "tick": 0.55, "peg": 0.51, "tock": 0.41, "thump": 0.27, "blip": 0.52, "chime": 0.23, "word": 0.046}
+# each sound's level, set against the narration: while the voice speaks (DUCK) a sound peaks about
+# 12-13 dB under it (heard, never competing), a scene change or the payoff a little more, a word's note less
+GAIN = {"passage": 0.111, "swoosh": 0.09, "resolve": 0.119, "bell": 0.08, "bell-up": 0.076, "bell-down": 0.076, "pip": 0.201, "tap": 0.209, "tick": 0.209, "peg": 0.187, "tock": 0.156, "thump": 0.115, "blip": 0.235, "chime": 0.108, "word": 0.037}
 # seconds before the same sound may play again: focus happens constantly, so its thump is spaced out
 # Sounds tied to a specific visual event stay; the repetitive, loosely tied ones are thinned out, since
 # those (not event sounds) are what cost learners in Moreno & Mayer 2000: the camera's swoosh at most
