@@ -298,6 +298,10 @@ PROCESS. Work in this order:
 1. Write the narration script first and break it into beats: one idea per beat, usually one
    sentence of at most ~22 words, written to be spoken (numbers and symbols the way they're said,
    no markdown or LaTeX). Talk to the learner directly, plainly.
+   Write every line the way a person talking out loud would say it, so it sounds like a human, not
+   text read aloud: natural English grammar and rhythm, contractions, and lists said the way people
+   say them ("three, eight, and five"; "insert, remove, or look up"), never a bare string of items.
+   Read each line in your head; if a person wouldn't say it that way, rewrite it.
    Say coordinates the way a teacher would, never as a bare list ("v, one, negative one"): "the
    vector v at one, negative one", and the first time, where that is: "one step right and one step
    down". Name a point or vector before its numbers.

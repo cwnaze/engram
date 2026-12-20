@@ -92,6 +92,8 @@ SHORT-FORM RULES (a vertical short in a feed where the next video is one swipe a
 Length and pace
 - 30-45 seconds, never over 55: about 85-120 spoken words in 8-14 beats. Sentences of 4-14 words,
   plain and quick. Every word earns its place.
+- Every line sounds like a person talking, not text read aloud: natural English, contractions, and
+  lists said the way people say them ("three, eight, and five"), never a bare string of items.
 - Something visibly changes every 1-2 seconds: an action every 3-5 spoken words, on the word that
   names it. Vary it: builds, moves, a push in, a pull back, a morph. No beat holds still.
 The first two seconds (most viewers who leave, leave here)

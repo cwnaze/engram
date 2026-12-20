@@ -678,11 +678,33 @@ def synthesize(text: str, provider: str, gender: str = "female", voice: str = ""
     if cached_only:
         raise NotRendered("This line hasn't been rendered in that voice yet.")
     if provider == "qwen":  # one line at a time, in the order the player needs them
-        with _QWEN_TURNS.turn(out, at, now, run):
+        with _QWEN_TURNS.turn(out, at, now, run), _below_playback():
             if out.exists() and out.stat().st_size > 0 and side.exists():  # made while this waited
                 return out, json.loads(side.read_text(encoding="utf-8"))
             return _make(provider, text, voice, out, side)
+    if provider == "kokoro":
+        with _below_playback():
+            return _make(provider, text, voice, out, side)
     return _make(provider, text, voice, out, side)
+
+
+@contextlib.contextmanager
+def _below_playback():
+    """Make a live line at a lower priority than the browser playing the video. A local voice working
+    ahead ran the laptop flat out, and the browser's audio stuttered ("repeating the same word like
+    it's buffering"); the recordings themselves were clean (171 Qwen lines transcribed, no repeats).
+    Utility QoS cost Qwen ~12% of its speed (0.80x to 0.90x of real time), still ahead of playback."""
+    if not _MAC:
+        yield
+        return
+    import ctypes
+
+    lib = ctypes.CDLL("/usr/lib/libSystem.dylib")
+    lib.pthread_set_qos_class_self_np(0x11, 0)  # QOS_CLASS_UTILITY
+    try:
+        yield
+    finally:
+        lib.pthread_set_qos_class_self_np(0x15, 0)  # QOS_CLASS_DEFAULT, as the server's threads run
 
 
 def _make(provider: str, text: str, voice: str, out: Path, side: Path) -> tuple[Path, dict | None]:

@@ -65,9 +65,6 @@ export class Narrator {
     }
   }
 
-  // How many lines ahead to have made: a slow local voice needs a longer runway; a paid voice
-  // records only what's about to play
-  get ahead() { return this.provider === "qwen" ? 8 : 4; }
 
   _fetch(text, at = 0, now = true) {
     const key = this._key(text);
@@ -127,6 +124,12 @@ export class Narrator {
     this.run = Date.now();
     for (const key of [...this.urls.keys()]) if (!this.ready.has(key)) this.urls.delete(key);
     this._pump();
+  }
+
+  // one line made ahead, at place `at` in the video: resolves when it's ready (null if it failed)
+  load(text, at) {
+    if (this.muted || this.provider === "browser" || !text) return Promise.resolve(null);
+    return this._fetch(text, at, false).catch(() => null);
   }
 
   // texts in playback order from place `from` in the video (made in that order, after the line playing)

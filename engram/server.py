@@ -1279,6 +1279,8 @@ def speak(req: Speak):
                                       cached_only=provider == "voicestudio" and not req.preview, at=req.at, now=req.now, run=req.run)
     except tts.NotRendered as e:
         raise HTTPException(409, str(e))
+    except tts.Superseded as e:  # a look-ahead the player skipped past: nothing failed
+        raise HTTPException(410, str(e))
     except tts.TTSError as e:
         raise HTTPException(503, str(e))
     return {"provider": provider, "url": f"/api/audio/{path.name}", "timing": timing}

@@ -163,7 +163,7 @@ export function runVideo(lesson, root, d) {
   document.addEventListener("fullscreenchange", paintFs);
   document.addEventListener("webkitfullscreenchange", paintFs);
 
-  let idx = 0, playing = false, finished = false, token = 0, tl = null, entered = -1, speaking = false, resumeAt = 0, closeCheck = null, started = false;
+  let idx = 0, playing = false, finished = false, token = 0, tl = null, entered = -1, voicedScene = -1, speaking = false, resumeAt = 0, closeCheck = null, started = false;
   let loggedScene = -1;
   let keyMode = false, keyBeats = new Set(); // replaying only the key moments (see startKeyMoments)
   let skipBtn = null; // "Skip to the check", offered after a reveal the learner already called
@@ -245,6 +245,11 @@ export function runVideo(lesson, root, d) {
       return nx < 0 ? end() : jump(nx, true);
     }
     if (!keyMode && loggedScene !== si) { loggedScene = si; logEv("scene", { scene: si }); } // reached, by playing or by a seek
+    if (localVoice() && voicedScene !== si) {
+      voicedScene = si;
+      await voiceScene(si, i, my);
+      if (my !== token || !playing) return;
+    }
     if (entered !== si) {
       const t = gsap.timeline({ paused: true });
       motion.enterScene(t, si, 0, { instant: si === 0 });
@@ -257,8 +262,8 @@ export function runVideo(lesson, root, d) {
     // the next lines are asked for before waiting on this one, so the voice works ahead meanwhile
     // (this line is asked for first and made first)
     const voicing = narrator.prepare(spoken(b), i);
-    narrator.prefetch(flat.slice(i + 1, i + 1 + narrator.ahead).map((x) => spoken(x.b)), i + 1);
-    const voiced = await voicing;
+    if (!localVoice()) narrator.prefetch(flat.slice(i + 1, i + 5).map((x) => spoken(x.b)), i + 1);
+    const voiced = localVoice() ? await voiceNote([voicing], my).then(() => voicing) : await voicing;
     if (my !== token) return;
     const timing = voiced || estimateWords(b.narration);
     timings[`${si}.${bi}`] = timing;
@@ -268,7 +273,7 @@ export function runVideo(lesson, root, d) {
     // (filed after the scene's last line, where the check plays, so it doesn't take the voice's time
     // from lines that come first)
     const lastOfScene = flat.findLastIndex((x) => x.si === si);
-    if (ck && lastOfScene - i < 3) narrator.prefetch(checkLines(ck), lastOfScene + 0.5, 0.1);
+    if (ck && lastOfScene - i < 3 && !localVoice()) narrator.prefetch(checkLines(ck), lastOfScene + 0.5, 0.1);
     beatTeach = b.teach || "";
     if (capMode() === "key") paintCaptionMode();
     const t = gsap.timeline({ paused: true });
@@ -375,6 +380,7 @@ export function runVideo(lesson, root, d) {
     i = Math.max(0, Math.min(flat.length - 1, i));
     token++;
     narrator.newRun?.(); // the voice makes the new position's lines before the old one's leftovers
+    voicedScene = -1; headStarted = false; // a local voice gets a head start again from the new position
     closeCheck?.();
     hideSkip();
     stage.querySelector(".part-stopped")?.remove();
@@ -458,6 +464,60 @@ export function runVideo(lesson, root, d) {
   function checkLines(check) {
     const why = check.explanation || "";
     return [toSpeech(check.question), toSpeech(`Right. ${why}`), toSpeech(`Not quite. ${why}`)];
+  }
+
+  // A voice that runs on this computer (Qwen, Kokoro, the Mac's voice) makes a line in about the time
+  // it takes to say, so it can't keep up line by line: each scene's lines (its quick check and reveal
+  // too) are asked for when the scene starts, with the next scene's behind them, and the first few are
+  // waited for behind a "Loading your voice" note. ElevenLabs answers faster than it plays and keeps
+  // looking a few lines ahead.
+  const localVoice = () => ["qwen", "kokoro", "say"].includes(narrator.provider) && !narrator.muted;
+  function sceneVoice(si, from = 0) {
+    const out = [];
+    flat.forEach((x, k) => { if (x.si === si && k >= from) out.push([spoken(x.b), k]); });
+    const last = flat.findLastIndex((x) => x.si === si);
+    const extra = yt ? [yt.reveals?.[si]?.ask, yt.reveals?.[si]?.reveal] : video.scenes[si]?.check ? checkLines(video.scenes[si].check) : [];
+    extra.filter(Boolean).forEach((t, j) => out.push([t, last + 0.5 + j * 0.1]));
+    return out;
+  }
+  function loadScene(si, from = 0) {
+    if (si < 0 || si >= video.scenes.length) return [];
+    return sceneVoice(si, from).map(([t, at]) => narrator.load(t, at));
+  }
+  // Before the first line plays, about HEAD_START_WORDS of narration is made (past a short hook into
+  // the next scene: waiting per scene stopped the video for half a minute after an 8-second hook);
+  // then each scene asks for all its lines and the next scene's, in order, and the voice, working
+  // faster than playback, stays ahead. If a line still isn't ready, the note shows instead of silence.
+  const HEAD_START_WORDS = 50; // about 20 seconds of speech
+  let headStarted = false;
+  function voiceNote(promises, my) {
+    let done = 0, shown = null;
+    const count = h("span", { class: "muted small" });
+    const bar = h("i", { style: "width:0%" });
+    const note = h("div", { class: "stage-loading", role: "status" },
+      h("strong", {}, "Loading your voice"), h("div", { class: "progress" }, bar), count);
+    const paint = () => {
+      count.textContent = promises.length > 1 ? `${done} of ${promises.length} lines ready` : "Almost there";
+      bar.style.width = `${Math.round((done / Math.max(1, promises.length)) * 100)}%`;
+    };
+    shown = setTimeout(() => { if (my === token) { paint(); stage.append(note); } }, 400);
+    promises.forEach((p) => p.finally(() => { done++; paint(); }));
+    return Promise.all(promises.map((p) => p.catch(() => null))).then(() => { clearTimeout(shown); note.remove(); });
+  }
+  async function voiceScene(si, from, my) {
+    const lines = loadScene(si, from);
+    loadScene(si + 1);
+    let need = lines.slice(0, 1);
+    if (!headStarted) { // the first play (or a skip): enough speech in hand to stay ahead
+      headStarted = true;
+      need = [];
+      let words = 0;
+      for (let k = from; k < flat.length && (words < HEAD_START_WORDS || need.length < 2); k++) {
+        need.push(narrator.load(spoken(flat[k].b), k));
+        words += flat[k].b.narration.split(/\s+/).length;
+      }
+    }
+    await voiceNote(need, my);
   }
 
   // The exported video's pause-and-think segment, played live: the question is read, then the
