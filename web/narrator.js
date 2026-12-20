@@ -4,11 +4,19 @@
 
 import { api, toast } from "./util.js";
 
+const LOOKAHEAD_OPEN = 2; // look-ahead voice requests out at once (see _ask)
+
 export class Narrator {
   constructor() {
     this.audio = new Audio();
     this.audio.preload = "auto";
     this.urls = new Map(); // `${provider}|${text}` -> Promise<url|null>
+    this.ready = new Set(); // keys whose audio came back
+    // bumped on a skip: the server makes this run's lines before any still queued from before it.
+    // Starts from the clock so a reloaded page outranks the last one's leftovers
+    this.run = Date.now();
+    this.waiting = []; // look-ahead requests not sent yet: {at, run, go}
+    this.open = 0; // look-ahead requests out now
     this.provider = "browser";
     this.gender = "female";
     this.voices = {}; // the chosen voice id per provider with a menu of voices (VoiceStudio, Qwen); the rest go by gender
@@ -30,17 +38,46 @@ export class Narrator {
     return `${this.provider}|${this.voice || this.gender}|${text}`;
   }
 
-  _ask(text, key, provider) {
-    return api("/api/tts", { method: "POST", body: { text, provider, gender: this.gender, voice: this.voices[provider] || "" } })
+  // at: the line's place in the video, so a local voice that makes lines about as fast as they play
+  // (Qwen) makes them in playback order; now: the player is waiting on it (not a look-ahead)
+  //
+  // A line the player waits on goes out at once; look-aheads wait here, in playback order, with at most
+  // LOOKAHEAD_OPEN out at a time. A browser opens only 6 connections to a server, and each request for
+  // a line still being made holds one open: 9 look-aheads held them all, so a finished line's audio
+  // file (and the sound effects) waited behind them, and a line that was ready took 35 s to start.
+  _ask(text, key, provider, at = 0, now = true) {
+    const send = () => api("/api/tts", { method: "POST", body: { text, provider, gender: this.gender, voice: this.voices[provider] || "", at, now, run: this.run } })
       .then((r) => { if (r.timing) this.timings.set(key, r.timing); return r.url || null; });
+    if (now) return send();
+    return new Promise((resolve, reject) => {
+      this.waiting.push({ key, at, run: this.run, go: () => send().then(resolve, reject) });
+      this._pump();
+    });
   }
 
-  _fetch(text) {
+  _pump() {
+    this.waiting = this.waiting.filter((w) => w.run === this.run); // a skip forgets the old look-aheads
+    while (this.open < LOOKAHEAD_OPEN && this.waiting.length) {
+      this.waiting.sort((a, b) => a.at - b.at);
+      const w = this.waiting.shift();
+      this.open++;
+      w.go().catch(() => {}).finally(() => { this.open--; this._pump(); });
+    }
+  }
+
+  // How many lines ahead to have made: a slow local voice needs a longer runway; a paid voice
+  // records only what's about to play
+  get ahead() { return this.provider === "qwen" ? 8 : 4; }
+
+  _fetch(text, at = 0, now = true) {
     const key = this._key(text);
-    if (!this.urls.has(key)) {
+    const queued = this.urls.get(key);
+    const unsent = now ? this.waiting.findIndex((w) => w.key === key) : -1;
+    if (queued && unsent >= 0) this.waiting.splice(unsent, 1)[0].go(); // needed now: send it, don't wait for a slot
+    if (!queued) {
       const p = this.provider === "browser"
         ? Promise.resolve(null)
-        : this._ask(text, key, this.provider).catch((e) => {
+        : this._ask(text, key, this.provider, at, now).then((u) => { this.ready.add(key); return u; }, (e) => {
             if (e.status === 409 && this.provider === "voicestudio") {
               // not rendered in this voice yet: speak it with the fast voice, don't remember that
               this.onMissing(text);
@@ -56,9 +93,9 @@ export class Narrator {
 
   // Synthesize ahead and return the voice's word timings ({starts, duration}), or null when the
   // provider doesn't report them (macOS say, browser voice, captions only).
-  async prepare(text) {
+  async prepare(text, at = 0) {
     if (this.muted || this.provider === "browser") return null;
-    try { await this._fetch(text); } catch { return null; }
+    try { await this._fetch(text, at); } catch { return null; }
     return this.timings.get(this._key(text)) || null;
   }
 
@@ -84,8 +121,17 @@ export class Narrator {
     return r;
   }
 
-  prefetch(texts) {
-    for (const t of texts) if (t) this._fetch(t).catch(() => {});
+  // a skip: lines asked for from here on go before those still queued from the old position; those
+  // are forgotten here, so they're asked for again (and move up) if the player comes back to them
+  newRun() {
+    this.run = Date.now();
+    for (const key of [...this.urls.keys()]) if (!this.ready.has(key)) this.urls.delete(key);
+    this._pump();
+  }
+
+  // texts in playback order from place `from` in the video (made in that order, after the line playing)
+  prefetch(texts, from = 0, step = 1) {
+    texts.forEach((t, k) => { if (t) this._fetch(t, from + k * step, false).catch(() => {}); });
   }
 
   // Resolves when the line finishes (or is interrupted by stop()). onWord(i) fires as words are spoken.

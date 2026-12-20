@@ -1263,6 +1263,9 @@ class Speak(BaseModel):
     gender: str = "female"
     voice: str = ""  # a voice id, for a provider with a menu of voices (VoiceStudio, Qwen); else by gender
     preview: bool = False  # the sidebar's voice preview: VoiceStudio makes it live (slow) instead of only playing rendered lines
+    at: float = 0  # the line's place in the video: Qwen makes live lines in this order
+    now: bool = True  # the player is waiting on it (false: a look-ahead, dropped if the player skips away)
+    run: int = 0  # the player's position run (a new one on each skip): the latest run's lines go first
 
 
 @app.post("/api/tts")
@@ -1273,7 +1276,7 @@ def speak(req: Speak):
     try:
         # VoiceStudio is far too slow to speak live: only lines rendered ahead (narration.py) play
         path, timing = tts.synthesize(req.text, provider, "male" if req.gender == "male" else "female", req.voice,
-                                      cached_only=provider == "voicestudio" and not req.preview)
+                                      cached_only=provider == "voicestudio" and not req.preview, at=req.at, now=req.now, run=req.run)
     except tts.NotRendered as e:
         raise HTTPException(409, str(e))
     except tts.TTSError as e:

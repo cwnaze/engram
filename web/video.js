@@ -254,15 +254,21 @@ export function runVideo(lesson, root, d) {
       await runTl(t);
       if (my !== token || !playing) return;
     }
-    const voiced = await narrator.prepare(spoken(b));
+    // the next lines are asked for before waiting on this one, so the voice works ahead meanwhile
+    // (this line is asked for first and made first)
+    const voicing = narrator.prepare(spoken(b), i);
+    narrator.prefetch(flat.slice(i + 1, i + 1 + narrator.ahead).map((x) => spoken(x.b)), i + 1);
+    const voiced = await voicing;
     if (my !== token) return;
     const timing = voiced || estimateWords(b.narration);
     timings[`${si}.${bi}`] = timing;
-    narrator.prefetch(flat.slice(i + 1, i + 5).map((x) => spoken(x.b)));
     // record the scene's quiz audio (the question and both replies) while its last lines play,
     // so the answer is spoken the moment it's picked instead of after a fresh recording
     const ck = video.scenes[si].check;
-    if (ck && flat[i + 3]?.si !== si) narrator.prefetch(checkLines(ck));
+    // (filed after the scene's last line, where the check plays, so it doesn't take the voice's time
+    // from lines that come first)
+    const lastOfScene = flat.findLastIndex((x) => x.si === si);
+    if (ck && lastOfScene - i < 3) narrator.prefetch(checkLines(ck), lastOfScene + 0.5, 0.1);
     beatTeach = b.teach || "";
     if (capMode() === "key") paintCaptionMode();
     const t = gsap.timeline({ paused: true });
@@ -368,6 +374,7 @@ export function runVideo(lesson, root, d) {
   function jump(i, keepPlaying = playing) {
     i = Math.max(0, Math.min(flat.length - 1, i));
     token++;
+    narrator.newRun?.(); // the voice makes the new position's lines before the old one's leftovers
     closeCheck?.();
     hideSkip();
     stage.querySelector(".part-stopped")?.remove();

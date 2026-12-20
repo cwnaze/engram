@@ -19,6 +19,7 @@ Each provider has a female and a male voice (Settings.voices). Audio is cached b
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -145,6 +146,75 @@ QWEN_PRESETS = [  # (id, name, group): its two native English speakers first
 ]
 _qwen: dict = {"repo": None, "model": None}
 _qwen_lock = threading.Lock()
+
+
+class Superseded(TTSError):
+    """A look-ahead line the player no longer needs (it skipped away before the line's turn)."""
+
+
+class _Turns:
+    """Qwen speaks live slower than ElevenLabs: on an M-series Mac a line takes ~0.8x its own length to
+    make, barely ahead of playback. Requests had raced for one lock in no order, so the line the player
+    was waiting on sat behind the 4 it had asked for ahead (and after a skip, behind stale ones), and
+    playback stalled. Here lines take turns: the player's latest run first (a skip starts a new one, so
+    the new position's lines pass the old one's leftovers), then by place in the video (a relative
+    "lines from now" let later look-aheads pass earlier ones still waiting), then oldest request; a line
+    asked for twice is made once."""
+
+    def __init__(self):
+        self.cv = threading.Condition()
+        self.waiting: dict = {}  # out path -> {"run", "at", "now", "seq", "n" (callers waiting)}
+        self.running: set = set()
+        self.busy = False
+        self.seq = 0
+        self.latest = 0  # the newest player run seen
+
+    @contextlib.contextmanager
+    def turn(self, out: Path, at: float, now: bool = True, run: int = 0):
+        with self.cv:
+            self.seq += 1
+            if run > self.latest:  # a skip: the old position's look-aheads give up (below)
+                self.latest = run
+                self.cv.notify_all()
+            entry = self.waiting.get(out)
+            if entry:  # already queued: it takes the most urgent of its callers' places
+                if (-run, at) < (-entry["run"], entry["at"]):
+                    entry.update(run=run, at=at)
+                entry["now"] = entry["now"] or now
+                entry["n"] += 1
+            else:
+                entry = self.waiting[out] = {"run": run, "at": at, "now": now, "seq": self.seq, "n": 1}
+
+            def leave():
+                entry["n"] -= 1
+                if entry["n"] == 0 and self.waiting.get(out) is entry:
+                    self.waiting.pop(out)
+
+            # wait until nothing else is being made and this line comes first (a second caller for a
+            # line being made waits for it to finish, then finds it cached). A look-ahead from before a
+            # skip gives up: each holds a server thread while it waits, and a few skips' worth of them
+            # would use them all up
+            while True:
+                if entry["run"] < self.latest and not entry["now"]:
+                    leave()
+                    raise Superseded("The player moved on before this line's turn")
+                if out not in self.running and not self.busy and \
+                        min(self.waiting.items(), key=lambda kv: (-kv[1]["run"], kv[1]["at"], kv[1]["seq"]))[0] == out:
+                    break
+                self.cv.wait(timeout=30)
+            leave()
+            self.busy = True
+            self.running.add(out)
+        try:
+            yield
+        finally:
+            with self.cv:
+                self.busy = False
+                self.running.discard(out)
+                self.cv.notify_all()
+
+
+_QWEN_TURNS = _Turns()
 
 
 _backend: list = []
@@ -422,11 +492,23 @@ def warm_qwen(voice: str = "") -> None:
     if "qwen" not in available():
         return
 
-    def load():
+    def load(voice=voice):
+        voice = voice or _entry("x", "qwen", "female", "")[0]  # the default speaker, as a line resolves it
         with _qwen_lock:
             if not voice.startswith("clone:") and voice:
                 _qwen_anchor(voice)  # made once per speaker (loads the preset model for it)
-            _load_qwen(QWEN_CLONE_MODEL)
+            fresh = _qwen["repo"] != QWEN_CLONE_MODEL
+            model = _load_qwen(QWEN_CLONE_MODEL)
+            # one short throwaway line: the first generation after a load sets up the GPU's kernels,
+            # which made the lesson's first line ~4 s slower than the rest
+            if fresh and voice and not voice.startswith("clone:"):
+                try:
+                    ref = _qwen_anchor(voice)
+                    said = ref.with_suffix(".txt")
+                    _qwen_generate(model, "Ready.", ref_audio=str(ref),
+                                   ref_text=said.read_text(encoding="utf-8").strip() if said.exists() else None)
+                except Exception:  # noqa: BLE001 - a failed warm-up only means a slower first line
+                    pass
 
     threading.Thread(target=load, daemon=True).start()
 
@@ -577,11 +659,13 @@ def cached(text: str, provider: str, gender: str = "female", voice: str = "") ->
 
 
 def synthesize(text: str, provider: str, gender: str = "female", voice: str = "",
-               cached_only: bool = False) -> tuple[Path, dict | None]:
+               cached_only: bool = False, at: float = 0, now: bool = True, run: int = 0) -> tuple[Path, dict | None]:
     """Audio for one line, plus word timings when the provider reports them:
     {"starts": [seconds per word of text.split()], "duration": seconds}. `voice` picks one of
     VoiceStudio's voices by id (see voicestudio_voices); one it no longer has falls back to `gender`.
-    `cached_only` raises NotRendered instead of making a line that isn't cached yet."""
+    `cached_only` raises NotRendered instead of making a line that isn't cached yet. Qwen makes live
+    lines in the player's order: `at` is the line's place in the video, `now` that the player is
+    waiting on it (a look-ahead is not), `run` the player's position run (see _Turns)."""
     if provider not in available() or provider == "browser":
         raise TTSError(f"TTS provider '{provider}' isn't available")
     voice, text, out, side = _entry(text, provider, gender, voice)
@@ -593,6 +677,15 @@ def synthesize(text: str, provider: str, gender: str = "female", voice: str = ""
         return out, timing
     if cached_only:
         raise NotRendered("This line hasn't been rendered in that voice yet.")
+    if provider == "qwen":  # one line at a time, in the order the player needs them
+        with _QWEN_TURNS.turn(out, at, now, run):
+            if out.exists() and out.stat().st_size > 0 and side.exists():  # made while this waited
+                return out, json.loads(side.read_text(encoding="utf-8"))
+            return _make(provider, text, voice, out, side)
+    return _make(provider, text, voice, out, side)
+
+
+def _make(provider: str, text: str, voice: str, out: Path, side: Path) -> tuple[Path, dict | None]:
     tmp = out.with_suffix(f".tmp.{out.suffix[1:]}")
     timing = {"elevenlabs": _elevenlabs_checked, "voicestudio": _voicestudio, "qwen": _qwen_tts, "kokoro": _kokoro_tts, "say": _say}[provider](text, voice, tmp)
     tmp.replace(out)
