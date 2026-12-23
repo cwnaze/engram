@@ -16,6 +16,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from . import llm, pictures
+from .llm import Stopped, check_stop, stop_with  # noqa: F401 (plans, shorts and the server use them from here)
 from .config import settings
 from .schema import Card, Lesson
 from .vault import Vault, extract_section, strip_for_prompt
@@ -276,6 +277,20 @@ def generate(vault: Vault, note_name: str, section: str = "", focus: str = "", c
             log(f"{last or 'Starting'} · resuming")
 
 
+def _undo_remake(lesson: Lesson, folder: Path) -> None:
+    """A remake was cancelled: the storyboards of the video that stays come back, and the next remake starts
+    fresh. (A lesson's first video has nothing to go back to: its storyboards wait, and making it goes on.)"""
+    import shutil
+
+    before = sorted(folder.parent.glob(f"{folder.name}-before-remake-*"), key=lambda p: int(p.name.rsplit("-", 1)[1]))
+    if not lesson.video:
+        return
+    if folder.exists():
+        shutil.move(str(folder), str(folder.parent / f"{folder.name}-cancelled-{time.time_ns()}"))
+    if before:
+        shutil.move(str(before[-1]), str(folder))
+
+
 def add_video(vault: Vault, lesson: Lesson, context: str = "", log=lambda m: None) -> Lesson:
     """Make the video for a lesson that was made with questions only (or remake one), from its
     source note. A usage limit pauses and resumes from the saved storyboards, like generate."""
@@ -312,8 +327,15 @@ def add_video(vault: Vault, lesson: Lesson, context: str = "", log=lambda m: Non
         except llm.LimitError as e:
             wake = (e.reset + timedelta(minutes=2)) if e.reset else datetime.now().astimezone() + timedelta(minutes=30)
             log(f"paused for the usage limit, resumes {wake.strftime('%I:%M %p').lstrip('0')}")
-            wait_until(wake)
+            try:
+                wait_until(wake)
+            except Stopped:
+                _undo_remake(lesson, folder)
+                raise
             resume = True
+        except Stopped:
+            _undo_remake(lesson, folder)
+            raise
     fresh = store.get(lesson.id) or lesson  # keep anything that changed meanwhile (more practice)
     fresh.video, fresh.visualize = video, []
     (folder / "remake.json").unlink(missing_ok=True)
@@ -511,25 +533,6 @@ def redraw_video(vault: Vault, lesson: Lesson, log=lambda m: None) -> list[Lesso
         fresh.video, fresh.visualize = video, []
         done.append(store.save(fresh))
     return done
-
-
-class Stopped(Exception):
-    """The learner stopped this generation (a unit's Stop button)."""
-
-
-# The stop flag of the generation running on this thread (set by plans for a unit's lessons):
-# checked by the stage log and by the usage-limit wait, so a stop lands at the next step.
-_stop = threading.local()
-
-
-def stop_with(event: threading.Event | None) -> None:
-    _stop.event = event
-
-
-def check_stop() -> None:
-    event = getattr(_stop, "event", None)
-    if event is not None and event.is_set():
-        raise Stopped("stopped")
 
 
 # set by "Resume now" (the usage limit was reset early): every paused generation stops waiting

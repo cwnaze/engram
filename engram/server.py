@@ -21,6 +21,7 @@ from pydantic import BaseModel, ValidationError
 from . import export as exporter
 from . import learn, llm, narration, plans, secretary, tts, watch, youtube
 from .config import ROOT, settings
+from .lessons import Stopped, stop_with
 from .lessons import add_video, generate, generate_youtube, grade, more_practice, record_error, revise_video, slug, stage_progress, store, wake_paused
 from .schema import Exam, Lesson, Plan
 from .srs import GRADES, srs
@@ -71,16 +72,43 @@ threading.Thread(target=lambda: __import__("engram.sfx", fromlist=["ensure"]).en
 youtube.start()  # uploads what's waiting on the YouTube queue (after a quota stop or a restart)
 
 
+class Job(dict):
+    """A running job's state. Once it's cancelled, its next word about where it is stops it."""
+
+    def __init__(self, meta: dict | None):
+        super().__init__(status="running", meta=meta, started=time.time(), stage="")
+        self.stop = threading.Event()
+
+    def __setitem__(self, key, value):
+        if self.stop.is_set() and key in ("stage", "pct"):
+            raise Stopped("stopped")
+        super().__setitem__(key, value)
+
+    def update(self, **now):
+        if self.stop.is_set() and now.keys() & {"stage", "pct"}:
+            raise Stopped("stopped")
+        super().update(**now)
+
+
+# what Cancel can stop: work that leaves what was there before alone until it's finished. Publishing isn't
+# here (an upload can't be taken back halfway), and a unit's lessons stop through their plan.
+CANCELS = {"video", "export", "unit-export", "shorts", "lesson", "regen"}
+PLAN_JOBS = {"unit", "plan-lesson"}
+
+
 def _run_job(fn, *args, meta: dict | None = None, with_status: bool = False) -> str:
     """Run fn in the background. `meta` (kind, title, note, plan) puts the job in the list the
     UI polls, so it can show what's being made from any page."""
     job_id = uuid.uuid4().hex[:12]
-    status = jobs[job_id] = {"status": "running", "meta": meta, "started": time.time(), "stage": ""}
+    status = jobs[job_id] = Job(meta)
 
     def work():
+        stop_with(status.stop)
         try:
             result = fn(status, *args) if with_status else fn(*args)
             status.update(status="done", result=result, ended=time.time())
+        except Stopped:
+            status.update(status="cancelled", ended=time.time())
         except Exception as e:  # surfaced to the UI as the job's error
             m = meta or {}
             why = record_error(e, status["stage"], job=m.get("kind", ""), plan=m.get("plan", ""), lesson=m.get("lesson", ""), title=m.get("title", ""))
@@ -365,16 +393,15 @@ class NewLesson(BaseModel):
 
 @app.post("/api/lessons")
 def create_lesson(req: NewLesson):
-    job_id = ""
 
-    def work():
-        stage = lambda m: jobs[job_id].__setitem__("stage", m)
+    def work(job):
+        stage = lambda m: job.__setitem__("stage", m)
         lesson = store.save(generate(_vault(), req.note, req.section, req.focus, log=stage, video=req.video))
         _register(lesson)
         narration.after_generate(lesson, req.narrator)
         return {"id": lesson.id, "title": lesson.title}
 
-    job_id = _run_job(work, meta={"kind": "lesson", "title": req.section or req.note, "note": req.note})
+    job_id = _run_job(work, with_status=True, meta={"kind": "lesson", "title": req.section or req.note, "note": req.note})
     return {"job": job_id}
 
 
@@ -406,14 +433,22 @@ def active_jobs():
     out = []
     live_plans = {p.id for p in plans.all_plans()}
     for jid, j in list(jobs.items()):
-        if not j.get("meta") or (j["status"] != "running" and j.get("ended", 0) < cutoff):
+        if not j.get("meta") or j["status"] == "cancelled" or (j["status"] != "running" and j.get("ended", 0) < cutoff):
             continue
         # a finished job for a plan that was deleted since has nothing left to show
         if j["status"] != "running" and j["meta"].get("plan") and j["meta"]["plan"] not in live_plans:
             continue
         out.append({"id": jid, **j["meta"], "status": j["status"], "stage": j.get("stage", ""),
-                    "progress": _job_progress(j), "elapsed": round(time.time() - j["started"]), "result": j.get("result"), "error": j.get("error"), **_making(j)})
+                    "progress": _job_progress(j), "elapsed": round(time.time() - j["started"]), "result": j.get("result"), "error": j.get("error"),
+                    "can_cancel": j["status"] == "running" and j["meta"].get("kind") in CANCELS | PLAN_JOBS, "stopping": _stopping(j), **_making(j)})
     return out
+
+
+def _stopping(j: dict) -> bool:
+    if j["status"] != "running":
+        return False
+    plan = plans.STOPS.get(j["meta"].get("plan")) if j["meta"].get("kind") in PLAN_JOBS else None
+    return bool(plan and plan.is_set()) or (isinstance(j, Job) and j.stop.is_set())
 
 
 def _making(j: dict) -> dict:
@@ -533,6 +568,24 @@ def dismiss_job(job_id: str):
     j = jobs.get(job_id)
     if j and j["status"] != "running":
         jobs.pop(job_id, None)
+    return {"ok": True}
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str):
+    """Stop a job now: a video being made, changed or rendered, a unit's lessons. What was there before it
+    (the old video, the last good render) stays."""
+    j = jobs.get(job_id)
+    if j is None or j["status"] != "running":
+        raise HTTPException(409, "That already finished.")
+    meta = j.get("meta") or {}
+    if meta.get("kind") in PLAN_JOBS:
+        if not plans.stop(meta["plan"]):
+            raise HTTPException(409, "No lesson is being made right now, so there's nothing to stop.")
+    elif meta.get("kind") in CANCELS:
+        j.stop.set()
+    else:
+        raise HTTPException(400, "This one can't be cancelled.")
     return {"ok": True}
 
 
@@ -912,16 +965,15 @@ class NewYouTube(BaseModel):
 @app.post("/api/youtube")
 def create_youtube(req: NewYouTube):
     """Just a video for YouTube: no guided problems or practice. Preview it, revise it, then render it."""
-    job_id = ""
 
-    def work():
-        stage = lambda m: jobs[job_id].__setitem__("stage", m)
+    def work(job):
+        stage = lambda m: job.__setitem__("stage", m)
         lesson = generate_youtube(_vault(), req.note, req.section, req.focus, log=stage, shorts=False)
         narration.after_generate(lesson, req.narrator)
         make_shorts(lesson.id)  # its own job: the video can be previewed while the shorts are made
         return {"id": lesson.id, "title": lesson.title}
 
-    job_id = _run_job(work, meta={"kind": "lesson", "title": f"YouTube: {req.section or req.note}", "note": req.note})
+    job_id = _run_job(work, with_status=True, meta={"kind": "lesson", "title": f"YouTube: {req.section or req.note}", "note": req.note})
     return {"job": job_id}
 
 
@@ -933,14 +985,13 @@ def make_shorts(lesson_id: str):
     lesson = _lesson(lesson_id)
     if not lesson.youtube or not lesson.video or lesson.short_of:
         raise HTTPException(400, "Shorts are made for a YouTube video.")
-    job_id = ""
 
-    def work():
-        stage = lambda m: jobs[job_id].__setitem__("stage", m)
+    def work(job):
+        stage = lambda m: job.__setitem__("stage", m)
         done = add_shorts(_vault(), _lesson(lesson_id), log=stage)
         return {"id": done.id, "title": done.title}
 
-    job_id = _run_job(work, meta={"kind": "shorts", "title": f"Shorts: {lesson.title}", "note": lesson.source_note, "lesson": lesson_id})
+    job_id = _run_job(work, with_status=True, meta={"kind": "shorts", "title": f"Shorts: {lesson.title}", "note": lesson.source_note, "lesson": lesson_id})
     return {"job": job_id}
 
 
@@ -961,14 +1012,13 @@ def revise_lesson_video(lesson_id: str, req: Revision):
         raise HTTPException(400, "No such scene.")
     if any(j["status"] == "running" and (j.get("meta") or {}).get("kind") == "video" and j["meta"].get("lesson") == lesson_id for j in jobs.values()):
         raise HTTPException(409, "This video is already being changed.")
-    job_id = ""
 
-    def work():
-        stage = lambda m: jobs[job_id].__setitem__("stage", m)
+    def work(job):
+        stage = lambda m: job.__setitem__("stage", m)
         fresh = revise_video(_vault(), lesson, req.notes, req.scene, log=stage)
         return {"id": fresh.id, "title": fresh.title}
 
-    job_id = _run_job(work, meta={"kind": "video", "title": f"Changing: {lesson.title}", "note": lesson.source_note, "lesson": lesson_id})
+    job_id = _run_job(work, with_status=True, meta={"kind": "video", "title": f"Changing: {lesson.title}", "note": lesson.source_note, "lesson": lesson_id})
     return {"job": job_id}
 
 
@@ -983,14 +1033,13 @@ def redraw_lesson_video(lesson_id: str):
         raise HTTPException(400, "This lesson has no video to redraw.")
     if any(j["status"] == "running" and (j.get("meta") or {}).get("kind") == "video" and j["meta"].get("lesson") == lesson_id for j in jobs.values()):
         raise HTTPException(409, "This video is already being changed.")
-    job_id = ""
 
-    def work():
-        stage = lambda m: jobs[job_id].__setitem__("stage", m)
+    def work(job):
+        stage = lambda m: job.__setitem__("stage", m)
         done = redraw_video(_vault(), lesson, log=stage)
         return {"id": lesson.id, "title": lesson.title, "redrawn": len(done)}
 
-    job_id = _run_job(work, meta={"kind": "video", "title": f"Redrawing: {lesson.title}", "note": lesson.source_note, "lesson": lesson_id})
+    job_id = _run_job(work, with_status=True, meta={"kind": "video", "title": f"Redrawing: {lesson.title}", "note": lesson.source_note, "lesson": lesson_id})
     return {"job": job_id}
 
 
@@ -1016,15 +1065,14 @@ def make_lesson_video(lesson_id: str):
         raise HTTPException(400, "A short is made from its video's plan: redraw it, or regenerate its video's shorts.")
     # a lesson in a unit is storyboarded with the unit's context, as when the unit made it
     context = next((p.context for p in plans.all_plans() if any(l.lesson_id == lesson_id for l in p.lessons)), "")
-    job_id = ""
 
-    def work():
-        stage = lambda m: jobs[job_id].__setitem__("stage", m)
+    def work(job):
+        stage = lambda m: job.__setitem__("stage", m)
         fresh = add_video(_vault(), lesson, context, log=stage)
         return {"id": fresh.id, "title": fresh.title}
 
     title = f"{'New video' if lesson.video else 'Video'}: {lesson.title}"
-    job_id = _run_job(work, meta={"kind": "video", "title": title, "note": lesson.source_note, "lesson": lesson_id})
+    job_id = _run_job(work, with_status=True, meta={"kind": "video", "title": title, "note": lesson.source_note, "lesson": lesson_id})
     return {"job": job_id}
 
 
@@ -1496,13 +1544,9 @@ def regen_plan_videos(plan_id: str, req: Regen | None = None):
     if plan_id in plans.REGEN:
         raise HTTPException(409, "New videos are already being made for this plan")
     keys = (req.keys if req else []) or None
-    job_id = ""
-
-    def step(m: str) -> None:
-        jobs[job_id]["stage"] = m
 
     plans.REGEN[plan_id] = plans.new_regen(stage="Starting")  # visible before the thread runs
-    job_id = _run_job(lambda: plans.regen_videos(plan_id, log=step, keys=keys), meta={"kind": "regen", "title": f"New videos · {p.title}", "plan": plan_id})
+    job_id = _run_job(lambda job: plans.regen_videos(plan_id, log=lambda m: job.__setitem__("stage", m), keys=keys), with_status=True, meta={"kind": "regen", "title": f"New videos · {p.title}", "plan": plan_id})
     return {"job": job_id}
 
 

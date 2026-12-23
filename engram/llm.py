@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -56,6 +57,42 @@ def usage_tag(tag: str):
 
 def current_tag() -> str:
     return getattr(_tag, "v", "")
+
+
+class Stopped(BaseException):
+    """Someone stopped this generation (Cancel on a job, or a unit's Stop button). Not an Exception, so a step
+    that shrugs off its own failures ("one bad short never costs the others") doesn't shrug this off."""
+
+
+# The stop flag of the work running on this thread (set by the job or the plan running it): checked by the
+# stage log, by the usage-limit wait, and while a model is writing, whose process is ended at once.
+_stop = threading.local()
+
+
+def stop_with(event: threading.Event | None) -> None:
+    _stop.event = event
+
+
+def check_stop() -> None:
+    event = getattr(_stop, "event", None)
+    if event is not None and event.is_set():
+        raise Stopped("stopped")
+
+
+def carry(fn):
+    """`fn` for another thread, with this one's usage tag and stop flag (both are kept per thread)."""
+    tag, event = current_tag(), getattr(_stop, "event", None)
+
+    def run(*a, **k):
+        before = getattr(_stop, "event", None)
+        stop_with(event)
+        try:
+            with usage_tag(tag):
+                check_stop()
+                return fn(*a, **k)
+        finally:
+            stop_with(before)
+    return run
 
 
 _spent: dict[str, float] = {}  # tag -> API-equivalent dollars so far this run
@@ -149,8 +186,17 @@ def _run_awake(cmd: list[str], stdin: str, timeout: int, cwd: Path | None = None
     if shutil.which("caffeinate"):
         awake = subprocess.Popen(["caffeinate", "-i", "-w", str(proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        out, err = proc.communicate(stdin, timeout=timeout)
-    except subprocess.TimeoutExpired:
+        until, sent = time.monotonic() + timeout, stdin
+        while True:
+            try:
+                out, err = proc.communicate(sent, timeout=min(0.5, max(0.01, until - time.monotonic())))
+                break
+            except subprocess.TimeoutExpired:
+                sent = None  # it has it all already
+                check_stop()
+                if time.monotonic() >= until:
+                    raise subprocess.TimeoutExpired(cmd, timeout) from None
+    except (subprocess.TimeoutExpired, Stopped):
         proc.kill()
         proc.communicate()
         raise
@@ -315,6 +361,7 @@ def complete(system: str, prompt: str, *, effort: str | None = None, max_tokens:
             return _complete_agy(system, prompt, model)
         return _complete_openai(system, prompt, model)
 
+    check_stop()
     with _at_step(step):
         return _run_chain(call, chain(step))
 

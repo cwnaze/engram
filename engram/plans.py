@@ -853,6 +853,8 @@ def _regen(plan, vault, todo, state, log) -> dict:
                 step(f"paused for the usage limit, resumes {wake.strftime('%I:%M %p').lstrip('0')}")
                 wait_until(wake)
                 resume = True
+            except lessons_mod.Stopped:
+                raise
             except Exception as e:  # anything else (an unrecognized limit message, a network drop):
                 failures += 1       # wait and retry from what's saved, a few times, then move on
                 lessons_mod.record_error(e, state["stage"], plan=plan.id, key=entry.key, lesson=lesson.id, title=tag)

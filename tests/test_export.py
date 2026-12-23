@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from engram import export
 from engram.lessons import LessonStore
@@ -44,6 +45,7 @@ def test_check_order_is_shuffled_the_same_every_time():
 class FakeEncoder:
     def __init__(self, cmd):
         self.cmd, self.frames = cmd, 0
+        Path(cmd[-1]).write_bytes(b"video")  # ffmpeg writes to the last path it's given
         outer = self
 
         class Pipe:
@@ -94,7 +96,22 @@ def test_export_lays_out_checks_audio_and_captions(tmp_path, monkeypatch):
 
     monkeypatch.setattr(soundfile, "write", lambda path, data, rate, **kw: written.update(samples=data.copy(), rate=rate))
 
+    # cancelled halfway through the frames: the last good render is untouched and nothing is left behind
+    folder = tmp_path / "exports" / "tiny"
+    folder.mkdir(parents=True)
+    (folder / "tiny-heap.mp4").write_bytes(b"last good one")
+
+    def cancel(pct):
+        if pct > 40:
+            raise export.llm.Stopped("stopped")
+
+    with pytest.raises(export.llm.Stopped):
+        export.export("tiny", log=lambda m: None, progress=cancel)
+    assert [p.name for p in folder.iterdir()] == ["tiny-heap.mp4"] and (folder / "tiny-heap.mp4").read_bytes() == b"last good one"
+    said.clear()
+
     out = export.export("tiny", log=lambda m: None)
+    assert (folder / "tiny-heap.mp4").read_bytes() == b"video" and not list(folder.glob("*.part"))
 
     assert "Where is the minimum? Pause the video and pick one." in said and "The answer is B, the root." in said
     # the film is the beats, plus the check's hold and reveal after scene 2

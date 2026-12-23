@@ -163,7 +163,7 @@ a.chip:hover { color: var(--ink); background: var(--hover); } .chip .ico { width
 .job-link:hover { background: var(--hover); }
 .job-top { display: flex; justify-content: space-between; gap: 10px; font-weight: 550; }
 .job-pct, .making-pct { font-variant-numeric: tabular-nums; }
-.job-link.st-error { padding-right: 34px; } .st-error .job-stage { color: var(--bad); white-space: normal; }
+.job-link:is(.st-error, .can-cancel) { padding-right: 34px; } .st-error .job-stage { color: var(--bad); white-space: normal; }
 .job-wake { align-self: flex-start; }
 .job-dismiss { position: absolute; top: 6px; right: 4px; width: 26px; height: 26px; display: grid; place-items: center; border: 0; border-radius: 4px; background: none; color: var(--ink-3); cursor: pointer; }
 .job-dismiss:hover { background: var(--sel); color: var(--ink); } .job-dismiss .ico { width: 15px; height: 15px; }
@@ -245,6 +245,7 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 /* something being made, loading, missing, or wrong */
 .making { display: flex; gap: 18px; padding: 18px 0; border-block: 1px solid var(--rule); max-width: 860px; margin-bottom: 28px; }
 .making-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 9px; }
+.making-foot { display: flex; justify-content: space-between; align-items: center; gap: 16px; } .making-cancel { flex: none; }
 .making-main p { margin: 0; } .making-top { display: flex; justify-content: space-between; gap: 16px; font-size: 18px; }
 .loading, .grading, .setup-loading { display: flex; align-items: center; gap: 14px; color: var(--ink-2); }
 .main > .loading { padding: 80px var(--gut); } .loading { padding: 24px 0; animation: late .3s .16s backwards; }

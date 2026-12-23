@@ -544,10 +544,10 @@ function progressBar(pct, running = true, label = "Progress") {
 
 // Something being made: what it is, how far along, the stage it's at. A running one keeps its place on
 // the page between polls (`paint` moves its bar and words), so nothing restarts every few seconds.
-function makingPanel(title, note = "", cls = "") {
+function makingPanel(title, note = "", cls = "", cancel = null) {
   const head = h("strong", {}), pct = h("span", { class: "making-pct" }), bar = progressBar(0), stage = h("span", { class: "muted small making-stage" });
   const el = h("div", { class: `making ${cls}`.trim() }, plotter(), h("div", { class: "making-main" },
-    h("div", { class: "making-top" }, head, pct), bar, stage, note ? h("p", { class: "muted small" }, note) : null));
+    h("div", { class: "making-top" }, head, pct), bar, h("div", { class: "making-foot" }, stage, cancel), note ? h("p", { class: "muted small" }, note) : null));
   const paint = (name, p, text, paused = false) => {
     head.textContent = name; pct.textContent = `${p}%`; stage.textContent = text;
     bar.classList.toggle("running", !paused); el.classList.toggle("paused", paused);
@@ -561,8 +561,20 @@ const pausedStage = (j) => /paused/.test(j.stage || "");
 const panels = new WeakMap();
 function paintJob(host, j, title, note, stage = jobStage(j)) {
   let p = panels.get(host);
-  if (!p || p.id !== j.id || !host.contains(p.el)) { p = { id: j.id, ...makingPanel(title, note) }; panels.set(host, p); host.replaceChildren(p.el); }
+  if (!p || p.id !== j.id || !host.contains(p.el)) { p = { id: j.id, ...makingPanel(title, note, "", j.can_cancel ? h("button", { class: "btn small making-cancel", type: "button", onclick: () => cancelJob(p.job) }, "Cancel") : null) }; panels.set(host, p); host.replaceChildren(p.el); }
+  p.job = j;
+  const stop = p.el.querySelector(".making-cancel");
+  if (stop) stop.hidden = !!j.stopping;
   p.paint(title, j.progress, stage, pausedStage(j));
+}
+
+// Stop something being made. What it would have replaced is still there.
+async function cancelJob(j) {
+  const stays = { video: "The video you have now stays as it is.", export: "Your last finished render, if there is one, stays.", "unit-export": "Files you've already exported stay.",
+    regen: "Videos already finished stay new, and the rest keep their old ones.", unit: "Lessons already made stay.", "plan-lesson": "Lessons already made stay.", shorts: "Shorts already finished are kept for next time." }[j.kind] || "";
+  if (!await ask({ title: "Stop this?", body: `${j.title}. ${stays}${["video", "export"].includes(j.kind) ? " What it's done so far is lost." : ""}`, yes: "Stop it", no: "Keep going", danger: true })) return;
+  try { await api(`/api/jobs/${j.id}/cancel`, { method: "POST" }); toast("Stopped."); } catch (e) { toast(e.message); }
+  watchJobs();
 }
 
 // A pen going round a figure: something is working.
@@ -619,6 +631,7 @@ const fmtElapsed = (s) => (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s
 function jobStage(j) {
   if (j.status === "done") return "Ready";
   if (j.status === "error") return "Failed";
+  if (j.stopping) return "Stopping";
   if (j.lessons_total) return `${j.lessons_ready} of ${j.lessons_total} lessons ready${/paused/.test(j.stage) ? " · paused for the usage limit" : ""}`;
   return `${j.stage || "Starting"}${j.elapsed == null ? "" : ` · ${fmtElapsed(j.elapsed)}`}`; // a build the command line runs has no clock here
 }
@@ -650,9 +663,9 @@ function jobRow(j) {
     toast("Resuming.");
     watchJobs();
   } }, "Resume now");
-  const el = h("a", { class: `job-link st-${j.status}`, href: jobHref(j) },
+  const el = h("a", { class: `job-link st-${j.status}${j.can_cancel ? " can-cancel" : ""}`, href: jobHref(j) },
     h("span", { class: "job-top" }, h("span", { class: "truncate" }, j.title), running ? pct : null), running ? bar : null, stage, wake,
-    running ? null : h("button", { class: "job-dismiss", "aria-label": "Dismiss", title: "Dismiss", onclick: async (e) => {
+    running ? (j.can_cancel ? h("button", { class: "job-dismiss", "aria-label": `Cancel ${j.title}`, title: "Cancel", onclick: (e) => { e.preventDefault(); e.stopPropagation(); cancelJob(j); }, html: iconHtml("x") }) : null) : h("button", { class: "job-dismiss", "aria-label": "Dismiss", title: "Dismiss", onclick: async (e) => {
       e.preventDefault(); e.stopPropagation();
       await api(`/api/jobs/${j.id}`, { method: "DELETE" }).catch(() => {});
       watchJobs();

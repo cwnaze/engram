@@ -195,6 +195,8 @@ problems and practice. Its page is the video, playing exactly as it will publish
 check counts down, then the answer is narrated), with **Render the video** under it, or **Download** once
 it's rendered. Three rows below open when you need them: **Change it** (say what should change, in plain words, for the
 whole video or one scene), **Files and YouTube** (the rendered file, captions, its voice, publishing) and **Shorts**.
+**Cancel**, on anything being made here or in the sidebar, stops it right away, even while the model is writing;
+the video and the render you had stay as they were. Publishing can't be cancelled once it has started.
 
 ## Study plans and practice exams
 

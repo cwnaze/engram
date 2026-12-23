@@ -25,7 +25,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 from pathlib import Path
 
-from . import tts
+from . import llm, tts
 from . import delivery as directing
 from .browser import GPU, launch
 from .config import settings
@@ -314,6 +314,7 @@ def _decode(path: Path, tempo: float = 1.0):
 
 def _voice(text: str, provider: str, gender: str, voicestudio_voice: str = "", how: str = "") -> dict:
     """One line's clip, said the way its beat asks (`how`: calm, curious, reveal ...) by a voice that can."""
+    llm.check_stop()
     path, timing = tts.synthesize(text, provider, gender, voicestudio_voice, delivery=how or None)
     samples = _decode(path)
     if provider not in tts.DIRECTED:  # those come levelled; every other voice is levelled here
@@ -587,7 +588,7 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
     out_dir = (output_root or EXPORTS) / lesson.id
     out_dir.mkdir(parents=True, exist_ok=True)
     name = _slug(lesson.title)
-    mp4, wav = out_dir / f"{name}.mp4", out_dir / f"{name}.wav"
+    mp4, wav, part = out_dir / f"{name}.mp4", out_dir / f"{name}.wav", out_dir / f"{name}.part"
     base, server = _server_url(token)
     try:
         with sync_playwright() as pw:
@@ -624,17 +625,18 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
             cues = [cue for line in lines for cue in _cues(line["caption"], line["start"], line["start"] + line["duration"],
                                                             line["starts"] if "." in line["key"] and not line["key"].startswith(("ask", "reveal")) else [])]
             _soundtrack(lines, duration, info.get("events") or [], info["checks"] or {}, sound_effects, lesson.id, exe, wav, speed, music=music, short=short)
-            _plan_path(mp4).write_text(json.dumps({
+            plan = json.dumps({
                 "duration": duration, "speed": speed, "sound_effects": sound_effects, "music": music, "short": short, "mix": _mix(), "events": info.get("events") or [],
                 "checks": info["checks"] or {}, "voice": {"provider": provider, "gender": gender, "id": voicestudio_voice},
-                "lines": [{k: line[k] for k in ("key", "text", "caption", "start", "duration", "delivery") if k in line} for line in lines]}), encoding="utf-8")
+                "lines": [{k: line[k] for k in ("key", "text", "caption", "start", "duration", "delivery") if k in line} for line in lines]})
 
             # 4. frames straight into the encoder, the film's clock sampled `speed` times faster
             frames = int(duration / speed * FPS) + 1
             log(f"Rendering {frames} frames")
+            # into a file of its own: the last good MP4 stays until this one is whole (a cancel, a crash)
             enc = _encoder([exe, "-y", "-v", "error", "-f", "image2pipe", "-framerate", str(FPS), "-c:v", "mjpeg", "-i", "-",
                             "-i", str(wav), "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
-                            "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(mp4)])
+                            "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", "-f", "mp4", str(part)])
             try:
                 for f in range(frames):
                     page.evaluate(f"__film.seek({f / FPS * speed})")
@@ -649,10 +651,14 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
             finally:
                 if enc.poll() is None:
                     enc.kill()
+                    enc.wait()
             browser.close()
+        part.replace(mp4)
+        _plan_path(mp4).write_text(plan, encoding="utf-8")
     finally:
         draft.unlink(missing_ok=True)
         wav.unlink(missing_ok=True)
+        part.unlink(missing_ok=True)
         if server is not None:
             server.should_exit = True
 
@@ -953,11 +959,11 @@ def revoice(lesson_id: str, name: str, provider: str | None = None, gender: str 
     finally:
         wav.unlink(missing_ok=True)
         tmp.unlink(missing_ok=True)
-    progress(100)
     cues = sorted((a / speed, b / speed, text) for a, b, text in cues)
     mp4.with_suffix(".srt").write_text(srt(cues), encoding="utf-8")
     plan["voice"] = {"provider": provider, "gender": gender, "id": voice}
     plan_file.write_text(json.dumps(plan), encoding="utf-8")
+    progress(100)
     log(f"New voice on {mp4.name}")
     return {"mp4": str(mp4), "voice": provider}
 

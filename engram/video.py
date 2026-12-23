@@ -55,14 +55,7 @@ Reply with one JSON object and nothing else:
 # ---------------------------------------------------------------- storyboard
 
 
-def _tagged(fn):
-    """`fn` for another thread, with this job's usage tag (it's kept per thread)."""
-    tag = llm.current_tag()
-
-    def run(*a, **k):
-        with llm.usage_tag(tag):
-            return fn(*a, **k)
-    return run
+_tagged = llm.carry  # a call for another thread, with this job's usage tag and its Cancel
 
 
 def _ask_script(system: str, prompt: str, read, *, step: str, tier: str = "bulk"):
@@ -1247,6 +1240,7 @@ def render(video: Video, title: str, out: Path, only: set[int] | None = None) ->
             info = page.evaluate("({duration: __film.duration, beats: __film.beats, events: __film.events, texts: __film.texts})")
             frames = []
             for t in _rest_times([b for b in info["beats"] if only is None or b["scene"] in only]):
+                llm.check_stop()
                 try:  # the measurements are advisory: a frame that hangs is skipped, not a failed render
                     page.evaluate(f"__film.seek({t})")
                     path = out / "frames" / f"{round(t * 100):06d}.png"
@@ -1577,6 +1571,8 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
         try:
             changed = None if before is None else {i for i, (x, y) in enumerate(zip(before[0].scenes, video.scenes)) if x != y}
             film = render(video, lesson.title, out / "film", changed if before is not None and len(before[0].scenes) == len(video.scenes) else None)
+        except llm.Stopped:
+            raise
         except BrowserError:
             raise  # no browser to draw with: nothing about the script is wrong
         except Exception as e:  # the engine choked on something in the storyboard

@@ -128,6 +128,7 @@ def _questions(lesson) -> list:
 def backfill(sources: list, batch: int = 90) -> dict[int, int]:
     """Draw the choices of questions that already exist, in place. `sources` are lessons or exams. Returns
     {index of a source: how many of its questions now have pictures}, for the ones that changed."""
+    from . import llm
     from .lessons import _ask_json
 
     todo = []
@@ -142,7 +143,7 @@ def backfill(sources: list, batch: int = 90) -> dict[int, int]:
 
     drawn: dict[int, int] = {}
     with ThreadPoolExecutor(3) as pool:
-        for part, got in zip(parts, pool.map(ask, parts)):
+        for part, got in zip(parts, pool.map(llm.carry(ask), parts)):
             for k, lines in got.items():
                 if k in part and (pics := clean(lines, part[k][1].choices)):
                     part[k][1].pictures = pics

@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Callable
 
+from . import llm
 from .config import settings
 from .writing import MATH_TEXT, SENSE
 
@@ -164,7 +165,7 @@ def proofread(sources: list, spoken: bool = True, written: bool = True, size: in
     if not parts:
         return []
     with ThreadPoolExecutor(3) as pool:
-        edits = [e for got in pool.map(read, parts) for e in got if e.new != e.old]
+        edits = [e for got in pool.map(llm.carry(read), parts) for e in got if e.new != e.old]
     return apply(sources, edits)
 
 
@@ -177,8 +178,6 @@ def sweep(sources: list, save, size: int = 5000, log=lambda m: None) -> list[tup
     """Proofread many lessons and unit tests, a few per call, calling `save(source)` for each that changed as
     soon as its batch is back. What's been read is kept in data/clarity.json, so a run stopped by a usage
     limit goes on from there, and a later one reads only what's new or has changed."""
-    from . import llm
-
     ledger = settings.data / "clarity.json"
     try:
         read = json.loads(ledger.read_text(encoding="utf-8"))
@@ -196,7 +195,7 @@ def sweep(sources: list, save, size: int = 5000, log=lambda m: None) -> list[tup
         words += sum(len(ln.text.split()) for ln in _lines(s, True, True).values())
     out, stopped = [], None
     with ThreadPoolExecutor(3) as pool:
-        jobs = {pool.submit(proofread, b, size=10**9): b for b in batches}
+        jobs = {pool.submit(llm.carry(proofread), b, size=10**9): b for b in batches}
         for n, job in enumerate(as_completed(jobs), 1):
             batch = jobs[job]
             if job.cancelled():
