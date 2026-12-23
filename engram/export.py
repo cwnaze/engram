@@ -837,11 +837,12 @@ def renders(lesson_id: str, music_shorts: bool | None = None) -> dict:
 
 
 def export_shorts(lesson_id: str, voice: str | None, gender: str, job: dict, theme: str = "atlas", sound_effects: bool = True,
-                  voicestudio_voice: str = "", music: bool | None = None, music_shorts: bool | None = None) -> list[str]:
-    """Render a video's shorts that have no up-to-date MP4, and nothing else. Returns their ids."""
+                  voicestudio_voice: str = "", music: bool | None = None, music_shorts: bool | None = None, again: bool = False) -> list[str]:
+    """Render a video's shorts that have no up-to-date MP4 (every one of them with `again`), and nothing
+    else. Returns their ids."""
     main = store.get(lesson_id)
     states = renders(lesson_id, music_shorts)["shorts"]
-    todo = [store.get(i) for i in main.shorts if states.get(i, "ready") != "ready"]
+    todo = [store.get(i) for i in main.shorts if i in states and (again or states[i] != "ready")]
     for index, item in enumerate(todo):
         label = f"Short {index + 1} of {len(todo)}"
         job.update(pct=round(100 * index / len(todo)), stage=label)

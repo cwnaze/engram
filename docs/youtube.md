@@ -23,6 +23,7 @@ The **Upload** row is always there, even while something is being made. **Upload
 shorts to your channel (see below). **Download everything** is for uploading them yourself: one ZIP with the video, its shorts,
 thumbnails, captions, descriptions and a checklist with every title. Whatever isn't rendered yet is rendered first, and the download starts by itself.
 Under it, **Render the video** makes only the video, and **Render the shorts** makes only the shorts that aren't rendered or have changed.
+Once they're up to date, both buttons stay, to render them again.
 
 ## Thumbnails
 

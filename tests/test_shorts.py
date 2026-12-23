@@ -206,6 +206,7 @@ def test_rendering_the_shorts_leaves_the_video_and_finished_shorts_alone(tmp_pat
     os.utime(tmp_path / "lessons" / "a.json", (later, later))  # its ending was rewritten since
     assert export.renders("vid")["shorts"]["a"] == "changed"
     assert export.export_shorts("vid", "say", "female", {}) == ["a"]
+    assert export.export_shorts("vid", "say", "female", {}, again=True) == ["a", "b"]  # asked for again: the finished ones too
     # one drawn before shorts were centered counts as changed
     plan = next((export.EXPORTS / "a").glob("*.voice.json"))
     plan.write_text(json.dumps({**json.loads(plan.read_text()), "framing": 0}))

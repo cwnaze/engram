@@ -1856,10 +1856,10 @@ async function viewStudio(lesson) {
     try { const r = await api(`/api/lessons/${id}/export`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", ...musicChoice(), ...exportVoice() } }); toast(`Rendering with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
     catch (e) { toast(e.message, 5000); renderBtn.disabled = false; }
   } }, "Render the video");
-  // the shorts not rendered yet, or changed since: the video itself is left alone
+  // the shorts not rendered yet, or changed since; all of them again once they're done. The video itself is left alone
   const shortsBtn = h("button", { class: "btn", onclick: async () => {
     shortsBtn.disabled = true;
-    try { const r = await api(`/api/lessons/${id}/export/shorts`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", ...musicChoice(), ...exportVoice() } }); toast(`Rendering the shorts with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
+    try { const r = await api(`/api/lessons/${id}/export/shorts`, { method: "POST", body: { again: !!made && Object.values(made.shorts).every((s) => s === "ready"), theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", ...musicChoice(), ...exportVoice() } }); toast(`Rendering the shorts with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
     catch (e) { toast(e.message, 5000); shortsBtn.disabled = false; }
   } }, "Render the shorts");
   // for uploading by hand: the video, its shorts, thumbnails, captions and descriptions in one ZIP.
@@ -1967,9 +1967,9 @@ async function viewStudio(lesson) {
     const left = states.filter((s) => s !== "ready").length, changed = states.filter((s) => s === "changed").length;
     const count = (k) => (k === 1 ? "short" : `${k} shorts`);
     shortsBtn.disabled = busy()?.kind === "video" || !!shortsJob();
-    shortsBtn.textContent = left === n ? `Render the ${count(n)}` : `Render the ${left === 1 ? "last short" : `other ${left} shorts`}`;
+    shortsBtn.textContent = !left || changed === n ? `Render the ${count(n)} again` : left === n ? `Render the ${count(n)}` : `Render the ${left === 1 ? "last short" : `other ${left} shorts`}`;
     return [...rows, makeRow("Shorts", !made ? "Restart engram to render the shorts on their own" : !left ? (n === 1 ? "Rendered and up to date" : `All ${n} rendered and up to date`)
-      : changed === n ? "Changed since they were rendered" : left === n ? (n === 1 ? "Not rendered yet" : `None of the ${n} rendered yet`) : `${n - left} of ${n} rendered`, left ? shortsBtn : null)];
+      : changed === n ? "Changed since they were rendered" : left === n ? (n === 1 ? "Not rendered yet" : `None of the ${n} rendered yet`) : `${n - left} of ${n} rendered`, made ? shortsBtn : null)];
   }
 
   // the thumbnails (three for a video, to test against each other) and what YouTube Studio asks that

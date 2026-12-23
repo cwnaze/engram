@@ -1080,6 +1080,7 @@ class ExportReq(BaseModel):
     voice: str = ""  # a narration provider; default: VoiceStudio while it's running, else the default voice
     gender: str = "female"
     voicestudio_voice: str = ""  # a voice id for a provider with a menu of voices (VoiceStudio, Qwen); else by gender
+    again: bool = False  # a video's shorts: render the finished ones too
     theme: str = "atlas"  # the theme to render in (export.THEMES), optionally with its mode: "notebook-dark"
     sound_effects: bool = True  # whooshes, ticks and chimes on the video's events
     music: bool | None = None  # music in videos (music.py): only where no one speaks; off unless asked for
@@ -1139,7 +1140,7 @@ def export_shorts(lesson_id: str, req: ExportReq):
 
     def work(job):
         done = exporter.export_shorts(lesson_id, voice, req.gender, job, theme=req.theme, sound_effects=req.sound_effects,
-                                      voicestudio_voice=req.voicestudio_voice, music=req.music, music_shorts=req.music_shorts)
+                                      voicestudio_voice=req.voicestudio_voice, music=req.music, music_shorts=req.music_shorts, again=req.again)
         return {"id": lesson_id, "title": f"{lesson.title} (shorts)", "shorts": done}
 
     job_id = _run_job(work, meta={"kind": "export", "title": f"Rendering the shorts: {lesson.title}", "note": lesson.source_note,
