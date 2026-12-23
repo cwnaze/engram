@@ -240,7 +240,8 @@ def apply(sources: list, edits: list[Edit]) -> list[Edit]:
             if e in spoken:
                 lines[e.id].beat.say = ""  # spelled for the voice again below
         if spoken:
-            broke = {f"n{m[1]}.{m[2]}" for f in set(static_check(source.video)) - before if (m := re.match(r"Scene (\d+) beat (\d+)", f))}
+            # (a short's checks say only "Beat 1": it has one scene)
+            broke = {f"n{m[1] or 1}.{m[2]}" for f in set(static_check(source.video)) - before if (m := re.match(r"(?:Scene (\d+) b|B)eat (\d+)", f))}
             for e in [e for e in spoken if e.id in broke]:
                 lines[e.id].put(e.old)
                 lines[e.id].beat.say = said[e.id]

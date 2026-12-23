@@ -66,9 +66,10 @@ def test_a_rewrite_that_breaks_the_cues_goes_back_once_with_the_reason(replies, 
     assert clarity.proofread([ls]) == [] and ls.video.scenes[0].beats[0].narration == LINE
 
 
-def test_a_line_that_outruns_its_picture_goes_back(replies, monkeypatch):
+@pytest.mark.parametrize("said", ["Scene 1 beat 1: too long", "Beat 1 (the hook) is 11 words; the hook is at most 10."])
+def test_a_line_that_outruns_its_picture_goes_back(replies, monkeypatch, said):
     ls = lesson()
-    monkeypatch.setattr(V, "static_check", lambda v: ["Scene 1 beat 1: too long"] if v.scenes[0].beats[0].narration == CLEAR else [])
+    monkeypatch.setattr(V, "static_check", lambda v: [said] if v.scenes[0].beats[0].narration == CLEAR else [])
     replies[1].append([{"id": "L1.n1.1", "text": CLEAR}, {"id": "L1.p1.why", "text": "It reaches the root."}])
     assert [e.id for e in clarity.proofread([ls])] == ["p1.why"]
     assert ls.video.scenes[0].beats[0].narration == LINE and ls.video.scenes[0].beats[0].say == "kept"
