@@ -408,9 +408,13 @@ def _rfc3339(at: datetime) -> str:
 def _status_body(at: datetime) -> dict:
     # private until publishAt, then YouTube makes it public; unlisted has no scheduled flip, so an
     # unlisted post goes up unlisted at once
+    said = {"selfDeclaredMadeForKids": False,
+            # YouTube's "AI use" answer: it asks for one when a person's voice is generated to narrate a
+            # video. Sent on every write, since an update that leaves it out could clear it.
+            "containsSyntheticMedia": True}
     if schedule()["privacy"] == "unlisted":
-        return {"privacyStatus": "unlisted", "selfDeclaredMadeForKids": False}
-    return {"privacyStatus": "private", "publishAt": _rfc3339(at), "selfDeclaredMadeForKids": False}
+        return {"privacyStatus": "unlisted", **said}
+    return {"privacyStatus": "private", "publishAt": _rfc3339(at), **said}
 
 
 def _set_publish(video_id: str, at: datetime) -> None:

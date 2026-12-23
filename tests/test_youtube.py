@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -82,6 +82,17 @@ def test_a_short_links_to_its_published_video():
     youtube._update(entries[0]["id"], video_id="abc123")
     text = youtube._short_description(entries[1], youtube.queue())
     assert "https://youtu.be/abc123" in text and text.rstrip().endswith("#shorts")
+
+
+@pytest.mark.parametrize("privacy", ["public", "unlisted"])
+def test_every_upload_and_reschedule_is_marked_as_made_with_ai(privacy, monkeypatch):
+    monkeypatch.setattr(youtube, "schedule", lambda: {"privacy": privacy})
+    sent = []
+    monkeypatch.setattr(youtube, "_call", lambda method, url, body=None, **kw: sent.append(body))
+    at = datetime(2027, 1, 3, 15, tzinfo=timezone.utc)
+    assert youtube._status_body(at)["containsSyntheticMedia"] is True
+    youtube._set_publish("abc", at)
+    assert sent[0]["status"]["containsSyntheticMedia"] is True
 
 
 def test_titles_fit_youtubes_limits():

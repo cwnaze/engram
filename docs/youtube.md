@@ -30,6 +30,10 @@ of the week and times, one set for videos and one for shorts. The default is vid
 one short a day Monday to Saturday at noon. A video's shorts always go after the video, and each short's
 description links to it. A short's page publishes just that short.
 
+Every upload is marked as made with AI (`containsSyntheticMedia`), because
+[YouTube asks for that](https://blog.youtube/news-and-events/disclosing-ai-generated-content/) when a person's voice
+is generated to narrate a video. If you upload an exported file yourself, answer **Yes** to **AI use** in YouTube Studio.
+
 Setup: in Google Cloud, turn on the YouTube Data API v3, make an OAuth client of type **Desktop app**, paste
 its ID and secret into Settings › YouTube, and press **Connect a YouTube channel**. Upcoming posts are listed
 there and on each video's page. A post that hasn't uploaded yet can be removed, and deleting one that has

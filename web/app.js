@@ -1357,7 +1357,7 @@ async function viewSettings(tab) {
       h("option", { value: "unlisted", selected: sched.privacy === "unlisted" }, "Unlisted as soon as it uploads"));
     return h("section", { class: "set-section" },
       h("div", { class: "set-head" }, h("h2", {}, "Posting schedule"), note),
-      h("p", { class: "set-intro" }, "Each upload takes the next free slot of its kind. A video's shorts always come after the video, so the link in each short works on day one. Times are this computer's time zone."),
+      h("p", { class: "set-intro" }, "Each upload takes the next free slot of its kind. A video's shorts always come after the video, so the link in each short works on day one. Times are this computer's time zone. Every upload is marked as made with AI, which YouTube asks for when a narrator's voice is generated."),
       h("div", { class: "set-rows" },
         kindRow("video", "Videos", "Days and times a full lesson goes live."),
         kindRow("short", "Shorts", "One time is one short that day."),
