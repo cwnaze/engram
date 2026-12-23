@@ -128,7 +128,7 @@ export function runVideo(lesson, root, d) {
   // a lesson left partway through picks up at the beat it was on, quick-check answers included
   const resumeBeat = resume?.beat > 0 && resume.beat < flat.length ? resume.beat : 0;
   const overlay = h("button", { class: "stage-start", onclick: () => toggle() },
-    h("span", { class: "big-play" }, "▶"), h("span", {}, resumeBeat ? `Resume at scene ${flat[resumeBeat].si + 1} of ${video.scenes.length}` : yt ? "Play the preview" : "Start the lesson"),
+    h("span", { class: "big-play" }, "▶"), h("span", {}, resumeBeat ? (flat[resumeBeat].si ? `Resume at scene ${flat[resumeBeat].si + 1} of ${video.scenes.length}` : "Pick up where you left off") : yt ? "Play the preview" : "Start the lesson"),
     h("span", { class: "muted small" }, `${video.scenes.length} scenes · ${VOICE_NAMES[narrator.provider] || narrator.provider}`));
   const restart = resumeBeat ? h("button", { class: "btn ghost small stage-restart", onclick: () => { savePosition?.(0); jump(0, true); } }, "Start over") : null;
   const checkScore = h("span", { class: "check-score" });

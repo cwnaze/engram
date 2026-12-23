@@ -49,6 +49,7 @@ def test_vault_tree(tmp_path):
     (tmp_path / "Daily" / "2026-11-18.md").write_text("---\ntype: daily\n---\n", encoding="utf-8")
     tree = Vault(tmp_path).tree()
     assert len(tree) == 1 and tree[0]["hub"] == "COP3530"
+    assert tree[0]["title"] == "Hub"  # the course's full name, from its own heading
     assert [n["name"] for n in tree[0]["notes"]] == ["COP3530 M5 — Heaps", "COP3530 M10 — Graphs"]
     note = Vault(tmp_path).read("COP3530 M5 — Heaps")
     assert note["links"] == ["COP3530"]

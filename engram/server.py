@@ -381,6 +381,10 @@ def create_unit(req: NewUnit):
     title = f"{req.note} · {req.unit}" if req.unit else req.note
     same = next((p for p in plans.all_plans() if p.kind == "unit" and p.title == title), None)
     if same is not None and not req.generate:
+        try:  # lectures the note has gained since the plan was made
+            plans.add_lectures(_vault(), same.id, req.note, req.unit)
+        except (KeyError, ValueError):
+            pass  # the note moved: the plan still has what it was made with
         return {"plan": same.id, "existing": True}
     try:
         plan = plans.create_unit(_vault(), req.note, req.unit, req.focus, videos=req.video and req.make != "questions", make=req.make)

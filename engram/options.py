@@ -64,8 +64,8 @@ SECTIONS = [
      ]},
     {"id": "local", "title": "Local voices", "intro": "Free voices that run on this computer.",
      "fields": [
-         _f("PHONON_VOICE_FEMALE", "Phonon female voice", default="maeve", help="maeve, imogen, marlowe or delia."),
-         _f("PHONON_VOICE_MALE", "Phonon male voice", default="sterling", help="sterling, russell, easton, miles, hugh or spencer."),
+         _f("PHONON_VOICE_FEMALE", "Phonon female voice", "select", "maeve", options=["maeve", "imogen", "marlowe", "delia"]),
+         _f("PHONON_VOICE_MALE", "Phonon male voice", "select", "sterling", options=["sterling", "russell", "easton", "miles", "hugh", "spencer"]),
          _f("QWEN_VOICE_FEMALE", "Qwen female voice", default="serena", help="A Qwen3-TTS speaker, or clone:<name> for data/voices/<name>.wav."),
          _f("QWEN_VOICE_MALE", "Qwen male voice", default="ryan"),
          _f("QWEN_TEMPERATURE", "Qwen temperature", "number", "0.5", restart=True),

@@ -12,11 +12,10 @@ import { homeView } from "./ui/home.js";
 
 const narrator = new Narrator();
 const main = document.getElementById("main");
-const state = { status: null, tree: [], lessons: [], plans: [], jobs: [], filter: "", open: new Set(JSON.parse(safeGet("open") || "[]")) };
+const state = { status: null, tree: [], lessons: [], plans: [], jobs: [], filter: "", treeError: "", open: new Set(JSON.parse(safeGet("open") || "[]")) };
 let cleanup = () => {};
 
-// The sidebar's width (drag its right edge; double-click resets) and the split of its three
-// sections (drag a divider between two; double-click makes them equal again), remembered here.
+// The sidebar's width (drag its right edge; double-click resets), remembered here.
 // the theme styles the app and the videos together (and the MP4 an export renders). It has its own key
 // since Atlas became the default: someone with an older theme saved is shown Atlas once, and what they
 // pick after that is kept (index.html reads the same keys before the first paint)
@@ -54,39 +53,7 @@ function setupSidebar() {
     e.preventDefault(); setWidth(side.getBoundingClientRect().width + step); safeSet("side.width", String(side.getBoundingClientRect().width));
   });
 
-  // Plans, Lessons and Notes: one list at a time, full height, remembered
-  for (const tab of side.querySelectorAll(".side-tab")) tab.addEventListener("click", () => setTab(tab.dataset.tab));
-  side.querySelector(".side-tabs").addEventListener("keydown", (e) => {
-    const tabs = [...side.querySelectorAll(".side-tab:not([hidden])")];
-    const i = tabs.findIndex((t) => t.dataset.tab === state.tab);
-    const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
-    if (!step) return;
-    e.preventDefault(); const next = tabs[(i + step + tabs.length) % tabs.length]; setTab(next.dataset.tab); next.focus();
-  });
-  setTab(safeGet("side.tab") || "lessons", false);
 }
-
-const TAB_HINT = { plans: "Filter plans…", lessons: "Filter lessons…", notes: "Filter notes…" };
-function setTab(tab, remember = true) {
-  if (tab === "plans" && !state.plans.length) tab = "lessons";
-  state.tab = tab;
-  if (remember) safeSet("side.tab", tab);
-  document.querySelectorAll(".side-tab").forEach((t) => {
-    const on = t.dataset.tab === tab;
-    t.classList.toggle("on", on); t.setAttribute("aria-selected", String(on)); t.tabIndex = on ? 0 : -1;
-  });
-  document.querySelectorAll(".side-panel").forEach((p) => { p.hidden = p.dataset.panel !== tab; });
-  const search = document.getElementById("search");
-  search.placeholder = TAB_HINT[tab];
-  document.getElementById("import-lessons").hidden = tab === "notes";
-  inkTab();
-}
-// the line under the open tab; measured again when the fonts land, since they change the tabs' widths
-function inkTab() {
-  const on = document.querySelector(".side-tab.on"), ink = document.querySelector(".tab-ink");
-  if (on && ink) { ink.style.width = `${on.offsetWidth}px`; ink.style.transform = `translateX(${on.offsetLeft}px)`; }
-}
-document.fonts?.ready.then(inkTab);
 
 // On a narrow window the sidebar is a drawer over the page.
 function setupDrawer() {
@@ -97,7 +64,7 @@ function setupDrawer() {
     open.setAttribute("aria-expanded", String(on));
     scrim.hidden = !on;
     side.inert = narrow.matches && !on;
-    if (on) { setTab(state.tab, false); side.querySelector(".nav-item").focus({ preventScroll: true }); }
+    if (on) { side.querySelector(".nav-item").focus({ preventScroll: true }); }
   };
   open.addEventListener("click", () => set(true));
   scrim.addEventListener("click", () => { set(false); open.focus(); });
@@ -118,13 +85,39 @@ function strokes(done) {
     PHASES.map((p) => h("i", { class: done.includes(p.key) ? "on" : "" })));
 }
 
-// what's open, marked in the sidebar: the nav item, and the lesson, plan or note link
+// ---- where things belong: a course (its hub note) holds units (plans), a unit holds lectures
+const hubOf = (plan) => (state.tree || []).find((g) => g.hub && (plan.title.startsWith(`${g.hub} · `) || g.hub.toLowerCase() === (plan.course || "").toLowerCase()))?.hub || "";
+const hubOfNote = (name) => (state.tree || []).find((g) => g.hub && (g.hub === name || g.notes.some((n) => n.name === name)))?.hub || "";
+const hubHref = (hub) => `#/note/${encodeURIComponent(hub)}`;
+const hasUnits = new Set(); // hubs seen to list real units
+// A course with no units has one plan holding all of it. The course's own page shows that plan, so
+// everything that would open the plan opens the course.
+const wholeCourse = (plan, hub = hubOf(plan)) => plan.kind === "unit" && !!hub && plan.title === `${hub} · All lessons` && !hasUnits.has(hub);
+const planHref = (plan) => { const hub = hubOf(plan); return wholeCourse(plan, hub) ? hubHref(hub) : `#/plan/${plan.id}`; };
+// a unit's or lecture's name where its course is already plain from the page: "L10 — First Order Applications"
+const unitName = (plan) => { const hub = hubOf(plan); return wholeCourse(plan, hub) ? hub : hub && plan.title.startsWith(`${hub} · `) ? plan.title.slice(hub.length + 3) : plan.title; };
+const brief = (title, hub) => (hub && title.startsWith(`${hub} `) && title.length > hub.length + 3 ? title.slice(hub.length + 1).replace(/^[·—–-]\s*/, "") : title);
+const planCrumbs = (plan) => { const hub = hubOf(plan); return [hub ? [hub, hubHref(hub)] : plan.course || null, wholeCourse(plan, hub) ? null : [unitName(plan), planHref(plan)]]; };
+
+// the course the open page belongs to, or the link of a plan that belongs to none
+function whereIs([page, id, , into, unit]) {
+  if (page === "note" || page === "unit") return [hubOfNote(id)];
+  const plan = state.plans.find((p) => p.id === (page === "lesson" ? into === "in" && unit : id));
+  if (plan) return [hubOf(plan), `#/plan/${plan.id}`];
+  return [page === "lesson" ? hubOfNote(state.lessons.find((l) => l.id === id)?.source_note || "") : ""];
+}
+
+// what's open, marked in the sidebar: the nav item, and the course it's in
 function markActive() {
   const parts = location.hash.replace(/^#\/?/, "").split("/");
   const nav = !parts[0] ? "home" : parts[0] === "review" ? "review" : "";
   document.querySelectorAll(".nav-item").forEach((a) => { const on = a.dataset.nav === nav; a.classList.toggle("active", on); on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"); });
   const here = parts[1] ? `#/${parts[0]}/${parts[1]}` : "";
-  document.querySelectorAll("#lesson-list a, #plan-list a").forEach((a) => a.classList.toggle("active", !!here && a.getAttribute("href") === here));
+  const [hub, other] = whereIs(parts.map(decodeURIComponent));
+  document.querySelectorAll("#courses a").forEach((a) => {
+    const to = a.getAttribute("href"), exact = to === location.hash || to === here, on = exact || !!hub && a.dataset.hub === hub || !!other && to === other;
+    a.classList.toggle("active", on); on ? a.setAttribute("aria-current", exact ? "page" : "true") : a.removeAttribute("aria-current");
+  });
 }
 
 // the player's music choice for videos and for shorts (null: not chosen, so each kind's default)
@@ -180,7 +173,12 @@ async function boot() {
     }
   });
   importBtn.disabled = false;
-  document.getElementById("search").addEventListener("input", (e) => { state.filter = e.target.value.toLowerCase(); renderTree(); renderLessonList(); renderPlanList(); });
+  document.getElementById("search").addEventListener("input", (e) => { state.filter = e.target.value.trim().toLowerCase(); renderSide(); });
+  document.getElementById("search").addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && e.target.value) { e.stopPropagation(); clearSearch(); }
+    else if (e.key === "Enter") document.querySelector("#courses a[href]")?.click();
+  });
+  document.getElementById("courses").addEventListener("click", (e) => { if (state.filter && e.target.closest("a[href]")) clearSearch(); });
   document.addEventListener("voicechange", renderStatus);
   window.addEventListener("hashchange", route);
   route();
@@ -201,15 +199,16 @@ function arrived() {
 }
 
 async function loadTree() {
-  if (state.status?.setup) { state.tree = []; document.getElementById("tree").replaceChildren(h("p", { class: "muted small pad" }, "Set up your vault to see your notes.")); return; }
+  if (state.status?.setup) { state.tree = []; renderSide(); return; }
   try { state.tree = await api("/api/vault/tree"); }
-  catch (e) { state.tree = []; document.getElementById("tree").replaceChildren(h("p", { class: "muted small" }, e.message)); return; }
-  renderTree();
+  catch (e) { state.tree = []; state.treeError = e.message; renderSide(); return; }
+  state.treeError = "";
+  renderSide();
 }
 
 async function loadLessons() {
   state.lessons = await api("/api/lessons");
-  renderLessonList();
+  renderSide();
 }
 
 async function importLessons(files) {
@@ -474,46 +473,50 @@ function voiceSpeed(p = narrator.provider) { return state.status.video_speeds?.[
 
 const VOICE_NAMES = { elevenlabs: "ElevenLabs", voicestudio: "VoiceStudio (free, local)", phonon: "Phonon (free, local)", qwen: "Qwen3-TTS (free, local)", kokoro: "Kokoro (free, open source)", say: "macOS voice (free)", browser: "Browser voice (free)" };
 
-function renderTree() {
-  const el = document.getElementById("tree");
-  const f = state.filter;
-  const groups = state.tree.map((g) => {
-    const notes = g.notes.filter((n) => !f || n.name.toLowerCase().includes(f) || g.label.toLowerCase().includes(f));
-    if (f && !notes.length) return null;
-    const isOpen = f || state.open.has(g.key);
-    return h("div", { class: `group${isOpen ? " open" : ""}` },
-      h("button", { class: "group-head", "aria-expanded": String(!!isOpen), onclick: () => {
-        state.open.has(g.key) ? state.open.delete(g.key) : state.open.add(g.key);
-        safeSet("open", JSON.stringify([...state.open])); renderTree();
-      } }, icon("chevron-right", "chev"), h("span", { class: "truncate" }, g.label), h("span", { class: "count" }, notes.length)),
-      isOpen ? h("ul", {}, [
-        g.hub ? h("li", {}, noteLink(g.hub, "hub")) : null,
-        ...notes.map((n) => h("li", {}, noteLink(n.name, n.type))),
-      ]) : null);
-  });
-  el.replaceChildren(...groups.filter(Boolean));
-}
-
-function noteLink(name, type) {
-  const active = decodeURIComponent(location.hash) === `#/note/${name}`;
-  return h("a", { href: `#/note/${encodeURIComponent(name)}`, class: `note-link t-${type}${active ? " active" : ""}`, title: name, "aria-current": active ? "page" : null }, name);
-}
-
-function renderLessonList() {
-  const el = document.getElementById("lesson-list");
-  // cards from lessons that have been started: a lesson nobody has opened has nothing to remember yet
-  const due = state.lessons.reduce((a, l) => a + (isStarted(l) ? l.srs?.due || 0 : 0), 0);
+// The sidebar lists the courses; a course's page has its units, and a unit's page its lessons. Notes
+// that belong to no course are folded under their folder, and typing in the search finds anything.
+function renderSide() {
+  const due = state.lessons.reduce((a, l) => a + (isStarted(l) ? l.srs?.due || 0 : 0), 0); // a lesson nobody has opened has nothing to remember yet
   const badge = document.getElementById("review-count");
   badge.textContent = due ? String(due) : "";
   badge.title = due ? `${due} card${due === 1 ? "" : "s"} due` : "";
-  if (!state.lessons.length) { el.replaceChildren(h("p", { class: "muted small pad" }, "Open a note in Notes to make your first lesson.")); return; }
-  const shown = state.lessons.filter((l) => !l.short_of && (!state.filter || l.title.toLowerCase().includes(state.filter)));
-  if (!shown.length) { el.replaceChildren(h("p", { class: "muted small pad" }, "No lessons match.")); return; }
-  el.replaceChildren(...shown.map((l) =>
-    h("a", { class: "lesson-link", href: `#/lesson/${l.id}`, title: l.title },
-      h("span", { class: "truncate" }, l.title),
-      l.youtube ? h("span", { class: "yt-tag" }, "YouTube") : strokes(l.done))));
+  const el = document.getElementById("courses");
+  if (state.filter) { el.replaceChildren(...searchResults(state.filter)); return markActive(); }
+  const courses = state.tree.filter((g) => g.hub), folders = state.tree.filter((g) => !g.hub && g.notes.length), loose = state.plans.filter((p) => !hubOf(p));
+  const when = (plans) => {
+    const late = plans.reduce((a, p) => a + (p.overdue || 0), 0), days = plans.map((p) => p.exam_days).filter((d) => d != null && d >= 0).sort((a, b) => a - b)[0];
+    return late ? h("span", { class: "badge" }, `${late} late`) : days == null ? null : h("span", { class: "muted small", title: "Until the exam" }, days === 0 ? "today" : `${days}d`);
+  };
+  const full = (g) => brief(g.title || g.hub, g.hub).replace(/\s*\([^)]*\)$/, ""); // without "(Fall 2026)", which its page says
+  el.replaceChildren(...[
+    courses.length ? h("div", { class: "side-label" }, "Courses") : [],
+    courses.map((g) => h("a", { class: "course-link", href: hubHref(g.hub), "data-hub": g.hub },
+      h("span", { class: "course-name" }, h("strong", { class: "truncate" }, g.hub), full(g) !== g.hub ? h("span", { class: "muted small truncate", title: g.title }, full(g)) : null),
+      when(state.plans.filter((p) => hubOf(p) === g.hub)))),
+    loose.length ? [h("div", { class: "side-label" }, "Other plans"), loose.map((p) => h("a", { class: "lesson-link", href: `#/plan/${p.id}`, title: p.title }, h("span", { class: "truncate" }, p.title), when([p])))] : [],
+    folders.length ? [h("div", { class: "side-label" }, courses.length ? "Other notes" : "Notes"), folders.map((g) => h("details", { class: "group", open: state.open.has(g.key), ontoggle: (e) => {
+      e.target.open ? state.open.add(g.key) : state.open.delete(g.key); safeSet("open", JSON.stringify([...state.open]));
+    } }, h("summary", { class: "group-head" }, icon("chevron-right", "chev"), h("span", { class: "truncate" }, g.label), h("span", { class: "count" }, g.notes.length)),
+      g.notes.map((n) => h("a", { class: "lesson-link", href: hubHref(n.name), title: n.name }, h("span", { class: "truncate" }, n.name)))))] : [],
+    courses.length || loose.length || folders.length ? [] : h("p", { class: "muted small pad" }, state.status?.setup ? "Set up your vault to see your courses." : state.treeError || "No courses in your vault yet. A course is a hub note that links to its lecture notes."),
+  ].flat(3));
   markActive();
+}
+
+function clearSearch() { document.getElementById("search").value = ""; state.filter = ""; renderSide(); }
+
+// Everything whose name holds all the words typed: courses, then units, lessons and notes.
+function searchResults(q) {
+  const words = q.split(/\s+/), hit = (...t) => { const text = t.join(" ").toLowerCase(); return words.every((w) => text.includes(w)); };
+  const row = (href, title, sub = "") => h("a", { class: "lesson-link found", href, title }, h("span", { class: "truncate" }, title), sub ? h("span", { class: "muted small truncate" }, sub) : null);
+  const kinds = [
+    ["Courses", state.tree.filter((g) => g.hub && hit(g.hub, g.title || "")).map((g) => row(hubHref(g.hub), g.title || g.hub))],
+    ["Units", state.plans.filter((p) => !wholeCourse(p) && hit(p.title)).map((p) => row(planHref(p), unitName(p), hubOf(p)))],
+    ["Lessons", state.lessons.filter((l) => !l.short_of && hit(l.title, l.source_note || "")).map((l) => row(`#/lesson/${l.id}`, l.title, l.youtube ? "YouTube video" : l.source_note))],
+    ["Notes", state.tree.flatMap((g) => g.notes).filter((n) => hit(n.name)).map((n) => row(hubHref(n.name), n.name))],
+  ].filter(([, rows]) => rows.length);
+  if (!kinds.length) return [h("p", { class: "muted small pad" }, "Nothing matches that.")];
+  return kinds.flatMap(([name, rows]) => [h("div", { class: "side-label" }, name), ...rows.slice(0, 12), rows.length > 12 ? h("p", { class: "muted small pad" }, `${rows.length - 12} more. Keep typing to narrow it down.`) : null].filter(Boolean));
 }
 
 // ---------------------------------------------------------------- jobs in progress
@@ -564,7 +567,14 @@ function problem(title, message, retry = null, label = "Try again") {
   const t = document.createElement("template");
   t.innerHTML = '<svg class="broken" viewBox="0 0 120 40" aria-hidden="true"><path pathLength="1" d="M3 30c12-1 18-22 30-21 9 1 11 12 17 17"/><path pathLength="1" d="M66 13c6 5 9 17 18 18 13 1 17-19 33-20"/></svg>';
   return h("div", { class: "problem", role: "alert" }, t.content.firstChild, h("div", {}, h("h2", {}, title), h("p", { class: "muted" }, message),
-    retry ? h("button", { class: "btn", type: "button", onclick: retry }, icon("rotate-ccw"), label) : null));
+    retry ? h("button", { class: "btn", type: "button", onclick: retry }, label === "Go home" ? icon("arrow-left") : icon("rotate-ccw"), label) : null));
+}
+
+// A whole page that couldn't be shown. Something that's gone can't be tried again, so it offers the way home.
+function lost(title, e, retry) {
+  const gone = e.status === 404;
+  const el = problem(title, gone ? "It isn't here anymore. It may have been deleted or renamed." : e.message, gone ? () => { location.hash = "#/"; } : retry, gone ? "Go home" : "Try again");
+  return setMain(h("section", { class: "page" }, strip([]), el));
 }
 
 async function watchJobs() {
@@ -862,11 +872,11 @@ async function viewSetup() {
 
   function drawAll() { drawVault(); drawInclude(); drawRules(); drawBar(); }
 
-  setMain(h("section", { class: "page setup-view" },
-    strip([first ? "Setup" : ["Settings", "#/settings"], first ? null : "Vault"]),
-    head(first ? "Set up your vault" : "Your vault", first ? "engram turns your Obsidian notes into lessons, organized the way you already organize them."
-      : "Changes save as you make them."),
-    vaultEl, includeEl, rulesEl, finish));
+  // the first run is its own page; after that the vault is one of the settings pages
+  setMain(first ? h("section", { class: "page setup-view" }, strip(["Setup"]),
+    head("Set up your vault", "engram turns your Obsidian notes into lessons, organized the way you already organize them."), vaultEl, includeEl, rulesEl, finish)
+    : h("section", { class: "page settings-view setup-view" }, strip([["Settings", "#/settings"], "Vault"]), head("Settings", "Changes save as you make them."),
+      h("div", { class: "settings-layout" }, settingsNav("vault"), h("div", { class: "settings-pane" }, vaultEl, includeEl, rulesEl, finish))));
   drawAll();
   if (profile) {
     try { const r = await api("/api/setup/preview", { method: "POST", body: { profile } }); pv = fill(r.preview); profile = r.profile; phase = "ready"; }
@@ -1000,6 +1010,10 @@ const BACKEND_NAMES = { cli: "Claude Code", api: "Claude API", codex: "Codex", a
 const PLAY_ICON = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path class="solid" d="M8 5.6v12.8a1 1 0 0 0 1.53.85l10.2-6.4a1 1 0 0 0 0-1.7L9.53 4.75A1 1 0 0 0 8 5.6z"/></svg>';
 
 // Settings in four pages; a provider that isn't set up folds away with its status
+const optionName = (f, o) => (f.key === "ENGRAM_TTS" ? { auto: "Automatic", ...VOICE_NAMES }[o] || o : f.key.startsWith("PHONON_VOICE") ? o[0].toUpperCase() + o.slice(1) : o);
+const settingsNav = (now) => h("nav", { class: "settings-nav", "aria-label": "Settings pages" },
+  [...SETTING_GROUPS.map((g) => [g.id, g.title, `#/settings/${g.id}`]), ["vault", "Vault", "#/setup"]].map(([id, title, href]) =>
+    h("a", { href, class: id === now ? "active" : "", "aria-current": id === now ? "page" : null }, title)));
 const SETTING_GROUPS = [
   { id: "voice", title: "Voice", sections: ["voice", "elevenlabs", "voicestudio", "local"] },
   { id: "models", title: "Models", sections: ["llm", "routes", "openai", "other-models"] },
@@ -1096,7 +1110,7 @@ async function viewSettings(tab) {
     }
     if (f.kind === "select") {
       return h("select", { id, class: "input", disabled: locked, onchange: (e) => set(f, e.target.value === f.default ? "" : e.target.value) },
-        f.options.map((o) => h("option", { value: o, selected: o === (current || f.default) }, o + (o === f.default ? " (default)" : ""))));
+        f.options.map((o) => h("option", { value: o, selected: o === (current || f.default) }, optionName(f, o) + (o === f.default ? " (default)" : ""))));
     }
     if (f.kind === "bool") {
       const on = (current || f.default) === "true";
@@ -1222,7 +1236,7 @@ async function viewSettings(tab) {
     const head = h("div", { class: "set-head" },
       h("h2", {}, s.title),
       st ? h("span", { class: `set-status ${st[0]}` }, st[1]) : null,
-      s.link ? h("a", { class: "set-link", href: s.link, target: "_blank", rel: "noopener" }, s.id === "elevenlabs" ? "Get an API key" : s.id === "calendar" ? "Google Calendar settings" : "Website") : null);
+      s.link ? h("a", { class: "set-link", href: s.link, target: "_blank", rel: "noopener" }, s.id === "elevenlabs" ? "Get an API key" : s.id === "calendar" ? "Google Calendar settings" : s.id === "youtube" ? "Google Cloud console" : "Website") : null);
     const body = [s.intro ? h("p", { class: "set-intro" }, s.intro) : null, extras(s), h("div", { class: "set-rows" }, s.fields.map((f) => field(f, saved)))];
     if (!st) return h("section", { class: "set-section", id: `sec-${s.id}` }, head, ...body);
     if (st[0] === "ok") opened.add(s.id);
@@ -1350,9 +1364,7 @@ async function viewSettings(tab) {
       strip(["Settings", group.title]),
       head("Settings", "Changes save as you make them."),
       h("div", { class: "settings-layout" },
-        h("nav", { class: "settings-nav", "aria-label": "Settings pages" },
-          SETTING_GROUPS.map((g) => h("a", { href: `#/settings/${g.id}`, class: g === group ? "active" : "", "aria-current": g === group ? "page" : null }, g.title)),
-          h("a", { href: "#/setup", class: "nav-out" }, "Vault setup")),
+        settingsNav(group.id),
         h("div", { class: "settings-pane" }, list,
           group.id === "youtube" && yt ? [ytSchedule(), ytQueue()] : null,
           group.id === "advanced" ? h("p", { class: "set-note env-file" }, "Saved to ", h("code", {}, info.env_file)) : null))));
@@ -1369,15 +1381,13 @@ function route() {
   narrator.stop();
   const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   markActive();
-  const tab = { note: "notes", lesson: "lessons", plan: "plans", session: "plans" }[parts[0]];
-  if (tab && tab !== state.tab && !(tab === "plans" && !state.plans.length)) setTab(tab, false);
-  document.querySelectorAll(".note-link").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === location.hash));
   if (parts[0] === "note" && parts[1]) return viewNote(parts.slice(1).join("/"));
   if (parts[0] === "lesson" && parts[1]) return viewLesson(parts[1], parts[2] || "", parts[3] === "in" ? { planId: parts[4], sid: parts[5] } : null);
   if (parts[0] === "review") return viewReview();
   if (parts[0] === "settings") return viewSettings(parts[1]);
   if (parts[0] === "setup" || state.status?.setup) return viewSetup();
   if (parts[0] === "plan" && parts[1]) return viewPlan(parts[1]);
+  if (parts[0] === "unit" && parts[1]) return viewUnit(parts[1], Number(parts[2]) - 1);
   if (parts[0] === "session" && parts[1] && parts[2]) return viewSession(parts[1], parts[2]);
   if (parts[0] === "exam" && parts[1]) return viewExam(parts[1], parts[2]);
   return viewHome();
@@ -1442,14 +1452,7 @@ function setMain(...kids) {
 // ---------------------------------------------------------------- home
 
 function viewHome() {
-  cleanup = homeView({ state, main, setMain, safeGet, safeSet, sessionRow, unitOf, openNotes: () => { setTab("notes"); openDrawer(); document.getElementById("search").focus(); } }) || (() => {});
-}
-
-// the unit or plan a lesson belongs to, by the title of the note it was made from
-function unitOf(l) {
-  const from = l.source_note || "";
-  for (const g of state.tree) if (g.hub === from || g.notes.some((n) => n.name === from)) return g.label;
-  return "";
+  cleanup = homeView({ state, main, setMain, safeGet, safeSet, sessionRow, byCourse, unitName, planHref, hubHref, hubOfNote, browse: () => { openDrawer(); document.querySelector("#courses a, #courses summary")?.focus(); } }) || (() => {});
 }
 
 function lessonCard(l) {
@@ -1466,8 +1469,9 @@ async function viewNote(name) {
   if (shownHash !== location.hash) setMain(loadingView("Opening the note"));
   let note;
   try { note = await api(`/api/vault/note?name=${encodeURIComponent(name)}`); }
-  catch (e) { return setMain(problem("That note didn't open", e.message, () => viewNote(name))); }
+  catch (e) { return lost("That note didn't open", e, () => viewNote(name)); }
   shownHash = null; // the loading line was this page too: let the note itself arrive
+  if (note.units?.length) return viewCourse(name, note);
 
   // A note holding lectures (## L1, ## L2 …) is a module: one lesson by default (its class's unit
   // has it as one lesson too), or split into a unit of a lesson per lecture plus a unit test.
@@ -1515,7 +1519,7 @@ async function viewNote(name) {
   } }, section === UNIT ? "Make unit" : "Make lesson");
   label();
 
-  const panel = note.units ? hubPanel(name, note.units) : h("div", { class: "make" },
+  const panel = note.units ? h("p", { class: "muted" }, "This hub doesn't list any units yet. Add headings like \"### Unit 1\" with lecture notes linked under them.") : h("div", { class: "make" },
     h("div", { class: "make-cover" }, h("h2", {}, "What should this lesson cover?"), sectionList),
     h("div", { class: "make-side sheet" },
       h("label", { class: "field" }, h("span", {}, "Make"), make),
@@ -1548,118 +1552,15 @@ async function viewNote(name) {
     document.addEventListener("jobs", draw);
     draw();
   }
-  const meta = note.meta || {};
+  const meta = note.meta || {}, hub = hubOfNote(name);
   setMain(h("section", { class: "page note-view" },
-    strip([meta.course || meta.certification ? String(meta.course || meta.certification) : null, note.name],
-      h("a", { class: "btn small", href: note.obsidian_url }, "Open in Obsidian", icon("external-link")), note.name),
-    head(note.name, note.units ? "A course hub. Pick units and lessons to make from it." : [n ? `${n} lectures in this note.` : "", existing.length ? `${existing.length} lesson${existing.length > 1 ? "s" : ""} already made from it.` : "Turn it into a lesson you watch, work through, then recall."].filter(Boolean).join(" ")),
+    strip([hub && hub !== name ? [hub, hubHref(hub)] : meta.course || meta.certification ? String(meta.course || meta.certification) : null, note.name],
+      h("a", { class: "btn small in-obsidian", href: note.obsidian_url, "aria-label": "Open in Obsidian", title: "Open in Obsidian" }, h("span", {}, "Open in Obsidian"), icon("external-link")), note.name),
+    head(note.name, note.units ? "A course hub." : [n ? `${n} lectures in this note.` : "", existing.length ? `${existing.length} lesson${existing.length > 1 ? "s" : ""} already made from it.` : "Turn it into a lesson you watch, work through, then recall."].filter(Boolean).join(" ")),
     existing.length ? h("div", { class: "plates" }, existing.map(lessonCard)) : null,
-    panel));
+    panel, hub === name ? restOfCourse(name, [], []).at(-1) : null));
   const running = state.jobs.find((j) => j.kind === "lesson" && j.note === name && j.status === "running");
   if (running) showJob(running.id);
-}
-
-// A hub lists units; making one builds a lesson per lecture plus a unit test.
-// A class's lessons to pick from: every unit with every lesson under it (a class with no units is
-// one flat list). Tick a unit for all its lessons, or just the lessons you want; one "what to make"
-// and one Make cover the whole pick. Each unit's lessons are made in that unit's plan (reused).
-function hubPanel(hub, units) {
-  if (!units.length) return h("div", {}, h("p", { class: "muted" }, "This hub doesn't list any units (headings like \"### Unit 1\" with lecture notes under them)."));
-  const panel = h("div", { class: "hub" }, loadingView("Reading the hub"));
-  const flat = units.length === 1 && units[0].flat;
-  const titleOf = (u) => `${hub} · ${u.title}`;
-  Promise.all(units.map((u) => {
-    const plan = state.plans.find((p) => p.title === titleOf(u));
-    return plan ? api(`/api/plans/${plan.id}`).catch(() => null) : null;
-  })).then((plans) => {
-    const picked = new Set(); // "unit index:lesson index"
-    const boxes = []; // every lesson box, with its unit
-    const make = makeSelect();
-    const narr = narratorSelect();
-    const go = h("button", { class: "btn primary", onclick: () => submit() });
-    const groups = units.map((u, ui) => {
-      const plan = plans[ui];
-      const status = new Map((plan?.lessons || []).map((l) => [`${l.note}\u0000${l.section}`, l]));
-      const mine = [];
-      const rows = u.lessons.map((l, li) => {
-        const made = status.get(`${l.note}\u0000${l.section}`);
-        const label = l.section || l.note;
-        if (made?.status === "ready") {
-          return h("a", { class: "section-opt lvl3 made", href: `#/lesson/${made.lesson_id}` },
-            h("span", { class: "made-mark" }, icon("check")), h("span", {}, label), h("span", { class: "muted small" }, "Made · open"));
-        }
-        if (made?.status === "generating") return h("div", { class: "section-opt lvl3" }, h("span", {}, ""), h("span", {}, label), h("span", { class: "muted small" }, "Being made…"));
-        const box = h("input", { type: "checkbox", onchange: () => { box.checked ? picked.add(`${ui}:${li}`) : picked.delete(`${ui}:${li}`); paint(); } });
-        box.dataset.key = `${ui}:${li}`;
-        mine.push(box); boxes.push(box);
-        return h("label", { class: "section-opt lvl3" }, box, h("span", {}, label), h("span", { class: "muted small" }, made?.status === "error" ? "Failed last time" : ""));
-      });
-      if (flat) return { rows, mine };
-      const all = h("input", { type: "checkbox", disabled: !mine.length, "aria-label": `All of ${u.title}`, onchange: () => {
-        mine.forEach((b) => { b.checked = all.checked; all.checked ? picked.add(b.dataset.key) : picked.delete(b.dataset.key); }); paint();
-      } });
-      const done = u.lessons.length - mine.length;
-      const list = h("div", { class: "unit-lessons" }, rows);
-      const setOpen = (open) => { list.hidden = !open; fold.setAttribute("aria-expanded", String(open)); };
-      const fold = h("button", { class: "unit-fold", "aria-expanded": "true", "aria-label": `Show or hide the lessons of ${u.title}`, onclick: (e) => {
-        e.preventDefault(); e.stopPropagation(); setOpen(list.hidden);
-      }, html: iconHtml("chevron-down") });
-      // the whole header folds the unit, except its checkbox (which picks every lesson in it)
-      const head = h("div", { class: "unit-head", onclick: (e) => { if (!e.target.closest("input")) setOpen(list.hidden); } },
-        h("span", { class: "unit-pick" }, all, h("strong", {}, u.title)),
-        h("span", { class: "muted small" }, `${u.lessons.length} lesson${u.lessons.length === 1 ? "" : "s"}${done ? ` · ${done} made` : ""}`), fold);
-      return { el: h("div", { class: "unit-group" }, head, list), all, mine, setOpen };
-    });
-    const everything = h("input", { type: "checkbox", onchange: () => {
-      boxes.forEach((b) => { b.checked = everything.checked; everything.checked ? picked.add(b.dataset.key) : picked.delete(b.dataset.key); }); paint();
-    } });
-    function paint() {
-      everything.checked = boxes.length > 0 && picked.size === boxes.length;
-      everything.indeterminate = picked.size > 0 && picked.size < boxes.length;
-      for (const g of groups) {
-        if (!g.all) continue;
-        const n = g.mine.filter((b) => b.checked).length;
-        g.all.checked = n > 0 && n === g.mine.length; g.all.indeterminate = n > 0 && n < g.mine.length;
-      }
-      const unitsPicked = new Set([...picked].map((k) => k.split(":")[0])).size;
-      go.disabled = !picked.size;
-      go.textContent = !picked.size ? "Make selected" : `Make ${picked.size} lesson${picked.size > 1 ? "s" : ""}${unitsPicked > 1 ? ` in ${unitsPicked} units` : ""}`;
-    }
-    async function submit() {
-      go.disabled = true;
-      const byUnit = new Map();
-      for (const k of picked) { const [ui, li] = k.split(":").map(Number); if (!byUnit.has(ui)) byUnit.set(ui, []); byUnit.get(ui).push(units[ui].lessons[li]); }
-      const ids = [];
-      try {
-        for (const [ui, want] of byUnit) {
-          const u = units[ui];
-          const { plan: id } = await api("/api/units", { method: "POST", body: { note: hub, unit: u.title, make: make.value, video: make.value !== "questions", generate: false } });
-          const plan = await api(`/api/plans/${id}`);
-          const keys = plan.lessons.filter((l) => want.some((w) => w.note === l.note && w.section === l.section)).map((l) => l.key);
-          await api(`/api/plans/${id}/make`, { method: "POST", body: { keys, make: make.value, narrator: narr?.value || "" } });
-          ids.push(id);
-        }
-        await loadPlans(); watchJobs();
-        if (ids.length === 1) location.hash = `#/plan/${ids[0]}`;
-        else { toast(`Making ${picked.size} lessons in ${ids.length} units. Each unit is in the sidebar.`, 4000); viewNote(hub); }
-      } catch (e) { toast(e.message); paint(); }
-    }
-    paint();
-    panel.replaceChildren(...[
-      h("h2", {}, flat ? "Which lessons?" : "Which units and lessons?"),
-      h("p", { class: "muted small" }, flat ? "This class has no units, so every lesson is listed. Pick the ones to make, or all of them."
-        : "Tick a unit for all of its lessons, or open it and pick just the lessons you want. Making all of a unit's remaining lessons also writes its unit test."),
-      boxes.length || !flat ? h("div", { class: "row gap pick-row" },
-        boxes.length ? h("label", { class: "pick-all" }, everything, h("span", {}, `Select all ${boxes.length}${flat ? "" : " in every unit"}`)) : null,
-        flat ? null : h("button", { class: "btn ghost small", onclick: (e) => {
-          const open = e.target.textContent === "Expand all";
-          groups.forEach((g) => g.setOpen(open)); e.target.textContent = open ? "Collapse all" : "Expand all";
-        } }, "Collapse all")) : null,
-      flat ? h("div", { class: "sections" }, groups[0].rows) : h("div", { class: "unit-groups" }, groups.map((g) => g.el)),
-      boxes.length ? h("div", { class: "pick-bar sheet" }, go, make, narr) : h("p", { class: "muted small" }, "Every lesson here is made."),
-    ].filter(Boolean));
-  });
-  return panel;
 }
 
 // The VoiceStudio voice to render a new lesson's narration in (narration.py renders every line once
@@ -2062,7 +1963,7 @@ async function viewStudio(lesson) {
 async function viewLesson(id, phase, unit = null) {
   let lesson;
   try { lesson = await api(`/api/lessons/${id}`); }
-  catch (e) { return setMain(problem("That lesson didn't open", e.message, () => viewLesson(id, phase, unit))); }
+  catch (e) { return lost("That lesson didn't open", e, () => viewLesson(id, phase, unit)); }
   safeSet("last", id); // home picks up here
   if (lesson.youtube) return viewStudio(lesson);
   const meta = state.lessons.find((l) => l.id === id) || { done: [] };
@@ -2095,20 +1996,23 @@ async function viewLesson(id, phase, unit = null) {
   const chat = lessonChat(lesson, phase, body);
   const plan = unit && state.plans.find((p) => p.id === unit.planId);
   setMain(h("section", { class: `page lesson${meta.done.includes(phase) ? " revisit" : ""}` },
-    strip([unit ? [plan?.title || "The unit", `#/plan/${unit.planId}`]
-      : lesson.source_note ? [lesson.source_note + (lesson.source_section ? ` › ${lesson.source_section}` : ""), `#/note/${encodeURIComponent(lesson.source_note)}`] : null,
+    strip([...(plan ? planCrumbs(plan) : unit ? [["The unit", `#/plan/${unit.planId}`]] : hubOfNote(lesson.source_note) ? [[hubOfNote(lesson.source_note), hubHref(hubOfNote(lesson.source_note))]] : []),
+      unit ? null : lesson.source_note ? [lesson.source_note + (lesson.source_section ? ` › ${lesson.source_section}` : ""), `#/note/${encodeURIComponent(lesson.source_note)}`] : null,
       PHASES.find((p) => p.key === phase)?.label], [chat.button, menu, moreMenu(regen?.button, del)], lesson.title),
     head(lesson.title, lesson.summary, { figure: headFigure(id, meta), extra: [narrationBadge(lesson), downloads] }),
     tabs, body, chat.panel));
 
   const next = (p) => () => markDone(id, phase).then(() => { location.hash = `#/lesson/${id}/${p}${tail}`; });
-  // the lecture's last phase closes its unit session and goes on to the next one
+  // the lecture's last phase closes its unit session and goes on to the next one that's ready, or back
+  // to the unit when there isn't one
   const finish = unit ? async () => {
     await api(`/api/plans/${unit.planId}/sessions/${unit.sid}/done`, { method: "POST", body: { done: true } }).catch(() => {});
-    location.hash = `#/plan/${unit.planId}`;
+    const now = await api(`/api/plans/${unit.planId}`).catch(() => null), at = now?.sessions.findIndex((s) => s.id === unit.sid) ?? -1;
+    const after = at < 0 ? null : [...now.sessions.slice(at + 1), ...now.sessions.slice(0, at)].find((s) => s.status !== "done" && s.phase === "learn" && s.lessons.every((k) => now.lessons.find((l) => l.key === k)?.status === "ready"));
+    location.hash = after ? `#/session/${unit.planId}/${after.id}` : now ? planHref(now) : `#/plan/${unit.planId}`;
   } : null;
   if (phase === "guided") cleanup = runGuided(lesson, body, next("practice"));
-  else if (phase === "practice") cleanup = runPractice(body, { lesson, onDone: finish, doneLabel: "Next lecture" });
+  else if (phase === "practice") cleanup = runPractice(body, { lesson, onDone: finish, doneLabel: "Go on" });
   else if (noVideo) cleanup = makeVideoPanel(lesson, body, `#/lesson/${id}/guided${tail}`, () => viewLesson(id, "visualize", unit));
   else if (lesson.video) {
     await mathReady(); // equations are drawn by MathJax; build the video once it can typeset
@@ -2811,27 +2715,27 @@ const PHASE_INFO = {
   debrief: { label: "Debrief", blurb: "Go over what the practice exam showed and redo the weak spots." },
 };
 
-const UNIT_LEARN = { label: "Lecture", blurb: "Watch the lecture, work the guided problems, then answer the practice questions." };
+// the same steps in a unit, which has lectures and its own test rather than an exam to practice for
+const UNIT_INFO = { ...PHASE_INFO,
+  learn: { label: "Lecture", blurb: "Watch the lecture, work the guided problems, then answer the practice questions." },
+  exam: { label: "Unit test", blurb: "Timed, with questions from every lecture in the unit." },
+  debrief: { label: "Debrief", blurb: "Go over what the unit test showed and redo the weak spots." },
+};
+const phaseInfo = (phase, plan) => (plan?.kind === "unit" ? UNIT_INFO : PHASE_INFO)[phase] || {};
 
 async function loadPlans() {
   try { state.plans = await api("/api/plans"); } catch { state.plans = []; }
-  document.getElementById("tab-plans").hidden = !state.plans.length;
-  inkTab();
-  if (state.tab === "plans" && !state.plans.length) setTab("lessons", false);
-  // the plans tab was the one open last time: it can only show once the plans have loaded
-  else if (state.plans.length && state.tab !== "plans" && safeGet("side.tab") === "plans" && !/^#\/(lesson|note)\//.test(location.hash)) setTab("plans", false);
-  renderPlanList();
+  renderSide();
 }
 
-function renderPlanList() {
-  const shown = state.plans.filter((p) => !state.filter || p.title.toLowerCase().includes(state.filter));
-  document.getElementById("plan-list").replaceChildren(...(shown.length ? shown.map((p) =>
-    h("a", { class: "lesson-link", href: `#/plan/${p.id}`, title: p.title },
-      h("span", { class: "truncate" }, p.title),
-      p.overdue ? h("span", { class: "badge" }, `${p.overdue} late`)
-        : p.exam_days != null && p.exam_days >= 0 ? h("span", { class: "muted small" }, p.exam_days === 0 ? "today" : `${p.exam_days}d`) : null))
-    : [h("p", { class: "muted small pad" }, "No plans match.")]));
-  markActive();
+// Plans under the courses they belong to, in the vault's order; ones with no course come last. `whole`
+// is the one plan of a course without units. `all`: courses with nothing made yet too.
+function byCourse(plans, all = false) {
+  const groups = new Map((state.tree || []).filter((g) => g.hub).map((g) => [g.hub, { hub: g.hub, whole: null, plans: [] }]));
+  groups.set("", { hub: "", whole: null, plans: [] });
+  for (const p of plans) { const hub = hubOf(p), g = groups.get(hub); if (wholeCourse(p, hub)) g.whole = p; else g.plans.push(p); }
+  for (const g of groups.values()) g.plans.sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true }));
+  return [...groups.values()].filter((g) => g.whole || g.plans.length || all && g.hub);
 }
 
 const fmtDay = (iso) => new Date(iso).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
@@ -2839,12 +2743,13 @@ const fmtTime = (iso) => new Date(iso).toLocaleTimeString(undefined, { hour: "nu
 
 // One session as a row: when, what, where it stands. `figure` is its lesson's trace, for a lecture.
 function sessionRow(s, planId, showPlan = false, figure = null) {
+  const plan = state.plans.find((p) => p.id === planId), kind = phaseInfo(s.phase, plan).label || s.phase, title = showPlan ? s.title : brief(s.title, plan && hubOf(plan));
   const label = s.status === "done" ? "Done" : s.status === "overdue" ? "Missed" : s.status === "today" ? "Today" : "";
   return h("a", { class: `session-row st-${s.status} ph-${s.phase}`, href: `#/session/${planId}/${s.id}` },
     h("span", { class: "s-node", "aria-hidden": "true" }, s.status === "done" ? icon("check") : null),
     figure || h("span", { class: "s-kind", "aria-hidden": "true" }, s.phase === "learn" && !showPlan ? h("i", {}) : icon({ learn: "play", reps: "rotate-ccw", exam: "clock", debrief: "list" }[s.phase] || "file-text")),
-    h("span", { class: "s-title" }, h("strong", {}, s.title),
-      h("span", { class: "muted small" }, [showPlan ? s.plan_title : "", PHASE_INFO[s.phase]?.label || s.phase, s.minutes ? `${s.minutes} min` : ""].filter(Boolean).join(", "))),
+    h("span", { class: "s-title" }, h("strong", {}, title),
+      h("span", { class: "muted small" }, [showPlan ? s.plan_title : "", kind === title ? "" : kind, s.minutes ? `${s.minutes} min` : ""].filter(Boolean).join(", "))),
     s.start ? h("span", { class: "s-time" }, s.source === "calendar" ? h("span", { class: "s-cal", title: "Time comes from your calendar" }, icon("calendar")) : null, fmtTime(s.start)) : null,
     label ? h("span", { class: "s-status" }, label) : null);
 }
@@ -2852,19 +2757,286 @@ function sessionRow(s, planId, showPlan = false, figure = null) {
 // The next session to do in a plan: anything scheduled first (they're in time order).
 const nextSession = (plan) => plan.sessions.find((s) => ["today", "overdue", "upcoming"].includes(s.status)) || plan.sessions.find((s) => s.status !== "done");
 
-const picks = new Map(); // plan id -> the lessons ticked to make, kept while the page refreshes itself
+const routeWrap = (stops) => h("div", { class: "route-wrap" }, h("i", { class: "route-line", "aria-hidden": "true" }), h("i", { class: "route-ink", "aria-hidden": "true" }), h("ol", { class: "route" }, stops));
+const lessonTrace = (l, opts) => traceSvg(l.lesson_id, traceOf(state.lessons.find((x) => x.id === l.lesson_id) || { done: l.done }), opts);
+
+// A plan's sessions as stops on its route, under the day each is booked for. A lecture's shows its lesson's figure.
+function sessionStops(plan, next) {
+  const byKey = new Map(plan.lessons.map((l) => [l.key, l]));
+  let day = "";
+  return plan.sessions.flatMap((s) => {
+    const l = s.phase === "learn" && s.lessons.length === 1 ? byKey.get(s.lessons[0]) : null;
+    const on = s.start ? fmtDay(s.start) : "", first = on && on !== day;
+    day = on;
+    return [first ? h("li", { class: "route-day" }, on) : null, h("li", { class: s === next ? "is-next" : "", "data-reveal": "" },
+      sessionRow(s, plan.id, false, l?.lesson_id ? lessonTrace(l, { next: s === next, cls: "s-trace" }) : null))];
+  });
+}
+
+// cards due from the lessons that have been started, the same count Review and Home give
+function dueIn(lessons) {
+  const met = new Set(lessons.map((l) => l.lesson_id).filter(Boolean));
+  return state.lessons.reduce((a, l) => a + (met.has(l.id) && isStarted(l) ? l.srs?.due || 0 : 0), 0);
+}
+
+// ---- A course: its hub note, read as one long plan. The same page as a unit's, one level up: a route
+// with a stop per unit, then every lecture in the course to open or to make. A class with no units is
+// one flat list, so its route is its sessions.
+const grown = new Set(); // courses whose units were brought up to date with their hubs this visit
+
+// What a course holds outside its units: lessons made from a note on its own, and notes no unit lists.
+function restOfCourse(name, units, plans) {
+  const inUnits = new Set(plans.flatMap((p) => p.lessons.map((l) => l.lesson_id))), listed = new Set(units.flatMap((u) => u.lessons.map((l) => l.note)));
+  const lessons = state.lessons.filter((l) => !l.youtube && !l.short_of && !inUnits.has(l.id) && hubOfNote(l.source_note) === name);
+  const notes = (state.tree.find((g) => g.hub === name)?.notes || []).filter((n) => !listed.has(n.name));
+  return [
+    lessons.length ? h("section", { class: "course-rest" }, h("h2", {}, "Lessons outside the units"), h("ul", { class: "shelf-list" }, lessons.map((l) => h("li", {}, h("a", { href: `#/lesson/${l.id}`, title: l.summary }, traceSvg(l.id, traceOf(l)), h("span", { class: "truncate" }, l.title)))))) : null,
+    notes.length ? h("section", { class: "course-rest" }, h("h2", {}, units.length ? "Other notes in this course" : "Notes in this course"), h("ul", { class: "shelf-list" }, notes.map((n) => h("li", {}, h("a", { href: hubHref(n.name), title: n.name }, h("span", { class: "truncate" }, brief(n.name, name))))))) : null,
+  ];
+}
+
+// A unit nothing has been made for yet: its lectures, to pick what to make. Once something is, the
+// unit has its own page (viewPlan) and this address leads there.
+async function viewUnit(hub, ui) {
+  const here = location.hash;
+  if (shownHash !== here) setMain(loadingView("Opening the unit"));
+  let note;
+  try { note = await api(`/api/vault/note?name=${encodeURIComponent(hub)}`); }
+  catch (e) { return lost("That unit didn't open", e, () => viewUnit(hub, ui)); }
+  if (location.hash !== here) return;
+  shownHash = null;
+  const u = note.units?.[ui];
+  if (!u || u.flat) return location.replace(hubHref(hub));
+  const plan = state.plans.find((p) => p.title === `${hub} · ${u.title}`);
+  if (plan) return location.replace(`#/plan/${plan.id}`);
+  const rows = u.lessons.map((l) => ({ ...l, key: "", status: "pending", done: [] }));
+  const picker = coursePicker(hub, [u], [rows], () => { if (location.hash === here) viewUnit(hub, ui); }, `unit:${hub}:${ui}`);
+  setMain(h("section", { class: "page plan-view" },
+    strip([[hub, hubHref(hub)], "Unit"], [], u.title),
+    head(u.title, "Nothing is made for this unit yet. Pick the lectures to turn into lessons; when all of them are made, engram writes the unit test too.", { extra: facts([rows.length, `lecture${rows.length === 1 ? "" : "s"}`]) }),
+    h("section", { class: "plan-list-section" }, h("div", { class: "section-head" }, h("h2", {}, "Lessons"), picker.bar), h("div", { class: "plan-lessons" }, rows.map((l) => planLessonRow(l, null, "", picker))))));
+}
+
+async function viewCourse(name, note) {
+  const here = `#/note/${name}`, at = () => decodeURIComponent(location.hash) === here;
+  const units = note.units, flat = units.length === 1 && units[0].flat;
+  if (!flat) hasUnits.add(name);
+  const titleOf = (u) => `${name} · ${u.title}`;
+  const readPlans = () => Promise.all(units.map((u) => {
+    const known = state.plans.find((p) => p.title === titleOf(u));
+    return known ? api(`/api/plans/${known.id}`).catch(() => null) : null;
+  }));
+  const plans = await readPlans();
+  if (!at()) return;
+  // a unit made before its hub listed some of its lectures gains them, so its page has them too
+  const short = units.filter((u, ui) => plans[ui] && u.lessons.some((l) => !plans[ui].lessons.some((x) => x.note === l.note && x.section === l.section)));
+  if (short.length && !grown.has(name)) {
+    grown.add(name);
+    await Promise.all(short.map((u) => api("/api/units", { method: "POST", body: { note: name, unit: u.title, generate: false } }).catch(() => null)));
+    await loadPlans();
+    return at() ? viewCourse(name, note) : undefined;
+  }
+  cleanup();
+  // each lecture the hub lists: its lesson in the unit's plan, or a stand-in until there is one
+  const rows = units.map((u, ui) => {
+    const made = new Map((plans[ui]?.lessons || []).map((l) => [`${l.note}\u0000${l.section}`, l]));
+    return u.lessons.map((l) => made.get(`${l.note}\u0000${l.section}`) || { ...l, key: "", status: "pending", done: [] });
+  });
+  const all = rows.flat(), have = plans.filter(Boolean);
+  const live = have.some((p) => p.building || p.regen);
+
+  // what's being made anywhere in the course, each with its own panel, the same number the sidebar shows
+  const making = h("div", { class: "course-making" });
+  const jobFor = (p) => state.jobs.find((j) => j.plan === p.id && j.status === "running" && ["regen", "unit", "plan", "plan-lesson", "test"].includes(j.kind))
+    || (p.building || p.regen ? { id: `plan-${p.id}`, kind: p.regen ? "regen" : "plan", stage: p.regen?.stage || "", progress: (p.regen ? p.regen.overall : p.progress) ?? 0, plan: p.id } : null);
+  function paintMaking() {
+    const hosts = have.map((p) => {
+      const j = jobFor(p);
+      if (!j) return null;
+      if (!makings.has(p.id)) makings.set(p.id, h("div", { class: "plan-making" }));
+      const host = makings.get(p.id), unit = flat ? "" : units[plans.indexOf(p)].title;
+      if (j.kind === "regen") regenPanel(host, p, p.regen, j, unit);
+      else paintJob(host, j, `${j.kind === "test" ? "Writing the unit test" : "Making lessons"}${unit ? `: ${unit}` : ""}`, "Lessons open as soon as each is ready. This page refreshes on its own.");
+      return host;
+    }).filter(Boolean);
+    if (hosts.length !== making.children.length || hosts.some((x, i) => making.children[i] !== x)) making.replaceChildren(...hosts);
+    return hosts.length > 0;
+  }
+  let busy = paintMaking(), fetching = false;
+  const redraw = async () => { await loadLessons(); if (at()) viewCourse(name, note); };
+  const onJobs = async () => {
+    if (!making.isConnected) return;
+    const has = paintMaking(), look = has || busy;
+    busy = has;
+    if (!look || fetching) return;
+    fetching = true;
+    try { if (JSON.stringify(await readPlans()) !== JSON.stringify(plans) && at()) await redraw(); } catch {} finally { fetching = false; }
+  };
+  document.addEventListener("jobs", onJobs);
+  const poll = live ? setInterval(() => { if (!state.jobs.some((j) => j.status === "running")) watchJobs(); }, 5000) : 0; // the command line's builds have no job to follow
+  const stop = () => { document.removeEventListener("jobs", onJobs); clearInterval(poll); };
+
+  // The next thing to do: what's booked soonest, else the first session, in course order, whose lessons exist.
+  const ready = (p, s) => s.lessons.length > 0 && s.lessons.every((k) => p.lessons.find((l) => l.key === k)?.status === "ready");
+  const booked = have.flatMap((p) => p.sessions.filter((s) => s.start && ["today", "overdue", "upcoming"].includes(s.status)).map((s) => ({ p, s })))
+    .sort((a, b) => new Date(a.s.start) - new Date(b.s.start))[0];
+  let next = booked || null;
+  for (const p of next ? [] : have) { const s = p.sessions.find((x) => x.status !== "done" && ready(p, x)); if (s) { next = { p, s }; break; } }
+
+  const sessions = have.flatMap((p) => p.sessions), doneN = sessions.filter((s) => s.status === "done").length;
+  const isDone = (p) => !!p && p.sessions.length > 0 && p.sessions.every((s) => s.status === "done");
+  const readyN = all.filter((l) => l.status === "ready").length, cardsDue = dueIn(all);
+  const seen = have.map((p) => p.cards).filter((c) => c.accuracy != null && c.reviews), reviews = seen.reduce((a, c) => a + c.reviews, 0);
+  const right = reviews ? seen.reduce((a, c) => a + c.accuracy * c.reviews, 0) / reviews : null;
+
+  const picker = coursePicker(name, units, rows, () => { if (at()) redraw(); });
+  const toMake = (l) => l.status !== "ready";
+  const groups = units.map((u, ui) => !flat && !rows[ui].some(toMake) ? null : h("section", { class: "course-unit", "aria-label": u.title },
+    flat ? null : h("div", { class: "course-unit-head" }, picker.unitBox(ui),
+      h("h3", {}, plans[ui] ? h("a", { href: `#/plan/${plans[ui].id}` }, u.title) : u.title),
+      h("span", { class: "muted small" }, `${rows[ui].filter((l) => l.status === "ready").length} of ${rows[ui].length} ready`)),
+    h("div", { class: "plan-lessons" }, rows[ui].filter((l) => flat || toMake(l)).map((l) => planLessonRow(l, l.key ? plans[ui].regen : null, l.key ? plans[ui].id : "", picker)))));
+
+  const stops = flat ? (plans[0] ? sessionStops(plans[0], next?.s) : null)
+    : units.map((u, ui) => h("li", { class: plans[ui] && plans[ui] === next?.p ? "is-next" : "", "data-reveal": "" }, unitStop(u, rows[ui], plans[ui], isDone(plans[ui]), `#/unit/${encodeURIComponent(name)}/${ui + 1}`)));
+  // a course that is one plan has that plan's tools here; a course with units keeps them on each unit
+  const tools = flat && plans[0] ? planTools(plans[0], () => { if (at()) redraw(); }) : null;
+  const own = new Set(units.map(titleOf)), others = state.plans.filter((p) => hubOf(p) === name && !own.has(p.title));
+  const title = note.body?.match(/^#\s+(.+)$/m)?.[1].trim() || name;
+  setMain(h("section", { class: "page plan-view course-view" },
+    strip([name, "Course"], [h("a", { class: "btn small in-obsidian", href: note.obsidian_url, "aria-label": "Open in Obsidian", title: "Open in Obsidian" }, h("span", {}, "Open in Obsidian"), icon("external-link")), tools?.share?.menu, tools?.more], title),
+    head(title, "", { extra: [
+      facts(flat ? null : [`${plans.filter(isDone).length} of ${units.length}`, "units done"], sessions.length ? [`${doneN} of ${sessions.length}`, "sessions done"] : null,
+        [`${readyN} of ${all.length}`, "lessons ready"], right == null ? null : [`${Math.round(right * 100)}%`, "right in review"], cardsDue ? [cardsDue, `card${cardsDue === 1 ? "" : "s"} due`] : null),
+      next || tools?.writeTest || tools?.stopBtn ? h("div", { class: "row gap" }, next ? h("a", { class: "btn primary", href: `#/session/${next.p.id}/${next.s.id}` },
+        h("span", { class: "truncate" }, `${doneN ? "Next" : "Start"}: ${next.s.phase === "learn" || flat ? brief(next.s.title, name) : `${next.s.title}, ${units[plans.indexOf(next.p)].title}`}`), icon("arrow-right")) : null, tools?.writeTest, tools?.stopBtn) : null,
+      tools?.share?.downloads] }),
+    making,
+    stops ? routeWrap(stops) : null,
+    others.length ? h("section", { class: "course-others" }, h("h2", {}, "Other plans for this course"), h("div", { class: "wait-list" }, others.map((p) => h("a", { class: "wait-row", href: planHref(p) },
+      h("span", { class: "wait-mark" }, icon(p.kind === "exam" ? "clock" : "list")), h("span", { class: "wait-text" }, h("strong", {}, unitName(p)),
+        h("span", { class: "muted small" }, [p.exam_days == null ? "" : p.exam_days < 0 ? "Past" : p.exam_days === 0 ? "Exam today" : `Exam in ${p.exam_days} day${p.exam_days === 1 ? "" : "s"}`, `${p.done} of ${p.sessions} sessions done`].filter(Boolean).join(", "))),
+      icon("arrow-right", "go"))))) : null,
+    flat ? h("section", { class: "plan-list-section" }, h("div", { class: "section-head" }, h("h2", {}, "Lessons in this course"), picker.bar), groups)
+      : picker.bar ? h("details", { class: "course-make", open: !!picks.get(`course:${name}`)?.size }, h("summary", {}, h("span", {}, "Make lessons for several units at once"), icon("chevron-down", "chev")),
+        h("p", { class: "muted small" }, "Making the last of a unit's lessons also writes its unit test."), picker.bar, groups) : null,
+    restOfCourse(name, units, have)));
+  const off = inkRoute(main.querySelector(".route-wrap"));
+  cleanup = () => { stop(); off(); };
+}
+
+// A unit as one stop on its course's route: where it stands, and a figure for each of its lectures. One
+// that isn't set up yet goes down the page to its lectures.
+function unitStop(u, lessons, plan, done, unmade) {
+  const readyN = lessons.filter((l) => l.status === "ready").length, late = plan ? plan.sessions.filter((s) => s.status === "overdue").length : 0;
+  const sessionsDone = plan ? plan.sessions.filter((s) => s.status === "done").length : 0;
+  const label = done ? "Done" : plan?.building || plan?.regen ? "Being made" : late ? `${late} missed` : "";
+  const inside = [h("span", { class: "s-node", "aria-hidden": "true" }, done ? icon("check") : null),
+    h("span", { class: "s-title" }, h("strong", {}, u.title),
+      h("span", { class: "muted small" }, [`${lessons.length} lecture${lessons.length === 1 ? "" : "s"}`, readyN ? `${readyN} ready` : "none made yet", sessionsDone && !done ? `${sessionsDone} of ${plan.sessions.length} sessions done` : ""].filter(Boolean).join(", "))),
+    h("span", { class: "u-figs", "aria-hidden": "true" }, lessons.map((l) => (l.lesson_id ? lessonTrace(l, { cls: "s-trace" }) : h("i", {})))),
+    label ? h("span", { class: "s-status" }, label) : null];
+  const cls = `session-row unit-stop${done ? " st-done" : late ? " st-overdue" : ""}`;
+  return h("a", { class: cls, href: plan ? `#/plan/${plan.id}` : unmade }, inside);
+}
+
+// Pick lectures anywhere in the course and make them in one go, each in its own unit's plan (set up if it isn't yet).
+function coursePicker(hub, units, rows, redraw, key = `course:${hub}`) {
+  const idOf = (l) => `${l.note}\u0000${l.section}`;
+  const open = rows.map((ls) => ls.filter((l) => l.status === "pending" || l.status === "error")), every = open.flat();
+  const picked = new Set(every.map(idOf).filter((k) => picks.get(key)?.has(k)));
+  picks.set(key, picked);
+  const boxes = new Map(), unitBoxes = [];
+  const tick = (ls, on) => { for (const l of ls) { const k = idOf(l); on ? picked.add(k) : picked.delete(k); const b = boxes.get(k); if (b) b.checked = on; } paint(); };
+  const all = h("input", { type: "checkbox", onchange: () => tick(every, all.checked) });
+  const make = makeSelect(), narr = narratorSelect();
+  const go = h("button", { class: "btn primary small", onclick: async () => {
+    go.disabled = true;
+    const n = picked.size;
+    let made = 0;
+    try {
+      for (const [ui, u] of units.entries()) {
+        const want = open[ui].filter((l) => picked.has(idOf(l)));
+        if (!want.length) continue;
+        const { plan: id } = await api("/api/units", { method: "POST", body: { note: hub, unit: u.title, make: make.value, video: make.value !== "questions", generate: false } });
+        const plan = await api(`/api/plans/${id}`), ids = new Set(want.map(idOf));
+        await api(`/api/plans/${id}/make`, { method: "POST", body: { keys: plan.lessons.filter((l) => ids.has(idOf(l))).map((l) => l.key), make: make.value, narrator: narr?.value || "" } });
+        for (const k of ids) picked.delete(k);
+        made += want.length;
+      }
+      toast(`Making ${n} lesson${n === 1 ? "" : "s"}.`);
+    } catch (e) { toast(made ? `${made} of ${n} started. ${e.message}` : e.message, 6000); }
+    await loadPlans(); await watchJobs();
+    redraw();
+  } });
+  function mark(box, ls) {
+    const n = ls.filter((l) => picked.has(idOf(l))).length;
+    box.checked = n > 0 && n === ls.length; box.indeterminate = n > 0 && n < ls.length;
+  }
+  function paint() {
+    mark(all, every);
+    unitBoxes.forEach((b, i) => b && mark(b, open[i]));
+    go.disabled = !picked.size;
+    go.textContent = picked.size ? `Make ${picked.size} lesson${picked.size > 1 ? "s" : ""}` : "Make selected";
+  }
+  const box = (l) => {
+    const k = idOf(l), b = h("input", { type: "checkbox", checked: picked.has(k), "aria-label": `Pick ${l.section || l.note}`, onchange: () => { b.checked ? picked.add(k) : picked.delete(k); paint(); } });
+    boxes.set(k, b);
+    return b;
+  };
+  const unitBox = (ui) => {
+    if (!open[ui].length) return h("span", { class: "unit-made", title: "Every lesson here is made or on its way" }, icon("check"));
+    const b = unitBoxes[ui] = h("input", { type: "checkbox", "aria-label": `Pick all of ${units[ui].title}`, onchange: () => tick(open[ui], b.checked) });
+    mark(b, open[ui]);
+    return b;
+  };
+  paint();
+  const bar = every.length ? h("div", { class: "lesson-picker" },
+    h("label", { class: "pick-all" }, all, h("span", {}, `Select all ${every.length} not made yet`)), make, narr, go) : null;
+  return { bar, box, unitBox };
+}
+
+// What can be done to a whole plan: export it, write its test, stop what's being made, make its videos again, delete it.
+function planTools(plan, redraw) {
+  const id = plan.id, unit = plan.kind === "unit", regen = plan.regen;
+  const share = unit ? exportControls(id, true, plan.lessons.length > 0 && plan.lessons.every((l) => l.lesson_id && l.has_video)) : null;
+  const testSession = unit ? plan.sessions.find((s) => s.phase === "exam") : null;
+  const writeTest = unit && testSession && !testSession.exam_id && !plan.building ? h("button", { class: "btn", onclick: async () => {
+    writeTest.disabled = true; writeTest.textContent = "Writing the unit test…";
+    try {
+      const { job } = await api(`/api/plans/${id}/exam`, { method: "POST" });
+      await waitJob(job, (t) => { writeTest.textContent = `Writing the unit test… ${t}s`; });
+      redraw();
+    } catch (e) { toast(e.message); writeTest.disabled = false; writeTest.textContent = "Retry writing the unit test"; }
+  } }, "Write the unit test") : null;
+  // stop: each lesson in progress stops at its next step (its saved work is kept for next time)
+  const stopBtn = plan.building ? h("button", { class: "btn", onclick: async () => {
+    stopBtn.disabled = true; stopBtn.textContent = "Stopping…";
+    try { await api(`/api/plans/${id}/stop`, { method: "POST" }); toast("Stopping: each lesson stops at its next step. Nothing made so far is lost."); }
+    catch (e) { toast(e.message); stopBtn.disabled = false; stopBtn.textContent = "Stop generating"; }
+  } }, "Stop generating") : null;
+
+  const del = h("button", { type: "button", onclick: async () => {
+    if (!await ask({ title: "Delete this plan?", body: `"${plan.title}" is removed. Its lessons and calendar events stay.`, yes: "Delete the plan", danger: true })) return;
+    await api(`/api/plans/${id}`, { method: "DELETE" }); await loadPlans(); wholeCourse(plan) ? redraw() : (location.hash = "#/");
+  } }, "Delete plan");
+  const remakeAll = !regen && !plan.building && plan.lessons.some((l) => l.status === "ready")
+    ? h("button", { type: "button", onclick: () => regenVideos(id, plan.lessons.filter((l) => l.status === "ready"), redraw) }, "Regenerate videos") : null;
+  return { share, more: moreMenu(remakeAll, del), writeTest, stopBtn };
+}
+
+const picks = new Map(); // plan id, or "course:" and its hub -> the lessons ticked to make, kept while the page refreshes itself
 const makings = new Map(); // plan id -> its progress panel's host, kept across those refreshes too
 async function viewPlan(id) {
   const here = `#/plan/${id}`;
   let plan;
-  try { plan = await api(`/api/plans/${id}`); } catch (e) { return setMain(problem("That unit didn't open", e.message, () => viewPlan(id))); }
+  try { plan = await api(`/api/plans/${id}`); } catch (e) { return lost("That unit didn't open", e, () => viewPlan(id)); }
   if (decodeURIComponent(location.hash) !== here) return;
+  if (wholeCourse(plan)) return location.replace(planHref(plan));
   cleanup();
   cleanup = () => {};
   const pending = plan.lessons.filter((l) => l.status !== "ready");
   const unit = plan.kind === "unit";
-  const share = unit ? exportControls(id, true, plan.lessons.length > 0 && plan.lessons.every((l) => l.lesson_id && l.has_video)) : null;
-  const testSession = unit ? plan.sessions.find((s) => s.phase === "exam") : null;
   const regen = plan.regen, live = plan.building || !!regen;
 
   // While lessons, the test or new videos are being made, this page and the sidebar show the same
@@ -2904,61 +3076,24 @@ async function viewPlan(id) {
   const poll = live && !planJob() ? setInterval(() => { if (!planJob()) watchJobs(); }, 5000) : 0;
   cleanup = () => { document.removeEventListener("jobs", onJobs); clearInterval(poll); };
 
-  const writeTest = unit && testSession && !testSession.exam_id && !plan.building ? h("button", { class: "btn", onclick: async () => {
-    writeTest.disabled = true; writeTest.textContent = "Writing the unit test…";
-    try {
-      const { job } = await api(`/api/plans/${id}/exam`, { method: "POST" });
-      await waitJob(job, (t) => { writeTest.textContent = `Writing the unit test… ${t}s`; });
-      if (location.hash === here) viewPlan(id);
-    } catch (e) { toast(e.message); writeTest.disabled = false; writeTest.textContent = "Retry writing the unit test"; }
-  } }, "Write the unit test") : null;
-  // stop: each lesson in progress stops at its next step (its saved work is kept for next time)
-  const stopBtn = plan.building ? h("button", { class: "btn", onclick: async () => {
-    stopBtn.disabled = true; stopBtn.textContent = "Stopping…";
-    try { await api(`/api/plans/${id}/stop`, { method: "POST" }); toast("Stopping: each lesson stops at its next step. Nothing made so far is lost."); }
-    catch (e) { toast(e.message); stopBtn.disabled = false; stopBtn.textContent = "Stop generating"; }
-  } }, "Stop generating") : null;
-
+  const { share, more, writeTest, stopBtn } = planTools(plan, () => { if (location.hash === here) viewPlan(id); });
   const picker = lessonPicker(plan);
-  const del = h("button", { type: "button", onclick: async () => {
-    if (!await ask({ title: "Delete this plan?", body: `"${plan.title}" is removed. Its lessons and calendar events stay.`, yes: "Delete the plan", danger: true })) return;
-    await api(`/api/plans/${id}`, { method: "DELETE" }); await loadPlans(); location.hash = "#/";
-  } }, "Delete plan");
-  const remakeAll = !regen && !plan.building && plan.lessons.some((l) => l.status === "ready")
-    ? h("button", { type: "button", onclick: () => regenVideos(id, plan.lessons.filter((l) => l.status === "ready")) }, "Regenerate videos") : null;
 
-  const byDay = new Map();
-  for (const s of plan.sessions) {
-    const key = s.start ? fmtDay(s.start) : "";
-    if (!byDay.has(key)) byDay.set(key, []);
-    byDay.get(key).push(s);
-  }
   const done = plan.sessions.filter((s) => s.status === "done").length;
   const c = plan.cards, next = nextSession(plan);
-  // cards due from lessons that have been started, the same count Review and Home give
-  const met = new Set(plan.lessons.map((l) => l.lesson_id).filter(Boolean));
-  const cardsDue = state.lessons.reduce((a, l) => a + (met.has(l.id) && isStarted(l) ? l.srs?.due || 0 : 0), 0);
-  // a lecture's session shows its lesson's figure
-  const byKey = new Map(plan.lessons.map((l) => [l.key, l]));
-  const figureFor = (s) => {
-    const l = s.phase === "learn" && s.lessons.length === 1 ? byKey.get(s.lessons[0]) : null;
-    return l?.lesson_id ? traceSvg(l.lesson_id, traceOf(state.lessons.find((x) => x.id === l.lesson_id) || { done: l.done }), { next: s === next, cls: "s-trace" }) : null;
-  };
+  const cardsDue = dueIn(plan.lessons);
   const exam = plan.exam ? `${plan.exam.title}${plan.exam.date ? `, ${fmtDay(plan.exam.date)} at ${fmtTime(plan.exam.date)}` : ""}${plan.exam.format ? `. ${plan.exam.format}` : ""}` : "";
-  const route = h("ol", { class: "route" }, [...byDay].flatMap(([day, rows]) => [
-    day ? h("li", { class: "route-day" }, day) : null,
-    ...rows.map((s) => h("li", { class: s === next ? "is-next" : "", "data-reveal": "" }, sessionRow(s, id, false, figureFor(s))))]));
   const days = plan.exam_days;
   setMain(h("section", { class: "page plan-view" },
-    strip([plan.course, unit ? "Unit" : plan.kind === "exam" ? "Study plan" : "Learning plan"], [share?.menu, moreMenu(remakeAll, del)], plan.title),
-    head(plan.title, exam, { extra: [
+    strip([planCrumbs(plan)[0], unit ? "Unit" : plan.kind === "exam" ? "Study plan" : "Learning plan"], [share?.menu, more], plan.title),
+    head(unitName(plan), exam, { extra: [
       facts(days == null ? null : days < 0 ? ["Past", "the exam"] : days === 0 ? ["Today", "is the exam", true] : [`${days} day${days === 1 ? "" : "s"}`, "until the exam", days <= 3],
         [`${done} of ${plan.sessions.length}`, "sessions done"], [`${plan.lessons.length - pending.length} of ${plan.lessons.length}`, "lessons ready"],
         c.accuracy == null ? null : [`${Math.round(c.accuracy * 100)}%`, "right in review"], cardsDue ? [cardsDue, `card${cardsDue === 1 ? "" : "s"} due`] : null),
-      h("div", { class: "row gap" }, next ? h("a", { class: "btn primary", href: `#/session/${id}/${next.id}` }, h("span", { class: "truncate" }, `${done ? "Next" : "Start"}: ${next.title}`), icon("arrow-right")) : null, writeTest, stopBtn),
+      h("div", { class: "row gap" }, next ? h("a", { class: "btn primary", href: `#/session/${id}/${next.id}` }, h("span", { class: "truncate" }, `${done ? "Next" : "Start"}: ${brief(next.title, hubOf(plan))}`), icon("arrow-right")) : null, writeTest, stopBtn),
       share?.downloads] }),
     making,
-    h("div", { class: "route-wrap" }, h("i", { class: "route-line", "aria-hidden": "true" }), h("i", { class: "route-ink", "aria-hidden": "true" }), route),
+    routeWrap(sessionStops(plan, next)),
     plan.secretary && plan.sessions.some((s) => s.source === "calendar") ? h("p", { class: "muted small with-icon" }, icon("calendar"), "Times follow your calendar: move a block there and it moves here.") : null,
     h("section", { class: "plan-list-section" },
       h("div", { class: "section-head" }, h("h2", {}, unit ? "Lectures in this unit" : "Lessons in this plan"), picker.bar),
@@ -2984,25 +3119,25 @@ function inkRoute(wrap) {
 }
 
 // New videos for a plan's lessons, made one at a time in order (each replaces its old video when done).
-async function regenVideos(planId, lessons) {
+async function regenVideos(planId, lessons, redraw = route) {
   const n = lessons.length;
   const what = n === 1 ? `the video for "${lessons[0].section || lessons[0].note}"` : `all ${n} videos, one at a time in order`;
   if (!await ask({ title: n === 1 ? "Make this video again?" : `Make ${n} videos again?`, body: `This remakes ${what}. Each new video is long and uses a lot of your Claude usage. Lessons keep their old video until the new one is ready.`, yes: "Regenerate" })) return;
   try {
     await api(`/api/plans/${planId}/regen-videos`, { method: "POST", body: { keys: lessons.map((l) => l.key) } });
     watchJobs();
-    viewPlan(planId);
+    redraw();
   } catch (e) { toast(e.message); }
 }
 
 // New videos for a unit. The percentage is the job's own, the one the sidebar shows; the words say
 // which lecture it's on.
-function regenPanel(host, plan, r, job) {
+function regenPanel(host, plan, r, job, unit = "") {
   const total = r?.order?.length || 0, k = total ? r.order.indexOf(r.current) : -1;
   const cur = r && plan.lessons.find((l) => l.key === r.current);
   const words = [total ? `${r.done.length} of ${total} done` : "", r?.skipped?.length ? `${r.skipped.length} skipped` : "",
     cur ? `lecture ${k + 1}, ${cur.section || cur.note}: ${r.stage || "starting"}` : ""].filter(Boolean).join(", ");
-  paintJob(host, job, "Making new videos", "Lectures keep their old video until the new one is ready, so you can keep going.", words || jobStage(job));
+  paintJob(host, job, `Making new videos${unit ? `: ${unit}` : ""}`, "Lectures keep their old video until the new one is ready, so you can keep going.", words || jobStage(job));
 }
 
 // Pick which of a unit's lessons to make (or all of them), and what to make them as.
@@ -3040,7 +3175,7 @@ function lessonPicker(plan) {
 }
 
 function planLessonRow(l, regen = null, planId = "", picker = null) {
-  const title = l.section || l.note;
+  const title = l.section || brief(l.note, hubOfNote(l.note));
   if (l.status !== "ready") {
     // not made yet: a box to pick it (the bar above the list makes what's picked)
     const pick = picker && l.status !== "generating";
@@ -3054,7 +3189,7 @@ function planLessonRow(l, regen = null, planId = "", picker = null) {
   const remake = planId && !regen ? h("button", { class: "icon-btn remake", title: "Make a new video for this lecture", "aria-label": `Make a new video for ${title}`,
     onclick: (e) => { e.preventDefault(); e.stopPropagation(); regenVideos(planId, [l]); }, html: iconHtml("refresh-cw") }) : null;
   const note = state === "done" ? "New video is in" : state === "skipped" ? "New video skipped, the old one stays" : state === "now" ? `${regen.stage || "Starting"}, ${regen.progress || 0}% of this video`
-    : state === "waiting" ? "New video coming" : l.last_error || (l.note !== title ? l.note : "");
+    : state === "waiting" ? "New video coming" : l.last_error || (l.section ? l.note : "");
   return h("a", { class: `plan-lesson${state ? ` regen-${state}` : ""}`, href: `#/lesson/${l.lesson_id}` },
     l.make === "youtube" ? h("span", { class: "yt-tag" }, "YouTube") : strokes(l.done),
     h("span", { class: "pl-text" }, h("span", { class: "truncate" }, title), note ? h("span", { class: "muted small truncate", title: note }, note) : null),
@@ -3063,7 +3198,7 @@ function planLessonRow(l, regen = null, planId = "", picker = null) {
 
 async function viewSession(planId, sid) {
   let plan;
-  try { plan = await api(`/api/plans/${planId}`); } catch (e) { return setMain(problem("That session didn't open", e.message, () => viewSession(planId, sid))); }
+  try { plan = await api(`/api/plans/${planId}`); } catch (e) { return lost("That session didn't open", e, () => viewSession(planId, sid)); }
   const s = plan.sessions.find((x) => x.id === sid);
   if (!s) return setMain(problem("That session isn't in this plan", "It may have been moved or removed.", () => { location.hash = `#/plan/${planId}`; }, "Open the plan"));
   const unit = plan.kind === "unit";
@@ -3078,15 +3213,15 @@ async function viewSession(planId, sid) {
       return;
     }
   }
-  const info = unit && s.phase === "learn" ? UNIT_LEARN : PHASE_INFO[s.phase] || {};
+  const info = phaseInfo(s.phase, plan), test = unit ? "unit test" : "practice exam";
   const markDoneBtn = h("button", { class: "btn small", onclick: async () => {
     await api(`/api/plans/${planId}/sessions/${sid}/done`, { method: "POST", body: { done: s.status !== "done" } });
     await loadPlans();
-    s.status === "done" ? viewSession(planId, sid) : (location.hash = `#/plan/${planId}`);
+    s.status === "done" ? viewSession(planId, sid) : (location.hash = planHref(plan));
   } }, s.status === "done" ? "Mark not done" : "Mark session done");
   const body = h("div", { class: "phase-body" });
   setMain(h("section", { class: "page session-view" },
-    strip([[plan.title, `#/plan/${planId}`], info.label || s.phase], markDoneBtn, s.title),
+    strip([...planCrumbs(plan), info.label || s.phase], markDoneBtn, s.title),
     head(s.title, info.blurb, { extra: h("p", { class: "facts" }, h("span", {}, s.start ? `${fmtDay(s.start)}, ${fmtTime(s.start)}${s.source === "calendar" ? ", from your calendar" : ""}` : "Not scheduled"), s.minutes ? h("span", {}, `${s.minutes} min`) : null) }),
     body));
   const here = location.hash;
@@ -3115,7 +3250,7 @@ async function viewSession(planId, sid) {
     if (!s.exam_id) body.replaceChildren(h("div", { class: "empty" }, h("p", {}, unit
       ? (plan.building ? "The unit test is still being written. Check back in a few minutes." : "The unit test isn't written yet. Write it from the unit page.")
       : "No practice exam is attached to this session yet. Run /study-plan again (or `engram.sh exam import`) to add one."),
-      unit ? h("a", { class: "btn", href: `#/plan/${planId}` }, "Back to the unit") : null));
+      unit ? h("a", { class: "btn", href: planHref(plan) }, "Back to the unit") : null));
     else {
       const rewatch = rewatchFast(plan.lessons.filter((l) => l.status === "ready"), "");
       const root = h("div", {});
@@ -3127,13 +3262,13 @@ async function viewSession(planId, sid) {
     const attempts = examSession ? await api(`/api/exams/${examSession.exam_id}/attempts`) : [];
     const index = plan.lesson_index || {};
     if (!attempts.length) {
-      body.replaceChildren(h("div", { class: "empty" }, h("p", {}, "Take the practice exam first; the debrief is built from what it shows."),
-        examSession ? h("a", { class: "btn primary", href: `#/exam/${examSession.exam_id}` }, "Open the practice exam") : null));
+      body.replaceChildren(h("div", { class: "empty" }, h("p", {}, `Take the ${test} first; the debrief is built from what it shows.`),
+        examSession ? h("a", { class: "btn primary", href: `#/session/${planId}/${examSession.id}` }, `Open the ${test}`) : null));
     } else {
       const last = attempts[0];
       const mine = await api(`/api/plans/${planId}/reflections`).catch(() => []);
       body.replaceChildren(h("div", { class: "debrief" },
-        h("p", {}, `Your last practice exam: `, h("strong", {}, `${last.score} / ${last.total}`), ` (${Math.round((last.score / last.total) * 100)}%).`),
+        h("p", {}, `Your last ${test}: `, h("strong", {}, `${last.score} / ${last.total}`), ` (${Math.round((last.score / last.total) * 100)}%).`),
         topicTable(last.results, index),
         h("div", { class: "row gap" },
           h("a", { class: "btn", href: `#/exam/${examSession.exam_id}/results` }, "Review every question"),
@@ -3188,12 +3323,13 @@ function topicTable(results, lessonIndex) {
 async function viewExam(id, sub = "", ctx = null) {
   let exam, attempts;
   try { [exam, attempts] = await Promise.all([api(`/api/exams/${id}`), api(`/api/exams/${id}/attempts`)]); }
-  catch (e) { return setMain(problem("That exam didn't open", e.message, () => viewExam(id, sub, ctx))); }
+  catch (e) { return lost("That exam didn't open", e, () => viewExam(id, sub, ctx)); }
   let root = ctx?.root;
+  const plan = state.plans.find((p) => p.id === exam.plan_id);
   if (!root) {
     root = h("div", { class: "phase-body" });
     setMain(h("section", { class: "page exam-view" },
-      strip([exam.plan_id ? [state.plans.find((p) => p.id === exam.plan_id)?.title || exam.course || "Study plan", `#/plan/${exam.plan_id}`] : null, sub === "results" ? "Results" : "Practice exam"], [], exam.title),
+      strip([...(plan ? planCrumbs(plan) : [exam.course || null]), sub === "results" ? "Results" : phaseInfo("exam", plan).label], [], exam.title),
       head(exam.title), root));
   }
   if (sub === "results" && attempts.length) return examResults(root, exam, attempts[0]);
@@ -3205,7 +3341,7 @@ async function viewExam(id, sub = "", ctx = null) {
     exam.instructions ? h("div", { class: "instructions" }, rich(exam.instructions)) : null,
     h("p", { class: "muted small" }, "The timer starts when you press Start and keeps running if you leave the page. Answers save as you go. It submits automatically when time runs out."),
     h("div", { class: "row gap" },
-      h("button", { class: "btn primary", onclick: () => takeExam(root, exam, ctx) }, safeGet(`exam.${id}.started`) ? "Resume exam" : "Start exam"),
+      h("button", { class: "btn primary", onclick: () => takeExam(root, exam, ctx) }, `${safeGet(`exam.${id}.started`) ? "Resume" : "Start"} the ${phaseInfo("exam", plan).label.toLowerCase()}`),
       attempts.length ? h("a", { class: "btn", href: `#/exam/${id}/results` }, `Last result: ${attempts[0].score}/${attempts[0].total}`) : null)));
 }
 

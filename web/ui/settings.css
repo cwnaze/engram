@@ -6,7 +6,6 @@
 .settings-nav a { padding: 8px 12px; border-radius: 6px; text-decoration: none; font-weight: 600; font-size: 14px; color: var(--ink-2); transition: background .15s, color .15s; }
 .settings-nav a:hover { background: var(--paper-2); color: var(--ink); }
 .settings-nav a.active { background: var(--sel); color: var(--ink); }
-.settings-nav .nav-out { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); border-radius: 0; font-weight: 500; color: var(--ink-3); }
 .settings-pane { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
 .set-section { border-top: 1px solid var(--rule); padding: 22px 0 10px; scroll-margin-top: 16px; }
 .set-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -39,7 +38,6 @@
 @media (max-width: 900px) {
   .settings-layout { grid-template-columns: 1fr; gap: 18px; }
   .settings-nav { position: static; flex-direction: row; flex-wrap: wrap; }
-  .settings-nav .nav-out { margin: 0; padding: 8px 12px; border: 0; }
   .set-row { grid-template-columns: 1fr; gap: 8px; }
   .set-label { padding-top: 0; }
   }
@@ -214,6 +212,6 @@ p.revoice-row { display: block; }
   .post-when, .post-state, .post-actions { grid-column: 2; justify-self: start; }
 }
 
-.setup-view .setup-step { padding: 24px 26px 26px; margin-bottom: 20px; }
+.setup-view .setup-step { padding: 24px 26px 26px; margin-bottom: 20px; } .settings-pane .setup-step { margin-bottom: 0; }
 .setup-view .setup-step .facts { padding-left: 44px; }
 @media (max-width: 1180px) { .set-row { grid-template-columns: minmax(0, 1fr); gap: 8px; } .set-label { padding-top: 0; } }

@@ -56,23 +56,15 @@
       <nav id="job-list" class="job-list" aria-live="polite" aria-label="Being made"></nav>
     </div>
     <div class="side-browse">
-      <div class="side-tabs" role="tablist" aria-label="Browse">
-        <button class="side-tab" role="tab" type="button" data-tab="plans" id="tab-plans" hidden>Plans</button>
-        <button class="side-tab" role="tab" type="button" data-tab="lessons" id="tab-lessons">Lessons</button>
-        <button class="side-tab" role="tab" type="button" data-tab="notes" id="tab-notes">Notes</button>
-        <i class="tab-ink" aria-hidden="true"></i>
-      </div>
       <div class="side-search">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.340-4.340"/><circle cx="11" cy="11" r="8"/></svg>
-        <input id="search" class="search" type="search" placeholder="Filter…" aria-label="Filter the list">
+        <input id="search" class="search" type="search" placeholder="Search everything" aria-label="Search courses, units, lessons and notes">
         <button id="import-lessons" class="icon-btn" type="button" title="Import lessons or units" aria-label="Import lessons or units" disabled>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg>
         </button>
         <input id="lesson-files" type="file" accept=".json,application/json" multiple hidden>
       </div>
-      <nav id="plan-list" class="side-panel lesson-list" data-panel="plans" role="tabpanel" aria-labelledby="tab-plans" hidden></nav>
-      <nav id="lesson-list" class="side-panel lesson-list" data-panel="lessons" role="tabpanel" aria-labelledby="tab-lessons" hidden></nav>
-      <nav id="tree" class="side-panel tree" data-panel="notes" role="tabpanel" aria-labelledby="tab-notes" hidden></nav>
+      <nav id="courses" class="side-panel lesson-list" aria-label="Courses"></nav>
     </div>
     <footer id="status" class="status"></footer>
     <div class="side-resize" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" title="Drag to resize · double-click to reset" tabindex="0"></div>

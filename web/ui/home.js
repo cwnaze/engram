@@ -50,7 +50,10 @@ async function build(ctx, alive, offs) {
   const rest = today.filter((s) => s !== next.session);
 
   const hero = heroFor(next, offs, main);
-  const units = state.plans.length ? h("section", { class: "home-units", "data-still": "" }, h("h2", {}, "Units and plans"), state.plans.map((p) => unitRoute(p, state, alive))) : null;
+  const courses = ctx.byCourse(state.plans, true);
+  const units = courses.length ? h("section", { class: "home-units", "data-still": "" }, h("h2", {}, "Courses"), courses.map(({ hub, whole, plans }) => h("section", { class: "home-course" },
+    whole ? unitRoute(whole, ctx, alive, true) : h(hub ? "a" : "div", { class: "course-head", href: hub ? ctx.hubHref(hub) : null }, h("h3", {}, hub || "Other plans"), whole || plans.length ? null : h("span", { class: "muted small" }, "Nothing made yet"), hub ? icon("arrow-right", "go") : null),
+    plans.map((p) => unitRoute(p, ctx, alive))))) : null;
   setMain(h("section", { class: "page home" }, hero.el,
     rest.length ? h("section", { class: "home-today" }, h("h2", {}, "Today"), h("div", { class: "session-list" }, rest.map((s) => sessionRow(s, s.plan_id, true)))) : null,
     waiting.length ? h("section", { class: "home-waiting" }, h("h2", {}, "Also waiting"), h("div", { class: "wait-list" }, waiting)) : null,
@@ -153,10 +156,10 @@ function wait(mark, title, text, href, l = null) {
 }
 
 // A unit as the route through it: its lessons' figures in order, joined by a line.
-function unitRoute(p, state, alive) {
+function unitRoute(p, { state, unitName, planHref }, alive, whole = false) {
   const stops = h("div", { class: "stops" });
   const bits = [p.exam_days != null && p.exam_days >= 0 ? (p.exam_days === 0 ? "Exam today" : `Exam in ${plural(p.exam_days, "day")}`) : "", p.sessions ? `${p.done} of ${p.sessions} sessions done` : "", p.lessons_ready < p.lessons_total ? `${p.lessons_ready} of ${p.lessons_total} lessons made` : ""].filter(Boolean);
-  const el = h("article", { class: "unit", "data-reveal": "" }, h("a", { class: "unit-head", href: `#/plan/${p.id}` }, h("h3", {}, p.title), h("span", { class: "muted small" }, bits.join(", ")), icon("arrow-right", "go")), stops);
+  const el = h("article", { class: "unit", "data-reveal": "" }, h("a", { class: "unit-head", href: planHref(p) }, h(whole ? "h3" : "h4", {}, unitName(p)), h("span", { class: "muted small" }, bits.join(", ")), icon("arrow-right", "go")), stops);
   const draw = (plan) => stops.replaceChildren(...plan.lessons.map((l) => {
     const name = l.section || l.note;
     if (!l.lesson_id || l.status !== "ready") return h("span", { class: "stop empty", title: `${name}: not made yet` }, h("i", {}));
@@ -170,43 +173,25 @@ function unitRoute(p, state, alive) {
   return el;
 }
 
-// Everything made, by where it came from. YouTube videos sit apart: they aren't lessons to finish.
-function library({ state, unitOf }) {
-  const groups = new Map();
-  for (const l of state.lessons) {
-    if (l.short_of) continue;
-    const g = l.youtube ? "YouTube videos" : unitOf(l) || "Other notes";
-    if (!groups.has(g)) groups.set(g, []);
-    groups.get(g).push(l);
-  }
-  const names = [...groups.keys()].sort((a, b) => (a === "YouTube videos") - (b === "YouTube videos") || (a === "Other notes") - (b === "Other notes") || a.localeCompare(b));
-  const none = h("p", { class: "muted", hidden: true }, "No lesson matches that.");
-  const blocks = names.map((g) => h("section", { class: "shelf" }, h("h3", {}, g), h("ul", { class: "shelf-list" }, groups.get(g).map((l) => {
-    const t = traceOf(l);
-    return h("li", { "data-reveal": "", "data-words": `${l.title} ${l.source_note} ${g}`.toLowerCase() }, h("a", { href: `#/lesson/${l.id}`, title: l.summary }, traceSvg(l.id, t),
-      h("span", { class: "truncate" }, l.title), h("span", { class: "muted small" }, l.youtube ? "" : t.passes ? `${t.passes} of 3` : "New")));
-  }))));
-  const find = h("input", { class: "input find", type: "search", placeholder: "Find a lesson", "aria-label": "Find a lesson", oninput: () => {
-    const q = find.value.trim().toLowerCase();
-    let any = false;
-    for (const b of blocks) {
-      let some = false;
-      b.querySelectorAll("li").forEach((li) => { const on = li.dataset.words.includes(q); li.hidden = !on; some ||= on; });
-      b.hidden = !some; any ||= some;
-    }
-    none.hidden = any;
-  } });
-  return h("section", { class: "library", "data-still": "" }, h("div", { class: "section-head" }, h("h2", {}, "All lessons"), find), blocks, none);
+// Lessons that belong to no course (a course's page has its own), and videos made for YouTube.
+function library({ state, hubOfNote }) {
+  const mine = state.lessons.filter((l) => !l.short_of);
+  return [["Other lessons", mine.filter((l) => !l.youtube && !hubOfNote(l.source_note))], ["YouTube videos", mine.filter((l) => l.youtube)]].filter(([, ls]) => ls.length)
+    .map(([name, ls]) => h("section", { class: "library", "data-still": "" }, h("h2", {}, name), h("ul", { class: "shelf-list" }, ls.map((l) => {
+      const t = traceOf(l);
+      return h("li", { "data-reveal": "" }, h("a", { href: `#/lesson/${l.id}`, title: l.summary }, traceSvg(l.id, t), h("span", { class: "truncate" }, l.title),
+        l.youtube ? null : h("span", { class: "muted small" }, t.passes ? `${t.passes} of 3` : "New")));
+    }))));
 }
 
-function firstRun({ state, openNotes }, offs) {
+function firstRun({ state, browse }, offs) {
   const fig = new TraceFigure("engram", { done: [true, true, true], passes: 3, hold: 1 }, { label: "A trace: the line a lesson leaves" });
-  const notes = state.tree.reduce((a, g) => a + g.notes.length, 0);
+  const notes = state.tree.reduce((a, g) => a + g.notes.length, 0), courses = state.tree.some((g) => g.hub);
   offs.push(() => fig.stop());
   if (!reduced()) requestAnimationFrame(() => fig.arrive({ duration: 1.8 }));
   return h("section", { class: "page home" }, h("header", { class: "hero" },
-    h("div", { class: "hero-text" }, h("h1", {}, "Pick a note to learn from"),
-      h("p", { class: "lede" }, "engram turns it into a narrated lesson, problems you work with a coach, and cards that come back before you'd forget them."),
-      h("div", { class: "row gap" }, notes ? h("button", { class: "btn primary big", onclick: openNotes }, `Browse ${plural(notes, "note")}`, icon("arrow-right")) : h("a", { class: "btn primary big", href: "#/setup" }, "Set up your vault", icon("arrow-right")))),
+    h("div", { class: "hero-text" }, h("h1", {}, courses ? "Pick a course to start" : "Pick a note to learn from"),
+      h("p", { class: "lede" }, "engram turns your notes into narrated lessons, problems you work with a coach, and cards that come back before you'd forget them."),
+      h("div", { class: "row gap" }, notes ? h("button", { class: "btn primary big", onclick: browse }, courses ? "Pick a course" : `Browse ${plural(notes, "note")}`, icon("arrow-right")) : h("a", { class: "btn primary big", href: "#/setup" }, "Set up your vault", icon("arrow-right")))),
     h("div", { class: "hero-figure" }, fig.el)));
 }

@@ -17,6 +17,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -177,6 +178,19 @@ def create(plan: Plan) -> Plan:
 # ---------------------------------------------------------------- schedule resolution
 
 
+def _exam_minutes(exam_id: str) -> int:
+    try:
+        path = EXAMS / f"{_check_id(exam_id)}.json"
+        return _minutes_in(str(path), path.stat().st_mtime_ns)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 0
+
+
+@lru_cache(maxsize=256)
+def _minutes_in(path: str, _changed: int) -> int:
+    return int(json.loads(Path(path).read_text(encoding="utf-8")).get("minutes") or 0)
+
+
 def resolve(plan: Plan) -> dict:
     """The plan with every session's effective time, status, and lesson progress filled in."""
     events = secretary.session_events()
@@ -189,11 +203,13 @@ def resolve(plan: Plan) -> dict:
     sessions = []
     for s in plan.sessions:
         ev = events.get((plan.id, s.id)) or uids.get(s.calendar_uid)
+        # a unit's test is as long as the test that was written, not the guess made before it was
+        minutes = (_exam_minutes(s.exam_id) if plan.kind == "unit" and s.exam_id else 0) or s.minutes
         if ev:
             start, end, source = ev.start, ev.end, "calendar"
         else:
             start = parse_time(s.start)
-            end = start + timedelta(minutes=s.minutes) if start else None
+            end = start + timedelta(minutes=minutes) if start else None
             source = "plan" if start else "none"
         if s.id in done:
             status = "done"
@@ -207,6 +223,7 @@ def resolve(plan: Plan) -> dict:
             status = "upcoming"
         sessions.append({
             **s.model_dump(),
+            "minutes": minutes,
             "start": start.isoformat() if start else None,
             "end": end.isoformat() if end else None,
             "source": source,
@@ -580,11 +597,8 @@ def _live_elsewhere(plan_id: str) -> dict[str, str]:
     return {str(k): str(v) for k, v in (_live_read(plan_id).get("stages") or {}).items()}
 
 
-def create_unit(vault: Vault, note_name: str, unit: str = "", focus: str = "", videos: bool = True, make: str = "") -> Plan:
-    """A plan for a whole unit: one learn session per lecture (watch, guided, practice), then a
-    unit test covering every lecture and a debrief. The unit is either `unit`, a unit heading of
-    the hub `note_name`, or (with no `unit`) the note itself split by its lecture headings."""
-    from .schema import PlanLesson, Session
+def _unit_lectures(vault: Vault, note_name: str, unit: str) -> tuple[dict, str, list[dict]]:
+    """The note, the unit's title, and the lectures it lists now, each {"note", "section"}."""
     from .vault import hub_units
 
     note = vault.read(note_name)
@@ -599,6 +613,42 @@ def create_unit(vault: Vault, note_name: str, unit: str = "", focus: str = "", v
         if not note["lectures"]:
             raise ValueError(f"{note_name} has no lecture headings (## L1 …) to split by")
         title, specs = note_name, [{"note": note_name, "section": t} for t in note["lectures"]]
+    return note, title, specs
+
+
+def add_lectures(vault: Vault, plan_id: str, note_name: str, unit: str = "") -> int:
+    """Give a unit's plan the lectures its note has gained since the plan was made: each a lesson to
+    make and a session before the unit test (which covers them too, if it isn't written yet)."""
+    from .schema import PlanLesson, Session
+
+    _, _, specs = _unit_lectures(vault, note_name, unit)
+    known = {(l.note, l.section) for l in get(plan_id).lessons}
+    if all((sp["note"], sp["section"]) in known for sp in specs):
+        return 0
+    with editing(plan_id) as plan:
+        new = [sp for sp in specs if (sp["note"], sp["section"]) not in {(l.note, l.section) for l in plan.lessons}]
+        for sp in new:
+            key = _next_id("l", [l.key for l in plan.lessons])
+            plan.lessons.append(PlanLesson(key=key, note=sp["note"], section=sp["section"]))
+            at = next((i for i, s in enumerate(plan.sessions) if s.phase != "learn"), len(plan.sessions))
+            for s in plan.sessions[at:]:
+                if s.phase == "debrief" or s.phase == "exam" and not s.exam_id:
+                    s.lessons.append(key)
+            plan.sessions.insert(at, Session(id=_next_id("s", [s.id for s in plan.sessions]), phase="learn", title=sp["section"] or sp["note"], minutes=30, lessons=[key]))
+    return len(new)
+
+
+def _next_id(prefix: str, taken: list[str]) -> str:
+    return f"{prefix}{max((int(t[len(prefix):]) for t in taken if re.fullmatch(prefix + r'[0-9]+', t)), default=0) + 1}"
+
+
+def create_unit(vault: Vault, note_name: str, unit: str = "", focus: str = "", videos: bool = True, make: str = "") -> Plan:
+    """A plan for a whole unit: one learn session per lecture (watch, guided, practice), then a
+    unit test covering every lecture and a debrief. The unit is either `unit`, a unit heading of
+    the hub `note_name`, or (with no `unit`) the note itself split by its lecture headings."""
+    from .schema import PlanLesson, Session
+
+    note, title, specs = _unit_lectures(vault, note_name, unit)
     names = [sp["section"] or sp["note"] for sp in specs]
     outline = "\n".join(f"{i}. {t}" for i, t in enumerate(names, 1))
     meta = note["meta"]

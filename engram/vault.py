@@ -25,6 +25,9 @@ def link_name(target: str) -> str:
 HEADING = re.compile(r"^(#{2,3})\s+(.+?)\s*$", re.M)
 
 
+H1 = re.compile(r"^#\s+(.+)$", re.M)
+
+
 @dataclass
 class Note:
     name: str
@@ -32,6 +35,7 @@ class Note:
     meta: dict = field(default_factory=dict)
     profile: Profile | None = None
     folder: str = ""  # top-level folder inside the vault ("" at the root)
+    title: str = ""  # its first "# " heading, when the listing read it
 
     @property
     def type(self) -> str:
@@ -116,8 +120,10 @@ class Vault:
                 head = path.read_text(errors="replace", encoding="utf-8")[:4000]
             except OSError:
                 continue
-            meta, _ = split_frontmatter(head)
-            out.append(self._note(path, meta))
+            meta, body = split_frontmatter(head)
+            note = self._note(path, meta)
+            note.title = m.group(1).strip() if (m := H1.search(body)) else ""
+            out.append(note)
         return out
 
     def find(self, name: str) -> Note | None:
@@ -140,6 +146,7 @@ class Vault:
             if note.is_hub:
                 g["hub"] = note.name
                 g["label"] = note.name
+                g["title"] = note.title  # the course's full name, as its own note gives it
             else:
                 g["notes"].append(entry)
         for g in groups.values():

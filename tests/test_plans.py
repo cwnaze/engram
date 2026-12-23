@@ -391,3 +391,36 @@ def test_only_a_whole_https_address_is_taken(url):
     with pytest.raises(secretary.CalendarError):
         secretary.clean_url(url)
     assert secretary.clean_url("webcal://a.com/x.ics") == "https://a.com/x.ics"
+
+
+def test_a_unit_gains_the_lectures_its_note_gained(unit_vault):
+    """The unit was made, then the note got another lecture: the plan takes it in, before the test,
+    and keeps everything it had."""
+    from engram import plans
+
+    plan = plans.create_unit(unit_vault, "M5 — Heaps")
+    before = [(s.id, s.phase) for s in plan.sessions]
+    assert plans.add_lectures(unit_vault, plan.id, "M5 — Heaps") == 0  # nothing new
+    path = unit_vault.find("M5 — Heaps").path
+    path.write_text(path.read_text(encoding="utf-8") + "\n## L9 — Added Later\n\nNew text.\n", encoding="utf-8")
+    assert plans.add_lectures(unit_vault, plan.id, "M5 — Heaps") == 1
+    now = plans.get(plan.id)
+    new = now.lessons[-1]
+    assert new.section == "L9 — Added Later" and new.status == "pending" and new.key not in {l.key for l in plan.lessons}
+    assert len({s.id for s in now.sessions}) == len(now.sessions) == len(before) + 1
+    phases = [s.phase for s in now.sessions]
+    assert phases == sorted(phases, key=["learn", "exam", "debrief"].index)
+    assert all(new.key in s.lessons for s in now.sessions if s.phase in ("exam", "debrief"))
+    assert plans.add_lectures(unit_vault, plan.id, "M5 — Heaps") == 0
+
+
+def test_a_unit_test_shows_its_own_time_limit(unit_vault):
+    from engram import plans
+    from engram.schema import Exam
+
+    plan = plans.create_unit(unit_vault, "M5 — Heaps")
+    exam = Exam.model_validate({"title": "Heaps test", "minutes": 75, "sections": [
+        {"title": "A", "questions": [{"type": "short", "prompt": "Why?", "answer": "Because", "explanation": "e", "lesson": "l1"}]}]})
+    plans.import_exam(exam, plan.id)
+    s = next(s for s in plans.resolve(plans.get(plan.id))["sessions"] if s["phase"] == "exam")
+    assert s["minutes"] == 75

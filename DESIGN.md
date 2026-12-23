@@ -271,9 +271,11 @@ Practice questions use the display face at 600, 25px. Exam scores use it at 64px
 
 A rail and a table. The rail is 292px wide by default and can be resized; the main pane scrolls on its own. Page content is centered in a column of up to 1120px with fluid gutters (`--gut`). Work and reading areas are narrower: practice 760px, exams 820px, session routes 900px.
 
-Home puts the next lesson's words beside its figure (1 to 1.25), then what else is waiting, then each unit as a route of figures, then all lessons. Major Home sections are 56px apart.
+Home puts the next lesson's words beside its figure (1 to 1.25), then what else is waiting, then each course with its units as routes of figures, then the lessons and videos that belong to no course. Major Home sections are 56px apart.
 
 There is no spacing scale in the CSS. Common gaps are 8, 12 and 14px inside components, 16 to 28px between related blocks, and 36 to 56px between sections.
+
+The rail lists courses and nothing below them. The path is always course, unit, lesson, one page each: a course's page is a route of its units, a unit's page a route of its sessions, built from the same parts (`routeWrap`, `facts`, `lessonTrace`), and a course with no units is its own single unit, so it has one page. Search in the rail finds anything by name.
 
 Prefer full-width ruled rows to cards. Rows have 8 to 14px of vertical padding and a hairline beneath.
 

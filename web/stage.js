@@ -505,7 +505,8 @@ export class Stage {
       for (const [k, rr] of this.refs) if (rr.el === old) this.refs.delete(k);
     }
     this.fit();
-    setTimeout(() => this.fit(), 400); // again once leaving items are gone and fonts have settled
+    setTimeout(() => this.fit(), 400); // again once leaving items are gone
+    document.fonts?.ready.then(() => this.fit()); // and once the math fonts are in: measured before, a wide equation runs off the board
   }
 
   pulse(el) { el.classList.remove("pulse"); void el.offsetWidth; el.classList.add("pulse"); }

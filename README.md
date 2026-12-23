@@ -24,7 +24,9 @@ The first screen sets up your vault: pick it, and engram works out how it's orga
 don't want in engram, adjust how groups, hubs, units and lectures are found (the counts and example headings
 update as you go), then pick a narrator voice and a model in Settings. Reopen it any time from the vault name
 in the sidebar.
-Pick a note in the sidebar, choose the whole note or one section, and press **Make lesson**.
+The sidebar lists your **courses** (each hub note). A course's page shows its units, a unit's page its lessons, and
+you pick there which lectures to make. To make a lesson from a single note or one section of it, search for the note in
+the sidebar, choose what it should cover, and press **Make lesson**.
 A built-in demo lesson on heap insertion is ready to play right away.
 
 ## The look

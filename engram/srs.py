@@ -193,11 +193,11 @@ class SRS:
                 (now().isoformat(), plan_id),
             ).fetchone()
             acc = self.db.execute(
-                "SELECT AVG(r.grade >= 2) AS acc FROM reviews r JOIN cards c ON c.id = r.card_id WHERE c.plan_id=?",
+                "SELECT AVG(r.grade >= 2) AS acc, COUNT(*) AS n FROM reviews r JOIN cards c ON c.id = r.card_id WHERE c.plan_id=?",
                 (plan_id,),
             ).fetchone()
         return {"cards": r["n"] or 0, "due": r["due"] or 0, "seen": r["seen"] or 0,
-                "accuracy": round(acc["acc"], 3) if acc["acc"] is not None else None}
+                "accuracy": round(acc["acc"], 3) if acc["acc"] is not None else None, "reviews": acc["n"]}
 
     def save_attempt(self, attempt: dict) -> None:
         with self.lock, self.db:
