@@ -2022,7 +2022,7 @@ export class Motion extends Direction {
         if (!this.stage.ok) t = this._extendRow(tl, specs, t); // (the camera keeps a growing row balanced)
         const extended = t !== t0;
         const made = specs.flatMap((s) => this.create(s));
-        this._standUp(tl, made, t);
+        this._standUp(tl, made, t, a);
         // a picture brings its own sound (a clock ticks, a coin drops): "icon:<name>" (sfx.py ICON_SOUNDS)
         const pic = made.find((o) => o.type === "icon");
         if (pic) this._kind = `icon:${pic.icon}`;
@@ -2328,6 +2328,7 @@ export class Motion extends Direction {
         let k = 0;
         const staged = this.floating.find((f) => f.parts.has(o));
         for (const p of plan) {
+          if (p.fresh && o.hud) { p.term.hud = true; this.overlay.append(p.term.g); } // up on the screen with the rest of it (on the ground it hid behind what stood there)
           if (p.fresh && staged) this._float(tl, staged, p.term, t + DUR.small + STAGGER * k); // laid out from the home spot: the plain offset
           if (p.fresh) this._enter(tl, [p.term], t + DUR.small + STAGGER * k++);
           else {

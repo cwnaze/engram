@@ -124,13 +124,17 @@ export class Direction {
 
   // Words added while the camera is low would lie on the ground, foreshortened, behind whatever stands
   // on it. They go up on the screen instead, in a stack at the top, and stay readable.
-  _standUp(tl, made, t) {
-    if (!(this._tilt() > 20)) return;
+  // So do words the camera leans away from later in the same line: in on something else, it left them
+  // lying at its feet, huge and cut off ("calls?").
+  _standUp(tl, made, t, a = null) {
+    const low = this._tilt() > 20, acts = this._beat?.src?.actions || [], next = acts.includes(a) ? acts.slice(acts.indexOf(a) + 1).find((x) => x.do === "shot") : null;
+    const on = next?.focus || next?.ids || [], leans = on.length > 0 && num(next.tilt, (VIEWS[next.view] || VIEWS.table).tilt) > 20;
+    if (!low && !leans) return;
     const { w: W, h: H } = this.frame;
     this.up = (this.up || []).filter((o) => !o.removed && o.scene === this.scene);
     const tall = H > W, side = (o) => { const x = num(o.spec.x, W / 2); return tall ? 0 : x < W * 0.4 ? -1 : x > W * 0.6 ? 1 : 0; };
     for (const o of made) {
-      if (!["text", "caption", "title", "counter", "math"].includes(o.type) || o.spec?.on != null) continue;
+      if (!["text", "caption", "title", "counter", "math"].includes(o.type) || o.spec?.on != null || (!low && on.includes(o.id))) continue;
       const y = H * (H > W ? 0.13 : 0.11) + (o.h || 80) / 2 + this.up.filter((x) => x.side === side(o)).reduce((s, x) => s + (x.h || 80) + 26, 0);
       o.hud = true; o.side = side(o); this.up.push(o); this.wordy ||= !o.side;
       const cx = o.side ? (o.side < 0 ? 1 : -1) * Math.max(W * 0.17, (o.w || 200) / 2 + W * 0.05) + (o.side < 0 ? 0 : W) : W / 2;
