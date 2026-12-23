@@ -308,3 +308,86 @@ def test_stopping_a_unit_puts_its_lessons_back(unit_vault, monkeypatch):
     assert [l.status for l in plans.get(plan.id).lessons] == ["pending", "pending"]
     assert plan.id not in plans.STOPS and not any(p == plan.id for p, _ in plans.ACTIVE)
     assert plans.stop(plan.id) == 0  # nothing left to stop
+
+
+# ---- a calendar kept online (Google's private iCal address)
+
+URL = "https://calendar.example.com/ical/private-abc123/basic.ics"
+ONLINE = """BEGIN:VCALENDAR
+BEGIN:VEVENT
+UID:g1@google.com
+DTSTART:20991112T010000Z
+DTEND:20991112T020000Z
+SUMMARY:COP3530 Final · Reps
+DESCRIPTION:<a href="http://127.0.0.1:8765/#/session/p-1/s2">Open in engram</a>
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:This is an event reminder
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:g2@google.com
+STATUS:CANCELLED
+DTSTART:20991113T010000Z
+DESCRIPTION:http://127.0.0.1:8765/#/session/p-1/s3
+END:VEVENT
+BEGIN:VEVENT
+UID:private@google.com
+DTSTART:20991114T010000Z
+SUMMARY:Therapist
+END:VEVENT
+END:VCALENDAR
+"""
+
+
+@pytest.fixture
+def online(env, monkeypatch):
+    from engram import config
+
+    monkeypatch.setattr(secretary, "FEED", env / "calendar.json")
+    monkeypatch.setattr(secretary, "_state", {})
+    page = {"text": ONLINE}
+
+    def get(url):
+        if isinstance(page["text"], Exception):
+            raise page["text"]
+        return page["text"]
+
+    monkeypatch.setattr(secretary, "_download", get)
+    before = config.settings.calendar_url
+    object.__setattr__(config.settings, "calendar_url", URL)
+    yield page
+    object.__setattr__(config.settings, "calendar_url", before)
+
+
+def test_an_online_calendar_moves_sessions_and_only_they_are_kept(online, env):
+    found = secretary.session_events()
+    assert set(found) == {("p-1", "s1"), ("p-1", "s2")}  # the file's and the feed's; the canceled one is gone
+    assert found[("p-1", "s2")].start.isoformat() == "2099-11-11T20:00:00-05:00"  # the reminder didn't replace its link
+    assert secretary.by_uid()["g1"].summary.endswith("Reps")
+    kept = (env / "calendar.json").read_text(encoding="utf-8")
+    assert "Therapist" not in kept and URL not in kept and "private-abc123" not in kept
+
+
+def test_a_lost_connection_keeps_the_last_times_and_says_so(online):
+    assert secretary.status()["calendar"] is True
+    online["text"] = secretary.CalendarError("Couldn't reach the calendar.")
+    secretary._reread(URL)
+    s = secretary.status()
+    assert s["calendar_error"] == "Couldn't reach the calendar." and ("p-1", "s2") in secretary.session_events()
+    secretary._state.clear()  # engram restarts offline: the saved copy still has the times
+    assert ("p-1", "s2") in secretary.session_events()
+
+
+def test_the_calendar_isnt_called_linked_when_its_file_is_missing(env):
+    assert secretary.status()["calendar"] is True
+    (env / "vault" / "Secretary" / "calendar.ics").rename(env / "elsewhere.ics")
+    s = secretary.status()
+    assert s["connected"] is True and s["calendar"] is False and s["feed"] is False
+
+
+@pytest.mark.parametrize("url", ["calendar.google.com/x.ics", "http://a.com/x.ics", "file:///etc/passwd", "https://a.com/x y"])
+def test_only_a_whole_https_address_is_taken(url):
+    with pytest.raises(secretary.CalendarError):
+        secretary.clean_url(url)
+    assert secretary.clean_url("webcal://a.com/x.ics") == "https://a.com/x.ics"

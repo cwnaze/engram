@@ -82,8 +82,8 @@ SECTIONS = [
             help="Billed per token. With a key and the backend on auto, engram uses the API instead of your Claude Code subscription."),
          _f("ENGRAM_MODEL", "Claude API model", default="claude-opus-5-5"),
          _f("ENGRAM_CLI_MODEL", "Claude Code model", default="claude-opus-5-5"),
-         _f("ENGRAM_MODEL_BULK", "Bulk model", default="claude-sonnet-5-5", help="Storyboards, repairs, practice questions."),
-         _f("ENGRAM_MODEL_LIGHT", "Light model", default="claude-haiku-4-5-20251001", help="Pronunciation, read-throughs, grading."),
+         _f("ENGRAM_MODEL_BULK", "Bulk model", default="claude-sonnet-5-6", help="Storyboards, repairs, practice questions."),
+         _f("ENGRAM_MODEL_LIGHT", "Light model", default="claude-haiku-5-5", help="Pronunciation, read-throughs, grading."),
          _f("ENGRAM_EFFORT", "Effort", "select", "medium", options=["low", "medium", "high", "max"]),
      ]},
     {"id": "routes", "title": "Backend per step", "intro": "Send each kind of work to its own backend. Only backends set up on this computer are listed; each step uses the main one unless you pick another (repairs follow the video's).",
@@ -116,7 +116,7 @@ SECTIONS = [
         _f("ENGRAM_JOBS", "Lessons made at once", "int", "3", builtin="3 at a time"),
         _f("ENGRAM_VIDEO_BUDGET", "Video budget (dollars)", "number", "1.0", builtin="$1.00 per video",
            help="API-equivalent spend per video before optional review and repair are skipped."),
-        _f("ENGRAM_WORD_GAP", "Word gap", "int", "9", builtin="9 words",
+        _f("ENGRAM_WORD_GAP", "Word gap", "int", "22", builtin="22 words",
            help="Most spoken words without something new on screen. Higher means fewer repairs."),
         _f("ENGRAM_VIDEO_SPEED", "Video speed", "number", "1.07", restart=True, builtin="1.07×",
            help="How fast videos play with the free voices."),
@@ -129,6 +129,13 @@ SECTIONS = [
      "fields": [
          _f("YOUTUBE_CLIENT_ID", "OAuth client ID", placeholder="…apps.googleusercontent.com"),
          _f("YOUTUBE_CLIENT_SECRET", "OAuth client secret", "secret", placeholder="GOCSPX-…"),
+     ]},
+    {"id": "calendar", "title": "Study calendar", "link": "https://calendar.google.com/calendar/u/0/r/settings",
+     "intro": "Lets engram see when your study blocks are, so moving a block in your calendar moves its session here. "
+              "In Google Calendar's settings, pick the calendar, find Integrate calendar, and copy the Secret address in iCal format.",
+     "fields": [
+         _f("ENGRAM_CALENDAR_URL", "Secret iCal address", "secret", placeholder="https://calendar.google.com/…/basic.ics",
+            help="Treat it like a password: anyone who has it can read the calendar. engram only reads, and keeps only the blocks that link to a session. A move can take a while to show here, because Google updates this address on its own schedule."),
      ]},
     {"id": "server", "title": "Server and files", "intro": "These take effect when engram restarts.", "fields": [
         _f("ENGRAM_HOST", "Host", default="127.0.0.1", restart=True, help="127.0.0.1 keeps engram on this computer only."),
@@ -147,7 +154,7 @@ def _mask(value: str) -> str:
 
 def describe() -> dict:
     """Every section and field with its current value; secrets only say whether they're set."""
-    from . import llm, tts
+    from . import llm, secretary, tts
 
     saved = config.read_dotenv()
     sections = []
@@ -167,6 +174,7 @@ def describe() -> dict:
     return {
         "sections": sections,
         "env_file": str(config.ENV_FILE),
+        "calendar": secretary.overview(),
         "available": {"tts": tts.available(), "tts_default": tts.default_provider(),
                       "llm": {b: llm.available(b) for b in llm.BACKENDS}, "llm_now": llm.backend_name()},
     }
@@ -211,6 +219,11 @@ def save(changes: dict[str, str | None]) -> dict:
         if k in config.SHELL_KEYS:
             raise ValueError(f"{f['label']} is set in the shell that started engram, so it can't be changed here")
         clean[k] = _check(f, value or "")
+    if url := clean.get("ENGRAM_CALENDAR_URL"):  # opened once before it's saved, so a wrong one is refused here
+        from . import secretary
+
+        url = clean["ENGRAM_CALENDAR_URL"] = secretary.clean_url(url)
+        secretary.read_online(url)
 
     lines = config.ENV_FILE.read_text(encoding="utf-8").splitlines() if config.ENV_FILE.exists() else []
     out, done = [], set()

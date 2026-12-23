@@ -188,10 +188,17 @@ card comes back at least once more before the exam.
 
 Plans are made by the `/study-plan` and `/learn` Claude Code skills, through the CLI below.
 
-### Secretary calendar
+### Study calendar
 
 If the [secretary](https://github.com/cwnaze/claude-secretary) plugin is set up (`~/.claude-secretary.json`),
-engram reads its calendar file. A study block whose description contains a session's deep link
+engram reads its calendar file. If your calendar is kept online instead (the secretary's `connector` backend,
+or no secretary at all), paste its private iCal address in **Settings > Calendar** (`ENGRAM_CALENDAR_URL`). In Google
+Calendar that's *Settings > your calendar > Integrate calendar > Secret address in iCal format*. It opens the whole
+calendar to anyone who has it, so engram stores it like a key and saves only the events that link to a session.
+It's read again every two minutes while engram is in use, but Google decides how fresh that address is, so a move can
+take a while to arrive.
+
+A study block whose description contains a session's deep link
 (`http://127.0.0.1:8765/#/session/<plan>/<session>`) **is** that session: its time comes from the calendar,
 so moving the block in your calendar moves the session in engram. Clicking the link in your calendar
 app opens the session. engram never writes to the calendar; the skills book blocks through the secretary.
@@ -344,7 +351,7 @@ engram/
   narration.py VoiceStudio narration rendered ahead in the background, one lesson at a time
   srs.py       SM-2 scheduling (exam-aware), progress, sessions, exam attempts in SQLite
   plans.py     study plans, session resolution against the calendar, practice exam grading
-  secretary.py read-only bridge to the secretary's calendar
+  secretary.py read-only bridge to the study calendar (the secretary's file, or a private iCal address)
   video.py     storyboard → filmstrip → verify → repair for the motion-graphics videos
   server.py    FastAPI: JSON API + static frontend
 web/

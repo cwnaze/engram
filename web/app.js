@@ -254,7 +254,7 @@ function renderStatus() {
       h("a", { class: "ctl foot-icon", href: "#/settings", title: "Settings", "aria-label": "Settings", html: GEAR })),
     h("div", { class: "foot-status" },
       footDot("#/setup", s.vault_ok && !s.setup, s.setup ? "Set up vault" : s.vault_ok ? s.vault_name : "Vault missing", `${s.vault || "No vault yet"} · change how engram reads it`),
-      s.secretary?.connected ? footDot(null, true, "Calendar", "Secretary calendar connected") : null,
+      calendarDot(s.secretary),
       footDot("#/settings", s.llm !== "none", llm, s.llm === "none" ? "Set up a model in Settings" : `${llm}${s.model ? ` · ${s.model}` : ""} · change in Settings`)),
   );
 }
@@ -269,8 +269,17 @@ function modeButton() {
     onclick: (e) => relight(() => { setThemeMode(dark ? "light" : "dark"); renderStatus(); route(); document.querySelector(".mode-switch")?.focus({ preventScroll: true }); }, e.currentTarget) });
 }
 
+// green only while engram can really read the calendar the study blocks are on
+function calendarDot(c) {
+  if (!c || !(c.connected || c.feed)) return null;
+  if (c.calendar) return footDot("#/settings/calendar", true, "Calendar", c.calendar_error || "Study sessions follow your calendar");
+  return footDot("#/settings/calendar", c.feed ? false : null, c.feed ? "Calendar" : "Link calendar",
+    c.calendar_error || "engram can't see your study blocks yet. Link the calendar in Settings");
+}
+
+// ok: true (working), false (broken), null (not set up)
 function footDot(href, ok, label, title) {
-  return h(href ? "a" : "span", { class: "foot-dot", href, title }, h("span", { class: `dot ${ok ? "ok" : "bad"}` }), h("span", { class: "truncate" }, label));
+  return h(href ? "a" : "span", { class: "foot-dot", href, title }, h("span", { class: `dot ${ok ? "ok" : ok === null ? "" : "bad"}` }), h("span", { class: "truncate" }, label));
 }
 
 // a provider's female or male voice by name where its id is one (Kokoro's af_heart, macOS's Samantha)
@@ -996,6 +1005,7 @@ const SETTING_GROUPS = [
   { id: "models", title: "Models", sections: ["llm", "routes", "openai", "other-models"] },
   { id: "generation", title: "Generation", sections: ["generation"] },
   { id: "youtube", title: "YouTube", sections: ["youtube"] },
+  { id: "calendar", title: "Calendar", sections: ["calendar"] },
   { id: "advanced", title: "Advanced", sections: ["server"] },
 ];
 
@@ -1179,6 +1189,12 @@ async function viewSettings(tab) {
     if (s.id === "voice") return h("p", { class: "set-note" }, "Ready on this computer: ", h("strong", {}, names(a.tts.map((p) => VOICE_NAMES[p]?.split(" (")[0] || p))));
     if (s.id === "llm") return h("p", { class: "set-note" }, "Set up here: ", h("strong", {}, names(Object.keys(BACKEND_NAMES).filter((b) => a.llm[b]).map((b) => BACKEND_NAMES[b])) || "none"));
     if (s.id === "youtube") return ytConnection();
+    if (s.id === "calendar") {
+      const c = info.calendar, n = c.blocks;
+      const found = n ? `${n} study block${n === 1 ? "" : "s"} found` : "No study blocks on it yet";
+      return h("p", { class: "set-note" }, h("span", { class: `dot ${c.calendar_error ? "bad" : c.calendar ? "ok" : ""}` }),
+        c.calendar_error ? `${c.calendar_error}${n ? " Using the times from the last read." : ""}` : c.calendar ? `Linked · ${found}` : "Not linked, so sessions don't follow your calendar");
+    }
     if (s.id === "elevenlabs") {
       if (elState === "ready") return h("p", { class: "set-note" }, h("span", { class: "dot ok" }), `Connected · ${elVoices.length} voices on your account`);
       if (elState === "loading") return h("p", { class: "set-note" }, "Checking your key…");
@@ -1206,7 +1222,7 @@ async function viewSettings(tab) {
     const head = h("div", { class: "set-head" },
       h("h2", {}, s.title),
       st ? h("span", { class: `set-status ${st[0]}` }, st[1]) : null,
-      s.link ? h("a", { class: "set-link", href: s.link, target: "_blank", rel: "noopener" }, s.id === "elevenlabs" ? "Get an API key" : "Website") : null);
+      s.link ? h("a", { class: "set-link", href: s.link, target: "_blank", rel: "noopener" }, s.id === "elevenlabs" ? "Get an API key" : s.id === "calendar" ? "Google Calendar settings" : "Website") : null);
     const body = [s.intro ? h("p", { class: "set-intro" }, s.intro) : null, extras(s), h("div", { class: "set-rows" }, s.fields.map((f) => field(f, saved)))];
     if (!st) return h("section", { class: "set-section", id: `sec-${s.id}` }, head, ...body);
     if (st[0] === "ok") opened.add(s.id);
@@ -2829,7 +2845,7 @@ function sessionRow(s, planId, showPlan = false, figure = null) {
     figure || h("span", { class: "s-kind", "aria-hidden": "true" }, s.phase === "learn" && !showPlan ? h("i", {}) : icon({ learn: "play", reps: "rotate-ccw", exam: "clock", debrief: "list" }[s.phase] || "file-text")),
     h("span", { class: "s-title" }, h("strong", {}, s.title),
       h("span", { class: "muted small" }, [showPlan ? s.plan_title : "", PHASE_INFO[s.phase]?.label || s.phase, s.minutes ? `${s.minutes} min` : ""].filter(Boolean).join(", "))),
-    s.start ? h("span", { class: "s-time" }, s.source === "calendar" ? h("span", { class: "s-cal", title: "Time comes from your secretary calendar" }, icon("calendar")) : null, fmtTime(s.start)) : null,
+    s.start ? h("span", { class: "s-time" }, s.source === "calendar" ? h("span", { class: "s-cal", title: "Time comes from your calendar" }, icon("calendar")) : null, fmtTime(s.start)) : null,
     label ? h("span", { class: "s-status" }, label) : null);
 }
 
@@ -2943,7 +2959,7 @@ async function viewPlan(id) {
       share?.downloads] }),
     making,
     h("div", { class: "route-wrap" }, h("i", { class: "route-line", "aria-hidden": "true" }), h("i", { class: "route-ink", "aria-hidden": "true" }), route),
-    plan.secretary && plan.sessions.some((s) => s.source === "calendar") ? h("p", { class: "muted small with-icon" }, icon("calendar"), "Times follow your secretary calendar: move a block there and it moves here.") : null,
+    plan.secretary && plan.sessions.some((s) => s.source === "calendar") ? h("p", { class: "muted small with-icon" }, icon("calendar"), "Times follow your calendar: move a block there and it moves here.") : null,
     h("section", { class: "plan-list-section" },
       h("div", { class: "section-head" }, h("h2", {}, unit ? "Lectures in this unit" : "Lessons in this plan"), picker.bar),
       h("div", { class: "plan-lessons" }, plan.lessons.map((l) => planLessonRow(l, regen, id, picker))))));

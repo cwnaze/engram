@@ -86,6 +86,7 @@ class Settings:
     visual_review: bool  # a model also looks at contact sheets of the finished video (about doubles its cost)
     word_gap: int  # most spoken words a storyboard may go without something new on screen (each gap past it is a repair)
     jobs: int  # lessons generated at once when a plan is generated
+    calendar_url: str  # the study calendar's private iCal address (a secret), for a calendar kept online
     # TTS
     tts: str  # auto | elevenlabs | voicestudio | phonon | qwen | kokoro | say | browser
     elevenlabs_key: str
@@ -129,6 +130,7 @@ def load() -> Settings:
         visual_review=_env("ENGRAM_VISUAL_REVIEW", "0") in ("1", "true", "on"),
         word_gap=int(_env("ENGRAM_WORD_GAP", "22")),
         jobs=int(_env("ENGRAM_JOBS", "3")),
+        calendar_url=_env("ENGRAM_CALENDAR_URL"),
         tts=_env("ENGRAM_TTS", "auto"),
         elevenlabs_key=_env("ELEVENLABS_API_KEY"),
         elevenlabs_model=_env("ELEVENLABS_MODEL", "eleven_multilingual_v2"),

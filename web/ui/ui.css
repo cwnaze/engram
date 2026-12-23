@@ -195,7 +195,7 @@ a.chip:hover { color: var(--ink); background: var(--hover); } .chip .ico { width
 .foot-status { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 2px 10px 0; color: var(--ink-3); }
 .foot-dot { display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%; color: inherit; text-decoration: none; }
 a.foot-dot:hover { color: var(--ink); }
-.dot { width: 7px; height: 7px; border-radius: 50%; flex: none; } .dot.ok { background: var(--teal); } .dot.bad { background: var(--bad); }
+.dot { width: 7px; height: 7px; border-radius: 50%; flex: none; box-shadow: inset 0 0 0 1.5px currentColor; } .dot.ok, .dot.bad { box-shadow: none; } .dot.ok { background: var(--teal); } .dot.bad { background: var(--bad); }
 .side-resize { position: absolute; top: 0; right: 0; width: 8px; height: 100%; cursor: col-resize; z-index: 5; }
 .side-resize:is(:hover, :focus-visible, .dragging) { outline: 0; background: linear-gradient(90deg, transparent 5px, var(--ink-3) 5px); }
 body.resizing, body.resizing * { cursor: col-resize !important; user-select: none !important; }
