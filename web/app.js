@@ -8,6 +8,7 @@ import { icon, iconHtml, mark } from "./ui/icons.js";
 import { traceSvg, traceOf, traceLabel, TraceFigure } from "./ui/trace.js";
 import { settle, reveal, watchTraces, landTrace, relight, watchHead, onScroll, reduced } from "./ui/moves.js";
 import { flowGround } from "./ui/ground.js";
+import { choiceLook, picturesOf, pictureEl } from "./ui/pics.js";
 import { runLine, returnsChart, backIn } from "./ui/returns.js";
 import { learnView } from "./ui/learn.js";
 import { homeView } from "./ui/home.js";
@@ -1777,21 +1778,21 @@ async function viewStudio(lesson) {
     location.hash = isShort ? `#/lesson/${lesson.short_of}` : "#/";
   } }, "Delete");
   const shelf = isShort ? null : h("div", { class: "studio-panel" });
-  // the same regenerate as a lesson's, up top where it's found (its progress shows under Request changes)
-  const headRegen = !isShort && lesson.source_note ? regenVideoControl(lesson, null) : null;
+  // the video first and what it needs next right under it; everything else is a row that opens
+  const fold = (name, panel) => {
+    const state = h("span", { class: "muted small" });
+    const el = h("details", { class: "studio-fold" }, h("summary", {}, h("h2", {}, name), state, h("span", { class: "fold-chevron", "aria-hidden": "true" })), panel);
+    el.say = (text) => { state.textContent = text; };
+    return el;
+  };
+  const doNow = h("div", { class: "studio-now" });
+  const changeFold = fold("Change it", changes), filesFold = fold("Files and YouTube", render), shortsFold = shelf ? fold("Shorts", shelf) : null;
   setMain(h("section", { class: `page studio${isShort ? " studio-short" : ""}` },
     strip(isShort ? [parent ? [parent.title, `#/lesson/${parent.id}`] : null, "Short"]
       : [courseCrumb(lesson), "YouTube video"],
-      [headRegen?.button, moreMenu(sourceNote(lesson), del)], lesson.title),
-    head(lesson.title, lesson.summary, { extra: narrationBadge(lesson) }),
-    h("section", { class: "studio-step" }, h("h2", {}, "Preview"),
-      h("p", { class: "muted" }, isShort
-        ? "This plays as the exported short will. The export also burns the spoken words in as big captions, for viewers watching with the sound off."
-        : "This plays exactly as the exported video will: each quick check is read out, counts down 10 seconds, then the answer is revealed."),
-      stage),
-    h("section", { class: "studio-step", "data-reveal": "" }, h("h2", {}, "Request changes"), changes),
-    h("section", { class: "studio-step", "data-reveal": "" }, h("h2", {}, "Render and download"), render),
-    shelf ? h("section", { class: "studio-step", "data-reveal": "" }, h("h2", {}, "Shorts"), shelf) : null));
+      [moreMenu(sourceNote(lesson), del)], lesson.title),
+    head(lesson.title, "", { extra: narrationBadge(lesson) }),
+    stage, doNow, h("div", { class: "studio-folds" }, changeFold, filesFold, shortsFold)));
 
   // the preview: the player in YouTube mode, with the reveals the export will narrate
   // the reveals are written by Claude the first time (a minute or two after the checks change): the
@@ -1799,22 +1800,22 @@ async function viewStudio(lesson) {
   if (lesson.video) (async () => {
     await mathReady();
     await themeFonts();
-    stage.replaceChildren(loadingView("Writing the quick-check reveals. This takes a minute or two after the checks change; the rest of the page works meanwhile."));
+    stage.replaceChildren(loadingView("Getting the preview ready. The first time takes a minute or two."));
     const reveals = await api(`/api/lessons/${id}/reveals`).catch(() => ({}));
     if (location.hash.split("/")[2] !== id || !stage.isConnected) return;
     cleanup(); // a render that finished while this one waited left a player running: stop it first
-    cleanup = runVideo(lesson, stage, { h, rich, shuffle, stripMd, narrator, speeds, onFinish: () => render.scrollIntoView({ behavior: reduced() ? "auto" : "smooth" }),
+    cleanup = runVideo(lesson, stage, { h, rich, shuffle, stripMd, narrator, speeds, onFinish: () => { doNow.scrollIntoView({ behavior: reduced() ? "auto" : "smooth", block: "center" }); doNow.querySelector(".btn")?.focus({ preventScroll: true }); },
       markDone: () => {}, safeSet, VOICE_NAMES, videoTheme, setVideoTheme, onTheme: route, youtube: { reveals, hold: 10 } });
   })();
   else stage.replaceChildren(h("p", { class: "muted pad" }, "The video isn't made yet."));
 
   // changes: plain notes, for the whole video or one scene; the storyboard is rewritten, then
   // rendered and checked again like a new video
-  const notes = h("textarea", { class: "input", rows: 4, placeholder: "What should change? e.g. \"Slow down the part where the gradient is computed\", \"Label both axes\", \"The recap repeats itself\"" });
+  const notes = h("textarea", { class: "input", rows: 3, "aria-label": "What should change?", placeholder: "What should change? e.g. \"Label both axes\"" });
   const scene = h("select", { class: "make-what", "aria-label": "Which scene" },
     h("option", { value: "" }, "Whole video"),
     (lesson.video?.scenes || []).map((s, i) => h("option", { value: String(i + 1) }, `Scene ${i + 1}: ${s.heading}`)));
-  const send = h("button", { class: "btn primary", onclick: async () => {
+  const send = h("button", { class: "btn", onclick: async () => {
     if (!notes.value.trim()) return toast("Say what should change.");
     send.disabled = true;
     try {
@@ -1822,19 +1823,16 @@ async function viewStudio(lesson) {
       await watchJobs(); paint();
     } catch (e) { toast(e.message); send.disabled = false; }
   } }, "Change the video");
-  const studioRegen = !isShort && lesson.source_note ? regenVideoControl(lesson, () => route(), { cls: "btn", label: "Regenerate this video" }) : null;
+  const studioRegen = !isShort && lesson.source_note ? regenVideoControl(lesson, () => route(), { cls: "btn small", label: "Write it again" }) : null;
   // redraw: the pictures drawn again under today's rules (pictures of the things it names, with their
   // motion and sounds), every word kept, so a new render reuses the recorded voice
-  const redrawBtn = h("button", { class: "btn", onclick: async () => {
+  const redrawBtn = h("button", { class: "btn small", title: "Draws the pictures again with today's icons, motion and sounds. Every word stays, so the recorded voice is reused.", onclick: async () => {
     redrawBtn.disabled = true;
     try { await api(`/api/lessons/${id}/redraw`, { method: "POST" }); await watchJobs(); paint(); }
     catch (e) { toast(e.message); redrawBtn.disabled = false; }
-  } }, isShort ? "Redraw the pictures" : "Redraw the pictures and shorts");
-  const changeForm = h("div", { class: "studio-form" }, notes, h("div", { class: "row gap", style: "margin-top: 0" }, send, (lesson.video?.scenes.length || 0) > 1 ? scene : null),
-    h("div", { class: "row gap" }, redrawBtn,
-      h("span", { class: "muted small" }, "Draws the pictures again with today's icons, motion and sounds. The words stay exactly the same, so the next render reuses the recorded voice.")),
-    studioRegen ? h("div", { class: "row gap" }, studioRegen.button,
-      h("span", { class: "muted small" }, "Writes the whole video again from its note, words included, under today's rules. The next render records the new narration.")) : null);
+  } }, "Redraw the pictures");
+  const changeForm = h("div", { class: "studio-form" }, notes, h("div", { class: "row gap" }, (lesson.video?.scenes.length || 0) > 1 ? scene : null, send),
+    h("div", { class: "studio-again" }, h("span", { class: "muted small" }, studioRegen ? "Or start over. Redrawing keeps every word; writing it again starts from the note." : "Or keep every word and draw it again."), h("div", { class: "row gap" }, redrawBtn, studioRegen?.button)));
 
   // render: the MP4, played here from the file itself before it's downloaded
   const renderBtn = h("button", { class: "btn primary", onclick: async () => {
@@ -1865,47 +1863,44 @@ async function viewStudio(lesson) {
     if (!render.isConnected) return document.removeEventListener("jobs", onJobs);
     const j = busy();
     const changing = j?.kind === "video", rendering = j?.kind === "export";
-    if (changing) paintJob(changes, j, /^Redrawing/.test(j.title) ? "Redrawing the pictures" : /^New video/.test(j.title) ? "Making a new video" : "Changing the video", "The preview above updates when it's done.");
+    if (changing) { paintJob(changes, j, /^Redrawing/.test(j.title) ? "Redrawing the pictures" : /^New video/.test(j.title) ? "Making a new video" : "Changing the video", "The preview above updates when it's done."); changeFold.open = true; }
     else { send.disabled = false; redrawBtn.disabled = false; changes.replaceChildren(changeForm); }
+    changeFold.say(changing ? "Being changed" : "");
     const mp4 = files.find((f) => f.name.endsWith(".mp4"));
-    const kids = [];
-    const publishing = j?.kind === "publish";
-    if (rendering || publishing) { const host = renderJob; paintJob(host, j, publishing ? "Publishing to YouTube" : /^New voice/.test(j.title) ? "Changing the voice" : /^Exporting everything/.test(j.title) ? "Exporting the video, shorts and thumbnails" : "Rendering", ""); kids.push(host); }
+    const kids = [], publishing = j?.kind === "publish", current = mp4 && !mp4.stale;
+    if (rendering || publishing) { paintJob(renderJob, j, publishing ? "Publishing to YouTube" : /^New voice/.test(j.title) ? "Changing the voice" : /^Exporting everything/.test(j.title) ? "Exporting the video, shorts and thumbnails" : "Rendering", ""); doNow.replaceChildren(renderJob); }
     else {
       renderBtn.disabled = changing;
+      renderBtn.className = current ? "btn" : "btn primary";
+      renderBtn.textContent = mp4 ? "Render it again" : "Render the video";
       if (everythingBtn) everythingBtn.disabled = changing || !!shortsJob();
       const left = unposted();
-      publishBtn.disabled = changing || !!shortsJob() || !ytInfo?.connected || !left.length;
+      publishBtn.disabled = changing || !!shortsJob() || !left.length;
       publishBtn.textContent = !left.length ? "On the YouTube schedule" : posts.some((p) => p.status !== "error") ? "Publish the rest to YouTube" : "Publish to YouTube";
-      kids.push(h("div", { class: "row gap", style: "margin-top: 0" }, renderBtn, everythingBtn, publishBtn,
-        mp4?.stale ? h("span", { class: "muted small" }, "The video changed since this render: render it again.") : null));
-      if (everythingBtn) kids.push(h("p", { class: "muted small" }, (lesson.shorts?.length
-        ? `Export everything renders the video and its ${lesson.shorts.length === 1 ? "short" : `${lesson.shorts.length} shorts`} (reusing renders that are up to date), makes a thumbnail for each, and zips them with every caption file, description and an upload checklist.`
-        : "Export everything renders the video, makes its thumbnail, and zips it with the captions, description and an upload checklist.")
-        + (shortsJob() ? " Wait for the shorts to finish first." : "")));
-      kids.push(publishNote(left));
+      doNow.replaceChildren(...[current ? h("a", { class: "btn primary", href: mp4.url, download: mp4.name }, "Download the video") : renderBtn,
+        h("span", { class: "muted small" }, current ? "" : mp4 ? "The video changed since the last render." : "An MP4 with narration, captions and a description.")]);
+      kids.push(h("div", { class: "row gap", style: "margin-top: 0" }, current ? renderBtn : null, everythingBtn, ytInfo?.connected ? publishBtn : null),
+        everythingBtn ? h("p", { class: "muted small" }, `Export everything zips the video${lesson.shorts?.length ? `, its ${lesson.shorts.length === 1 ? "short" : `${lesson.shorts.length} shorts`}` : ""}, thumbnails, captions and descriptions.${shortsJob() ? " Wait for the shorts to finish first." : ""}`) : null, publishNote(left));
     }
+    filesFold.say(rendering ? "Rendering" : publishing ? "Publishing" : current ? "Ready to download" : mp4 ? "Out of date" : "Not rendered yet");
 
     if (mp4) {
       const player = mp4.url === shownMp4 ? render.querySelector("video") : h("video", { class: "studio-mp4", controls: true, preload: "metadata", src: `${mp4.url}?v=${mp4.bytes}` });
       shownMp4 = mp4.url;
-      kids.push(h("p", { class: "muted small" }, "This is the rendered file. Watch it before you download."), player,
+      kids.push(player,
         h("div", { class: "export-files" }, "Download: ", ...files.flatMap((f, i) => [i ? " · " : "", h("a", { href: f.url, download: f.name }, f.label)])),
         revoiceRow(`/api/lessons/${id}`, mp4, paint));
-    } else if (!rendering) kids.push(h("p", { class: "muted small" }, isShort
-      ? "Renders a vertical 1080×1920 MP4 for Shorts and Reels with the captions burned in, plus a description that points to the full lesson."
-      : "Renders a 1080p MP4 with narration, plus captions (.srt) and a description with chapter timestamps."));
+    }
     if (isShort && parent) kids.push(h("p", { class: "muted small" }, "When you upload it, set ", h("strong", {}, parent.title),
       " as the short's Related Video in YouTube Studio. That link, shown on the short itself, is what sends viewers to the full lesson."));
     if (posts.length) kids.push(h("div", { class: "yt-posts" }, h("h3", { class: "yt-sub" }, "On YouTube"), postList(posts, { onChange: refreshPosts })));
-    render.replaceChildren(...kids);
+    render.replaceChildren(...kids.filter(Boolean));
     paintShelf();
   }
 
   function publishNote(left) {
     if (!ytInfo) return null;
-    if (!ytInfo.connected) return h("p", { class: "muted small" }, "To publish straight to your channel, ",
-      h("a", { href: "#/settings/youtube" }, "connect YouTube in Settings"), ".");
+    if (!ytInfo.connected) return h("p", { class: "muted small" }, h("a", { href: "#/settings/youtube" }, "Connect YouTube"), " to publish from here.");
     if (!left.length) return null;
     const sched = ytInfo.schedule;
     const n = left.filter((x) => x !== id).length, shorts = n === 1 ? "short" : `${n} shorts`;
@@ -1929,10 +1924,11 @@ async function viewStudio(lesson) {
       h("a", { class: "short-tile", href: `#/lesson/${s.id}` },
         s.angle ? h("span", { class: "short-angle" }, s.angle) : null,
         h("strong", { class: "short-title" }, s.title)))));
-    if (job) { paintJob(shelfJob, job, "Making the shorts", ""); kids.push(shelfJob); }
+    shortsFold.say(job ? "Being made" : items.length ? String(items.length) : "None yet");
+    if (job) { shortsFold.open = true; paintJob(shelfJob, job, "Making the shorts", ""); kids.push(shelfJob); }
     else if (!items.length) kids.push(
-      h("p", { class: "muted small" }, "Six vertical shorts, 30 to 45 seconds each. Each one teaches a single idea from this video in its own way and points viewers to the full lesson."),
-      h("div", { class: "row gap", style: "margin-top: 0" }, h("button", { class: "btn primary", disabled: !lesson.video, onclick: async (e) => {
+      h("p", { class: "muted small" }, "Six vertical videos of 30 to 45 seconds, each on one idea from this one."),
+      h("div", { class: "row gap", style: "margin-top: 0" }, h("button", { class: "btn", disabled: !lesson.video, onclick: async (e) => {
         e.currentTarget.disabled = true;
         try { await api(`/api/lessons/${id}/shorts`, { method: "POST" }); await watchJobs(); paint(); }
         catch (err) { toast(err.message, 5000); e.currentTarget.disabled = false; }
@@ -1996,10 +1992,10 @@ async function viewLesson(id, phase, unit = null) {
   const body = h("div", { class: "phase-body" });
   const chat = lessonChat(lesson, phase, body);
   const plan = unit && state.plans.find((p) => p.id === unit.planId);
-  setMain(h("section", { class: `page lesson${meta.done.includes(phase) ? " revisit" : ""}` },
+  setMain(h("section", { class: `page lesson${phase === "visualize" ? " seeing" : ""}${meta.done.includes(phase) ? " revisit" : ""}` },
     strip([...(plan ? planCrumbs(plan) : unit ? [["The unit", `#/plan/${unit.planId}`]] : [courseCrumb(lesson)]),
       PHASES.find((p) => p.key === phase)?.label], [chat.button, menu, moreMenu(sourceNote(lesson), regen?.button, del)], lesson.title),
-    head(lesson.title, lesson.summary, { figure: headFigure(id, meta), extra: [narrationBadge(lesson), downloads] }),
+    head(lesson.title, phase === "visualize" ? "" : lesson.summary, { figure: headFigure(id, meta), extra: [narrationBadge(lesson), downloads] }), // under the video there, so it sits high
     tabs, body, chat.panel));
 
   const next = (p) => () => markDone(id, phase).then(() => { location.hash = `#/lesson/${id}/${p}${tail}`; });
@@ -2032,6 +2028,7 @@ async function viewLesson(id, phase, unit = null) {
     const stop = runVideo(lesson, body, { h, rich, shuffle, stripMd, narrator, speeds, onFinish: next("guided"), markDone, safeSet, VOICE_NAMES, videoTheme, setVideoTheme, onTheme: route, resume, savePosition, rate,
       warmVoice: narrator.provider === "elevenlabs" ? !!state.status?.warm_voice : undefined });
     const stats = videoStats(lesson);
+    if (lesson.summary) body.append(h("p", { class: "seeing-for" }, lesson.summary));
     body.append(stats.el);
     cleanup = () => { stop(); stats.stop(); };
   }
@@ -2058,7 +2055,7 @@ const SETTING_NAMES = { music: "Music", captions: "Captions", theme: "Theme", ra
 function videoStats(lesson) {
   const pct = (v) => (v == null ? "–" : `${Math.round(v * 100)}%`);
   const body = h("div", { class: "stats-body" }, loadingView("Adding up the viewings"));
-  const el = h("details", { class: "video-stats sheet", ontoggle: (e) => { if (e.target.open) load(); } },
+  const el = h("details", { class: "video-stats", ontoggle: (e) => { if (e.target.open) load(); } },
     h("summary", {}, h("span", {}, "Video stats"), h("span", { class: "fold-chevron", "aria-hidden": "true" })), body);
   let alive = true;
   async function load() {
@@ -2293,16 +2290,16 @@ function runVisualize(lesson, root, onFinish) {
   // The end-of-scene check. Resolves "continue", "rewatch", or "closed" (the user jumped away).
   function askCheck(si, check) {
     return new Promise((resolve) => {
-      const choices = check._order || (check._order = shuffle(check.choices));
+      const choices = check._order || (check._order = shuffle(check.choices)), look = choiceLook(check, rich);
       const feedback = h("div", { class: "feedback", "aria-live": "polite" });
       const done = (outcome) => { el.remove(); closeCheck = null; document.removeEventListener("keydown", keys, true); narrator.stop(); resolve(outcome); };
       const buttons = choices.map((c, k) => h("button", { class: "choice", "data-value": c, onclick: () => pick(c) },
-        h("span", { class: "key" }, String.fromCharCode(65 + k)), rich(c)));
+        h("span", { class: "key" }, String.fromCharCode(65 + k)), look.body(c)));
       const el = h("div", { class: "stage-check", role: "dialog", "aria-label": "Quick check" },
         h("div", { class: "check-card" },
           h("p", { class: "check-where" }, `Quick check, scene ${si + 1} of ${lesson.visualize.length}`),
           h("p", { class: "question" }, rich(check.question)),
-          h("div", { class: "choices" }, buttons), feedback));
+          h("div", { class: `choices ${look.cls}` }, buttons), feedback));
       stageEl.append(el);
       caption.replaceChildren(); caption.dataset.text = "";
       if (!narrator.muted) narrator.speak(toSpeech(check.question));
@@ -2501,10 +2498,10 @@ function answerInput(item, onSubmit) {
   const type = item.answer_type || item.type;
   let el, getVal, focusEl;
   if (type === "mcq" && item.choices?.length) {
-    const choices = item._shuffled || (item._shuffled = shuffle(item.choices));
-    el = h("div", { class: "choices", role: "group" }, choices.map((c, i) =>
+    const choices = item._shuffled || (item._shuffled = shuffle(item.choices)), look = choiceLook(item, rich);
+    el = h("div", { class: `choices ${look.cls}`, role: "group" }, choices.map((c, i) =>
       h("button", { class: "choice", "data-value": c, onclick: (e) => { if (el.classList.contains("locked")) return; el.querySelectorAll(".choice").forEach((b) => b.classList.remove("picked")); e.currentTarget.classList.add("picked"); onSubmit(c); } },
-        h("span", { class: "key" }, String.fromCharCode(65 + i)), rich(c))));
+        h("span", { class: "key" }, String.fromCharCode(65 + i)), look.body(c))));
     getVal = () => el.querySelector(".picked")?.dataset.value ?? "";
     focusEl = el.querySelector("button");
   } else {
@@ -3427,8 +3424,8 @@ function takeExam(root, exam, ctx) {
     const flag = h("button", { class: `flag${flags.has(q.id) ? " on" : ""}`, type: "button", title: "Flag for review", "aria-label": `Flag question ${num} for review`, "aria-pressed": String(flags.has(q.id)), onclick: () => { flags.has(q.id) ? flags.delete(q.id) : flags.add(q.id); flag.classList.toggle("on", flags.has(q.id)); flag.setAttribute("aria-pressed", String(flags.has(q.id))); save(); }, html: iconHtml("flag") });
     let input;
     if (q.type === "mcq" || q.type === "select") {
-      const multi = q.type === "select";
-      input = h("div", { class: "exam-choices" }, q.choices.map((c, i) => {
+      const multi = q.type === "select", look = choiceLook(q, rich);
+      input = h("div", { class: `exam-choices ${look.cls}` }, q.choices.map((c, i) => {
         const checked = multi ? (answers[q.id] || []).includes(c) : answers[q.id] === c;
         return h("label", { class: "exam-choice" },
           h("input", { type: multi ? "checkbox" : "radio", name: q.id, checked, onchange: (e) => {
@@ -3436,7 +3433,7 @@ function takeExam(root, exam, ctx) {
             else answers[q.id] = c;
             save();
           } }),
-          h("span", { class: "key" }, String.fromCharCode(65 + i)), rich(c));
+          h("span", { class: "key" }, String.fromCharCode(65 + i)), look.body(c));
       }));
     } else {
       const long = q.type === "long";
@@ -3489,6 +3486,12 @@ function takeExam(root, exam, ctx) {
   }
 }
 
+// answers that were pictures, as the pictures that were picked, with their words
+function seen(q, picked) {
+  const pics = picturesOf(q), all = [picked].flat().filter((c) => pics?.has(c));
+  return all.length ? h("div", { class: "pics-seen" }, all.map((c) => h("figure", {}, pictureEl(pics.get(c)), h("figcaption", {}, rich(c))))) : null;
+}
+
 async function examResults(root, examLite, attempt) {
   const exam = await api(`/api/exams/${examLite.id}?reveal=true`);
   let index = {};
@@ -3509,8 +3512,8 @@ async function examResults(root, examLite, attempt) {
       return h("article", { class: `exam-q graded ${r.awarded >= q.points ? "ok" : r.awarded > 0 ? "part" : "miss"}` },
         h("header", {}, mark(r.awarded >= q.points ? "right" : r.awarded > 0 ? "shown" : "wrong"), h("span", { class: "q-num" }, `${n}.`), h("span", { class: "q-pts" }, `${r.awarded ?? 0} of ${q.points}`)),
         h("div", { class: "q-prompt" }, rich(q.prompt)),
-        h("div", { class: "q-answer" }, h("span", { class: "muted small" }, "Your answer"), h("div", { class: "given" }, Array.isArray(given) ? given.join("; ") || "Left blank" : given || "Left blank")),
-        r.awarded < q.points ? h("div", { class: "q-answer" }, h("span", { class: "muted small" }, "Answer"), rich(Array.isArray(q.answer) ? q.answer.join("; ") : q.answer)) : null,
+        h("div", { class: "q-answer" }, h("span", { class: "muted small" }, "Your answer"), h("div", { class: "given" }, seen(q, given) || (Array.isArray(given) ? given.join("; ") || "Left blank" : given || "Left blank"))),
+        r.awarded < q.points ? h("div", { class: "q-answer" }, h("span", { class: "muted small" }, "Answer"), seen(q, q.answer) || rich(Array.isArray(q.answer) ? q.answer.join("; ") : q.answer)) : null,
         r.feedback ? h("div", { class: "fb shown" }, rich(r.feedback)) : null,
         q.explanation ? h("p", { class: "muted small" }, rich(q.explanation)) : null);
     }))),

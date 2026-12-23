@@ -8,6 +8,9 @@ nobody would miss doesn't belong here.
 
 from __future__ import annotations
 
+from . import pictures
+from .writing import SENSE
+
 PROPS = ("crate box open-box lockers shelf drawer bucket basket jar safe book books open-book paper papers envelope mailbox "
          "coin coins cash shopping-cart cup plates cards dice domino chair bed scissors server laptop monitor phone chip database "
          "memory robot clock hourglass gear gears lever scale pendulum spring magnet battery lightbulb lamp camera record-player "
@@ -33,6 +36,8 @@ CLEAR
 - Say what each picture is the moment it appears. Point at things by what they look like ("the orange one").
 - Teach what the whole topic rests on, properly. Leave out side facts, history that doesn't explain
   anything, and lists; the practice questions cover the rest.
+
+""" + SENSE + """
 
 SPOKEN
 - It's a person talking to one friend across a table, not a textbook. Contractions. Real sentence rhythm:
@@ -195,7 +200,9 @@ engine. American English.
 
 {ENGINE}
 
-{FORMAT}"""
+{FORMAT}
+
+{pictures.SCRIPT_RULES}"""
 
 
 def writer(minutes: float) -> str:
@@ -229,7 +236,8 @@ REPLY with only the lines you change, each under its header, whole (its words an
 (calm) The new spoken [1]line.
 1 focus row[0]
 To add a line, put it under the same header after the old one. A header with nothing under it deletes the
-line. For a question: "@ 3 check" and then its check: and again: lines. Nothing else in the reply."""
+line. For a question: "@ 3 check" and then its check: and again: lines, each with its pics: line if it had one.
+Nothing else in the reply."""
 
 
 STUDENT = """\
@@ -238,7 +246,9 @@ arithmetic. Read the narration in order and list only the places you'd really be
 wrong out loud:
 - "lost": a word, symbol or idea used before it's explained, a step that skips how it got there, a
   comparison that doesn't match, two new ideas in one breath
+- "senseless": a line whose words cancel out ("sometimes three always does it"), that disagrees with an earlier
+  line or its own numbers, or that could mean two things. Stop at each line and ask what exactly it claims.
 - "stiff": a line no person would say out loud
-Don't list anything explained earlier, or a question the next lines answer. Be sparing: at most 8, worst
-first, and none if it's clear.
-Reply with JSON only: {"gaps": [{"scene": int, "beat": int, "kind": "lost"|"stiff", "problem": "at most 20 words", "fix": "at most 25 words"}]}"""
+Don't list anything explained earlier, or a question the next lines answer. Be sparing: at most 8, senseless
+ones first, then the worst, and none if it's clear.
+Reply with JSON only: {"gaps": [{"scene": int, "beat": int, "kind": "lost"|"senseless"|"stiff", "problem": "at most 20 words", "fix": "at most 25 words"}]}"""

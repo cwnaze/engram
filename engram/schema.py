@@ -10,6 +10,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .pictures import Pictured
+
 VisualKind = Literal["title", "text", "list", "equation", "code", "array", "tree", "graph", "compare", "callout"]
 
 
@@ -45,7 +47,7 @@ class Beat(BaseModel):
     cues: list[Cue] = []
 
 
-class SceneCheck(BaseModel):
+class SceneCheck(Pictured):
     """A quick multiple-choice question shown when a scene ends, to confirm it landed."""
     question: str
     choices: list[str] = Field(min_length=2)
@@ -65,7 +67,7 @@ class Scene(BaseModel):
     check: Optional[SceneCheck] = None
 
 
-class GuidedStep(BaseModel):
+class GuidedStep(Pictured):
     instruction: str  # what the guide says before the learner acts
     question: str
     answer_type: Literal["mcq", "numeric", "short"]
@@ -83,7 +85,7 @@ class GuidedExercise(BaseModel):
     steps: list[GuidedStep] = Field(min_length=1)
 
 
-class Card(BaseModel):
+class Card(Pictured):
     id: str = ""
     type: Literal["mcq", "numeric", "short"]
     prompt: str
@@ -92,7 +94,7 @@ class Card(BaseModel):
     explanation: str = ""
 
 
-class Predict(BaseModel):
+class Predict(Pictured):
     """The learner commits to a guess before a scene's reveal: the player pauses after the beat that
     carries it and asks. No feedback then; the reveal is the feedback."""
     prompt: str
@@ -237,7 +239,7 @@ class Plan(BaseModel):
 # ---------------------------------------------------------------- practice exams
 
 
-class ExamQuestion(BaseModel):
+class ExamQuestion(Pictured):
     id: str = ""
     type: Literal["mcq", "select", "numeric", "short", "long"]
     prompt: str

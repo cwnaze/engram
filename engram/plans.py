@@ -26,6 +26,7 @@ from pydantic import BaseModel
 from . import guard
 from . import lessons as lessons_mod
 from . import narration
+from . import pictures
 from . import secretary
 from .config import settings
 from .schema import Exam, Lesson, Plan, PlanLesson
@@ -687,7 +688,7 @@ model answer), "points" (1 for objective questions, 2-5 for written ones), "rubr
 questions: how partial credit is earned), "explanation" (one or two sentences), "topic" (the
 lecture's title), and "lesson" (the lecture's key, e.g. "l3").
 Reply with one JSON object and nothing else:
-{"title": str, "minutes": int, "instructions": str, "sections": [{"title": str, "questions": [question]}]}""" + "\n\n" + WRITING + "\n\n" + MATH_TEXT
+{"title": str, "minutes": int, "instructions": str, "sections": [{"title": str, "questions": [question]}]}""" + "\n\n" + WRITING + "\n\n" + MATH_TEXT + "\n\n" + pictures.JSON_RULES
 
 
 def _usable(q) -> bool:
@@ -896,6 +897,10 @@ def attach_lesson(plan_id: str, key: str, lesson_id: str) -> None:
 def get_exam(exam_id: str) -> Exam | None:
     path = EXAMS / f"{_check_id(exam_id)}.json"
     return Exam.model_validate_json(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def all_exams() -> list[Exam]:
+    return [e for e in (get_exam(p.stem) for p in sorted(EXAMS.glob("*.json"))) if e]
 
 
 def import_exam(exam: Exam, plan_id: str = "", session_id: str = "") -> Exam:

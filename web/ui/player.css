@@ -1,5 +1,8 @@
 /* The player's own chrome: what sits over, under and around the picture. (The markup is video.js's.) */
 .player { display: flex; flex-direction: column; gap: 12px; scroll-margin-bottom: 18px; }
+/* the picture is as wide as leaves its controls in the window, under the page's title */
+.player:not(.vertical, .filled, :fullscreen) { width: 100%; max-width: max(520px, calc((100dvh - var(--above, 268px)) * 16 / 9)); margin-inline: auto; } .seeing { --above: 366px; }
+.player:has(.stage-start:not([hidden])) .caption { display: none; }
 .stage-start, .stage-finish, .stage-loading {
   position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; border: 0;
   color: var(--ink); font: 600 18px var(--sans); background: color-mix(in srgb, var(--m-bg-b) 72%, transparent);
@@ -9,7 +12,7 @@
 .stage-loading .progress { width: min(240px, 60%); }
 .stage-finish { background: color-mix(in srgb, var(--m-bg-b) 88%, transparent); animation: rise .4s var(--out) both; }
 .stage-finish strong { font: 650 clamp(24px, 3vw, 36px)/1.1 var(--display); }
-.stage-restart { position: absolute; z-index: 6; left: 0; right: 0; bottom: 18px; margin: 0 auto; width: max-content; }
+.stage-restart { position: absolute; z-index: 6; left: 0; right: 0; top: min(calc(50% + 92px), calc(100% - 46px)); margin: 0 auto; width: max-content; }
 .big-play { position: relative; display: grid; place-items: center; width: 84px; height: 84px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); font-size: 0; transition: transform .22s var(--out); }
 .big-play::before { content: ""; position: absolute; left: 50%; top: 50%; width: 34px; height: 34px; translate: calc(-50% + 3px) -50%; background: currentColor; mask: var(--i-play) center / contain no-repeat; }
 .revisit .big-play { background: var(--ink); color: var(--paper); }
@@ -40,16 +43,20 @@
 .controls .ctl.small[aria-pressed="false"] { color: var(--ink-2); }
 .rate { height: 36px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-2); font-size: 14px; cursor: pointer; }
 .rate:hover { background: var(--sel); color: var(--ink); }
-.rate.cc { width: 104px; }
+/* the settings, one row each, over the picture's corner */
+.player-menu { position: relative; } .player-menu > summary { list-style: none; } .player-menu > summary::-webkit-details-marker { display: none; } .player-menu[open] > summary { background: var(--sel); color: var(--ink); }
+.pm-list { position: absolute; z-index: 30; right: 0; bottom: calc(100% + 8px); width: 256px; padding: 6px; border-radius: 8px; background: var(--card); box-shadow: 0 0 0 1px var(--rule), 0 18px 36px -16px rgb(0 0 0 / 60%); animation: rise .16s var(--out); }
+.pm-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 40px; padding: 0 12px; border: 0; border-radius: 4px; background: none; color: var(--ink); font-size: 15px; text-align: left; cursor: pointer; } .pm-row:hover:not(:disabled) { background: var(--hover); } .pm-row:disabled { opacity: .55; cursor: default; } .pm-state { color: var(--ink-3); } .pm-row[aria-checked="true"] .pm-state { color: var(--ink); font-weight: 600; } .pm-row .cc { width: 112px; margin-right: -8px; text-align: right; } .misread-btn { border-top: 1px solid var(--rule-2); }
 .rate option { background: var(--card); color: var(--ink); }
 /* the transport's glyphs, drawn in the interface's own icon family */
-.controls .ctl:is([aria-label="Play"], [aria-label="Pause"], [aria-label="Replay"], [aria-label="Previous"], [aria-label="Next"], [aria-label="Full screen"], [aria-label="Exit full screen"]) { font-size: 0; }
-.controls .ctl:is([aria-label="Play"], [aria-label="Pause"], [aria-label="Replay"], [aria-label="Previous"], [aria-label="Next"], [aria-label="Full screen"], [aria-label="Exit full screen"])::before { content: ""; position: absolute; left: 50%; top: 50%; width: 20px; height: 20px; translate: -50% -50%; background: currentColor; mask: var(--g) center / contain no-repeat; }
+.controls .ctl:is([aria-label="Play"], [aria-label="Pause"], [aria-label="Replay"], [aria-label="Previous"], [aria-label="Next"], [aria-label="Full screen"], [aria-label="Exit full screen"], [aria-label="Video settings"]) { font-size: 0; }
+.controls .ctl:is([aria-label="Play"], [aria-label="Pause"], [aria-label="Replay"], [aria-label="Previous"], [aria-label="Next"], [aria-label="Full screen"], [aria-label="Exit full screen"], [aria-label="Video settings"])::before { content: ""; position: absolute; left: 50%; top: 50%; width: 20px; height: 20px; translate: -50% -50%; background: currentColor; mask: var(--g) center / contain no-repeat; }
 .ctl[aria-label="Play"] { --g: var(--i-play); } .ctl[aria-label="Play"]::before { margin-left: 1.5px; }
 .ctl[aria-label="Pause"] { --g: var(--i-pause); } .ctl[aria-label="Replay"] { --g: var(--i-replay); }
 .ctl[aria-label="Previous"] { --g: var(--i-back); } .ctl[aria-label="Next"] { --g: var(--i-skip); }
-.ctl[aria-label="Full screen"] { --g: var(--i-full); } .ctl[aria-label="Exit full screen"] { --g: var(--i-small); }
+.ctl[aria-label="Video settings"] { --g: var(--i-tune); } .ctl[aria-label="Full screen"] { --g: var(--i-full); } .ctl[aria-label="Exit full screen"] { --g: var(--i-small); }
 :root {
+  --i-tune: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M4 7h9M19 7h1M4 17h1M11 17h9'/%3E%3Ccircle cx='16' cy='7' r='2.500'/%3E%3Ccircle cx='8' cy='17' r='2.500'/%3E%3C/svg%3E");
   --i-play: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M7 4.8v14.4a.9.9 0 0 0 1.400.8l11-7.200a1 1 0 0 0 0-1.600l-11-7.200A.9.9 0 0 0 7 4.800z'/%3E%3C/svg%3E");
   --i-pause: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M7 5h3.500v14H7zM13.500 5H17v14h-3.500z'/%3E%3C/svg%3E");
   --i-back: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M19 5.500v13L9 12zM5.500 5.500H7.500v13H5.500z'/%3E%3C/svg%3E");
@@ -74,6 +81,9 @@
 .check-card .choice { padding: 8px 12px; font-size: 14.5px; }
 .check-card .fb { padding: 10px 12px; font-size: 14px; }
 .check-card .feedback:not(:empty) { margin-top: 2px; display: flex; flex-direction: column; gap: 8px; }
+
+.check-card.wide { width: min(860px, 100%); } .check-card .pics.pics-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); } .check-card .pics .choice { padding: 10px; } .check-card .pics .pic-words { font-size: 13.5px; }
+.stage-predict .pics { display: grid; gap: 8px; } .stage-predict .pics.pics-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); } .stage-predict .pics .choice { padding: 6px; } .stage-predict .pics .pic-box { max-width: 170px; }
 
 /* the guess before a reveal: a low, short card with the picture left clear above it, since the
    learner reasons from what's on screen */
@@ -185,3 +195,9 @@
 .short-angle { position: absolute; top: 14px; left: 14px; font-size: 13px; font-weight: 600; color: var(--m-muted); }
 .short-title { font: 650 18px/1.2 var(--m-display); text-wrap: balance; }
 @media (max-width: 640px) { .stage-start { gap: 8px; font-size: 16px; } .big-play { width: 60px; height: 60px; } .big-play::before { width: 25px; height: 25px; } .stage-start:has(+ .stage-restart) { padding-bottom: 40px; } .stage-restart { bottom: 8px; } .ctl { width: 44px; height: 44px; } }
+
+/* on a phone the picture is too short to ask over: the question gets a taller stage and two columns */
+@media (max-width: 560px) {
+  .player:not(.vertical, .filled, :fullscreen) .video-stage:has(> .stage-check) { aspect-ratio: auto; height: min(500px, 72dvh); max-height: none; }
+  .player :is(.check-card, .stage-predict) .pics.pics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

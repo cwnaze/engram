@@ -20,7 +20,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from . import direct, icons, llm, script
+from . import clarity, direct, icons, llm, pictures, script
 from .browser import GPU, BrowserError, launch
 from .config import settings
 from .lessons import _ask_json, _keep_bad_reply, _norm_words
@@ -87,11 +87,11 @@ def explain_audit(video: Video, note_name: str = "") -> list[str]:
     for si, sc in enumerate(video.scenes, 1):
         lines.append(f"Scene {si} ({sc.heading}):")
         lines += [f"  {bi}: {b.narration}" for bi, b in enumerate(sc.beats, 1)]
-    data = _ask_json(direct.STUDENT, "\n".join(lines), effort="low", tier="light", step="audit")
+    data = _ask_json(direct.STUDENT, "\n".join(lines), effort="medium", tier="bulk", step="audit")
     out = []
     for g in (data.get("gaps") or [])[:8]:
         if isinstance(g, dict) and g.get("problem"):
-            what = "sounds wrong out loud" if g.get("kind") == "stiff" else "loses a new student"
+            what = {"stiff": "sounds wrong out loud", "senseless": "doesn't make sense"}.get(g.get("kind"), "loses a new student")
             out.append(f"Scene {g.get('scene')} beat {g.get('beat')}: this line {what}: {g['problem']} {g.get('fix', '')}".strip())
     return out
 
@@ -533,10 +533,10 @@ Reply with one JSON object and nothing else: {"say": {"<line number>": "<spoken 
 listing only the lines you changed (an empty object if none need it)."""
 
 
-def add_pronunciation(video: Video) -> int:
+def add_pronunciation(video: Video, only: list | None = None) -> int:
     """Fill each beat's `say` where the voice would mispronounce the caption. Returns how many
-    lines changed. A spoken line that doesn't keep the caption's word count is dropped."""
-    beats = [b for s in video.scenes for b in s.beats]
+    lines changed. A spoken line that doesn't keep the caption's word count is dropped. With `only`, just those beats (the rest are recorded)."""
+    beats = only if only is not None else [b for s in video.scenes for b in s.beats]
     lines = "\n".join(f"{i}: {b.narration}" for i, b in enumerate(beats, 1))
     data = _ask_json(SAY_SYSTEM, f"Narration, one numbered line per sentence:\n{lines}", effort="low", tier="light", step="say")
     changed = 0
@@ -931,7 +931,9 @@ numbers, another case, or the idea run backward) so that remembering the first q
 doesn't answer it. 3-4 choices, the wrong ones real misconceptions; "answer" is the exact text of
 the right choice; "explanation" is two or three plain sentences saying why. Math as inline LaTeX in
 $…$. Use American English. Reply with one JSON object and nothing else:
-{"question": str, "choices": [str], "answer": str, "explanation": str}"""
+{"question": str, "choices": [str], "pictures": [str], "answer": str, "explanation": str}
+
+""" + pictures.JSON_RULES
 
 
 def check_variant(lesson: Lesson, si: int) -> SceneCheck:
@@ -1641,6 +1643,18 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
     video, fixed = auto_fix(video)
     for f in fixed:
         log(f"auto-fixed: {f}")
+    # the words are read once more now that no repair will touch them: a line can pass every check on the
+    # picture and still not make sense. With the words locked they're already recorded, so they stay.
+    if lock is None:
+        log("Reading the finished script once more")
+        try:
+            done = lesson.model_copy(update={"video": video})
+            for e in clarity.proofread([done], written=False):
+                log(f"clearer ({e.id}): {e.why}")
+        except llm.LimitError:
+            raise
+        except (llm.LLMError, ValidationError) as e:
+            log(f"the last read was skipped: {e}")
     # the writer marks how odd words are said as it goes; only a video from before that needs the pass
     if any(b.say for s in video.scenes for b in s.beats) or not any(_narrated_symbols(b.narration) for s in video.scenes for b in s.beats):
         return video, report

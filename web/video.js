@@ -3,6 +3,7 @@
 /* global gsap */
 import { Motion, estimateWords, actionTimes, spokenStarts, POST_REVEAL, standsAlone } from "./motion.js";
 import { buildFilm, checkOverlay } from "./film.js";
+import { choiceLook } from "./ui/pics.js";
 import { sfx, loadSfx, playSound, soundFor, cardSound, lift } from "./sfx.js";
 import { toSpeech } from "./speech.js";
 import { api } from "./util.js";
@@ -37,9 +38,14 @@ export function runVideo(lesson, root, d) {
   const talking = () => !narrator.muted && !!narrator.audio && !narrator.audio.paused;
   const liveSfx = (action, kind, glide) => { const s = soundFor(action, kind); if (s) playSound(s, narrator.rate, talking(), glide, narrator.provider); };
   motion.sfx = liveSfx;
-  const sfxBtn = h("button", { class: "ctl small", "aria-pressed": String(sfx.enabled), title: "Sound effects", onclick: () => {
-    sfx.setEnabled(!sfx.enabled); sfxBtn.setAttribute("aria-pressed", String(sfx.enabled)); sfxBtn.textContent = sfx.enabled ? "♪ Sounds" : "♪ Off";
-  } }, sfx.enabled ? "♪ Sounds" : "♪ Off");
+  // the settings under one button: each a row that's on or off
+  const flip = (label, on, onclick) => {
+    const said = h("span", { class: "pm-state" }), row = h("button", { class: "pm-row", type: "button", role: "switch", onclick }, h("span", {}, label), said);
+    row.show = (v, text = v ? "On" : "Off") => { row.setAttribute("aria-checked", String(!!v)); said.textContent = text; };
+    row.show(on);
+    return row;
+  };
+  const sfxBtn = flip("Sound effects", sfx.enabled, () => { sfx.setEnabled(!sfx.enabled); sfxBtn.show(sfx.enabled); });
   // the music (assets/music, see engram/music.py): the track the export would mix for this lesson.
   // A short has a quiet, steady bed under it all; a video only where no one has spoken for a few
   // seconds (music under an explanation costs learning: Moreno & Mayer 2000, the coherence principle)
@@ -57,7 +63,7 @@ export function runVideo(lesson, root, d) {
     bgm.src = tracks[seed % tracks.length];
   }).catch(() => noMusic());
   const noMusic = () => {
-    musicBtn.disabled = true; musicBtn.textContent = "♫ No music";
+    musicBtn.disabled = true; musicBtn.show(false, "None added");
     musicBtn.title = "No music tracks in assets/music";
   };
   // eased on an S-curve: in over RISE once it's wanted, out over FALL (a pause should sound like a pause)
@@ -77,17 +83,17 @@ export function runVideo(lesson, root, d) {
     musicRaf = requestAnimationFrame(music);
   };
   musicRaf = requestAnimationFrame(music);
-  const musicBtn = h("button", { class: "ctl small", "aria-pressed": String(musicOn), title: "Background music", onclick: () => {
+  const musicBtn = flip("Music", musicOn, () => {
     musicOn = !musicOn;
     try { localStorage.setItem(musicKey, musicOn ? "1" : "0"); } catch {}
-    musicBtn.setAttribute("aria-pressed", String(musicOn)); musicBtn.textContent = musicOn ? "♫ Music" : "♫ Off";
-  } }, musicOn ? "♫ Music" : "♫ Off");
+    musicBtn.show(musicOn);
+  });
   const caption = h("p", { class: "caption", "aria-live": "polite" });
   // Captions under the picture: off by default, since verbatim text on top of narration and a moving
   // picture splits attention (the redundancy principle; Adesope & Nesbit 2012 found key terms, not
   // full text, carry what benefit there is). "Key terms" shows what the beat teaches; "Full" every
   // word. With the voice off, or in a YouTube preview, they're always full.
-  const CAPTION_MODES = { off: "CC Off", key: "CC Key terms", full: "CC Full" };
+  const CAPTION_MODES = { off: "Off", key: "Key terms", full: "Every word" };
   let capChoice = (() => { try { const v = localStorage.getItem("engram.captions"); return v in CAPTION_MODES ? v : "off"; } catch { return "off"; } })();
   const capMode = () => (yt || narrator.muted ? "full" : capChoice);
   let beatTeach = "";
@@ -101,14 +107,14 @@ export function runVideo(lesson, root, d) {
     caption.classList.toggle("cap-off", mode === "off");
     caption.classList.toggle("cap-key", mode === "key");
     capSelect.disabled = !!yt || narrator.muted;
+    capSelect.value = mode; // "every word" when that's forced, whatever was chosen
     if (mode === "key") { caption.dataset.text = ""; caption.replaceChildren(beatTeach ? h("span", { class: "said" }, beatTeach) : ""); }
   }
   // a line read wrong: point at the words, and it's recorded again and replayed (and logged, so a
   // word that keeps coming out wrong can get a lasting spelling)
   const misread = h("div", { class: "misread", hidden: true, role: "group", "aria-label": "Report a misread line" });
-  const misreadBtn = h("button", { class: "ctl small misread-btn", title: "A word was read wrong: record this line again",
-    "aria-expanded": "false", onclick: () => (misread.hidden ? openMisread() : closeMisread()),
-    html: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 8 2a6 6 0 0 0 3.6-1.2 1 1 0 0 1 1.4.8v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.5"/></svg><span>Misread?</span>' });
+  const misreadBtn = h("button", { class: "pm-row", type: "button", title: "Record this line again",
+    "aria-expanded": "false", onclick: () => { settings.open = false; misread.hidden ? openMisread() : closeMisread(); } }, h("span", {}, "A word was read wrong"));
   const playBtn = h("button", { class: "ctl play", "aria-label": "Play", onclick: () => toggle() }, "▶");
   const prevBtn = h("button", { class: "ctl", "aria-label": "Previous", onclick: () => userJump(idx - 1) }, "⏮");
   const nextBtn = h("button", { class: "ctl", "aria-label": "Next", onclick: () => userJump(idx + 1) }, "⏭");
@@ -119,7 +125,12 @@ export function runVideo(lesson, root, d) {
   } },
     [...new Set([...(d.speeds?.() || [0.8, 1, 1.15, 1.3, 1.5, 1.75, 2]), narrator.rate])].sort((a, b) => a - b)
       .map((r) => h("option", { value: r, selected: r === narrator.rate }, `${r}×`)));
-  const mute = h("button", { class: "ctl small", "aria-pressed": String(narrator.muted), onclick: () => { narrator.muted = !narrator.muted; mute.setAttribute("aria-pressed", String(narrator.muted)); mute.textContent = narrator.muted ? "Captions only" : "Voice on"; paintCaptionMode(); } }, narrator.muted ? "Captions only" : "Voice on");
+  const voiceBtn = flip("Voice", !narrator.muted, () => { narrator.muted = !narrator.muted; voiceBtn.show(!narrator.muted); paintCaptionMode(); });
+  const settings = h("details", { class: "player-menu", onkeydown: (e) => { if (e.key === "Escape" && settings.open) { e.stopPropagation(); settings.open = false; settings.firstElementChild.focus(); } } },
+    h("summary", { class: "ctl", title: "Captions, voice and sound", "aria-label": "Video settings" }),
+    h("div", { class: "pm-list" }, h("label", { class: "pm-row" }, h("span", {}, "Captions"), capSelect), voiceBtn, sfxBtn, musicBtn, misreadBtn));
+  const elsewhere = (e) => { if (!settings.isConnected) return document.removeEventListener("pointerdown", elsewhere); if (!settings.contains(e.target)) settings.open = false; };
+  setTimeout(() => document.addEventListener("pointerdown", elsewhere));
   // parts: a ~5-6 minute stretch of scenes, with a break after it (engram/parts.py)
   const partOf = (si) => video.scenes[si]?.part || 1;
   const partCount = Math.max(1, ...video.scenes.map((sc) => sc.part || 1));
@@ -129,7 +140,7 @@ export function runVideo(lesson, root, d) {
   const resumeBeat = resume?.beat > 0 && resume.beat < flat.length ? resume.beat : 0;
   const overlay = h("button", { class: "stage-start", onclick: () => toggle() },
     h("span", { class: "big-play" }, "▶"), h("span", {}, resumeBeat ? (flat[resumeBeat].si ? `Resume at scene ${flat[resumeBeat].si + 1} of ${video.scenes.length}` : "Pick up where you left off") : yt ? "Play the preview" : "Start the lesson"),
-    h("span", { class: "muted small" }, `${video.scenes.length} scenes · ${VOICE_NAMES[narrator.provider] || narrator.provider}`));
+    resumeBeat || video.scenes.length < 2 ? null : h("span", { class: "muted small" }, `${video.scenes.length} scenes`));
   const restart = resumeBeat ? h("button", { class: "btn ghost small stage-restart", onclick: () => { savePosition?.(0); jump(0, true); } }, "Start over") : null;
   const checkScore = h("span", { class: "check-score" });
   const finish = h("div", { class: "stage-finish", hidden: true },
@@ -143,7 +154,7 @@ export function runVideo(lesson, root, d) {
   // <video> elements, so there the player fills the window instead.
   const fsBtn = h("button", { class: "ctl", "aria-label": "Full screen", title: "Full screen (F)", onclick: () => toggleFullscreen() }, "⛶");
   const player = h("div", { class: `player${video.format === "vertical" ? " vertical" : ""}` }, stage, caption,
-    misread, h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, rate, mute, capSelect, misreadBtn, sfxBtn, musicBtn, fsBtn));
+    misread, h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, rate, settings, fsBtn));
   paintCaptionMode();
   root.replaceChildren(player);
   const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
@@ -452,7 +463,7 @@ export function runVideo(lesson, root, d) {
     misread.hidden = false;
     misread.querySelector(".misread-word")?.focus();
   }
-  misread.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); closeMisread(); misreadBtn.focus(); } });
+  misread.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); closeMisread(); settings.firstElementChild.focus(); } });
 
   function end() {
     const wasKey = keyMode;
@@ -608,10 +619,10 @@ export function runVideo(lesson, root, d) {
         body = h("form", { class: "guess-free", onsubmit: (e) => { e.preventDefault(); if (field.value.trim()) commit(field.value.trim()); } },
           field, h("button", { class: "btn primary", type: "submit" }, "Lock it in"));
       } else {
-        const choices = p._order || (p._order = shuffle(p.choices));
+        const choices = p._order || (p._order = shuffle(p.choices)), look = choiceLook(p, rich);
         buttons = choices.map((c, k) => h("button", { class: "choice", "data-value": c, onclick: () => choose(k) },
-          h("span", { class: "key" }, String.fromCharCode(65 + k)), rich(c)));
-        body = h("div", { class: "choices" }, buttons);
+          h("span", { class: "key" }, String.fromCharCode(65 + k)), look.body(c)));
+        body = h("div", { class: `choices ${look.cls}` }, buttons);
       }
       const box = h("div", { class: "stage-check stage-predict", role: "dialog", "aria-label": "Make a guess before the answer" },
         h("div", { class: "check-card" },
@@ -658,13 +669,13 @@ export function runVideo(lesson, root, d) {
   function askCheck(si, check, second = false) {
     return new Promise((resolve) => {
       let answered = false;
-      const choices = check._order || (check._order = shuffle(check.choices));
+      const choices = check._order || (check._order = shuffle(check.choices)), look = choiceLook(check, rich);
       const feedback = h("div", { class: "feedback", "aria-live": "polite" });
       const done = (outcome) => { box.remove(); closeCheck = null; document.removeEventListener("keydown", keys, true); narrator.stop(); resolve(outcome); };
-      const buttons = choices.map((c, k) => h("button", { class: "choice", "data-value": c, onclick: () => pick(c) }, h("span", { class: "key" }, String.fromCharCode(65 + k)), rich(c)));
+      const buttons = choices.map((c, k) => h("button", { class: "choice", "data-value": c, onclick: () => pick(c) }, h("span", { class: "key" }, String.fromCharCode(65 + k)), look.body(c)));
       const box = h("div", { class: "stage-check", role: "dialog", "aria-label": "Quick check" },
-        h("div", { class: "check-card" }, h("div", { class: "eyebrow" }, second ? "One more, from another angle" : `Quick check · scene ${si + 1} of ${video.scenes.length}`),
-          h("p", { class: "question" }, rich(check.question)), h("div", { class: "choices" }, buttons), feedback));
+        h("div", { class: `check-card${look.pics ? " wide" : ""}` }, h("div", { class: "eyebrow" }, second ? "One more, from another angle" : `Quick check · scene ${si + 1} of ${video.scenes.length}`),
+          h("p", { class: "question" }, rich(check.question)), h("div", { class: `choices ${look.cls}` }, buttons), feedback));
       stage.append(box);
       caption.replaceChildren(); caption.dataset.text = "";
       if (!narrator.muted) narrator.speak(checkLines(check)[0]);
@@ -811,10 +822,10 @@ export function runVideo(lesson, root, d) {
       function question() {
         if (qi >= qs.length) return reflectStep();
         const { si, ck, variant, earlier: old } = qs[qi];
-        const choices = shuffle(ck.choices);
+        const choices = shuffle(ck.choices), look = choiceLook(ck, rich);
         const fb = h("div", { class: "feedback", "aria-live": "polite" });
         let answered = false;
-        const buttons = choices.map((c, k) => h("button", { class: "choice", "data-value": c, onclick: () => pick(c) }, h("span", { class: "key" }, String.fromCharCode(65 + k)), rich(c)));
+        const buttons = choices.map((c, k) => h("button", { class: "choice", "data-value": c, onclick: () => pick(c) }, h("span", { class: "key" }, String.fromCharCode(65 + k)), look.body(c)));
         function pick(c) {
           if (answered) return;
           answered = true;
@@ -830,7 +841,7 @@ export function runVideo(lesson, root, d) {
         }
         step.replaceChildren(
           h("p", { class: "part-label" }, `Quick review · ${qi + 1} of ${qs.length}${old ? " · from earlier" : ""}`),
-          h("p", { class: "question" }, rich(ck.question)), h("div", { class: "choices" }, buttons), fb);
+          h("p", { class: "question" }, rich(ck.question)), h("div", { class: `choices ${look.cls}` }, buttons), fb);
         step._pick = (k) => buttons[k] && !answered && pick(buttons[k].dataset.value);
         buttons[0]?.focus({ preventScroll: true });
       }

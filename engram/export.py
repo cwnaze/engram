@@ -197,7 +197,13 @@ def reveals(lesson: Lesson, log=print) -> dict[int, dict]:
     with _REVEAL_GUARD:
         lock = _REVEAL_LOCKS.setdefault(lesson.id, threading.Lock())
     with lock:
-        return _reveals(lesson, log)
+        out = _reveals(lesson, log)
+    for si, c in out.items():  # not cached with them: a picture changes nothing that's said
+        ck = lesson.video.scenes[si].check
+        drawn = dict(zip(ck.choices, ck.pictures))
+        if drawn and all(x in drawn for x in c["order"]):
+            c["pictures"] = [drawn[x] for x in c["order"]]
+    return out
 
 
 def _reveals(lesson: Lesson, log=print) -> dict[int, dict]:

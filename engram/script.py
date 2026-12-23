@@ -9,6 +9,7 @@
     ask: What has to move? / Nothing / *Every block after it / Only the first
     check: ... / a / *b / c / why: ...
     again: ... / a / *b / c / why: ...
+    pics: tree a(b,c) | graph a>b b>a      (the choices above it, drawn: see pictures.py)
 
 A cue ([1]) sits inside the sentence at the word it fires on, so an action can't point at a word that
 isn't there (it was the most common mistake in the JSON), and a beat takes about half the tokens:
@@ -334,12 +335,13 @@ def _beats(lines: list[tuple[int, str]], dropped: list[str] | None = None) -> tu
     cues: dict[int, str] = {}
     last: tuple[int, dict] | None = None
     errors = []
+    asked = ""
     for n, raw in lines:
         line = raw.strip()
         if not line or line.startswith(("#", "```")):
             continue
         try:
-            m = re.match(r"^(wrong|check|again|ask|note):\s*(.*)$", line, re.S)  # lowercase only: a line may open "Check: ..."
+            m = re.match(r"^(wrong|check|again|ask|note|pics):\s*(.*)$", line, re.S)  # lowercase only: a line may open "Check: ..."
             if m:
                 key, text = m.group(1).lower(), m.group(2).strip()
                 if key == "ask":
@@ -347,8 +349,15 @@ def _beats(lines: list[tuple[int, str]], dropped: list[str] | None = None) -> tu
                         raise ScriptError("ask: comes after the line that asks it")
                     q, choices, answer, _ = _choices(text)
                     beats[-1].predict = Predict(prompt=q, choices=choices, answer=answer or (choices[0] if len(choices) == 1 else ""))
+                elif key == "pics":
+                    drawn = [p.strip() for p in text.split("|")]
+                    if asked == "ask":
+                        beats[-1].predict = Predict.model_validate({**beats[-1].predict.model_dump(), "pictures": drawn})
+                    elif asked:
+                        extra[f"{asked} pics"] = drawn
                 elif key != "note":
                     extra[key] = text
+                asked = key if key in ("ask", "check", "again") else asked
                 continue
             m = re.match(r"^\[?(\d+)\]?(?:([+-]\d*\.?\d+)s?)?[.:]?\s+([a-z]+3?)\b", line)
             if m and (m.group(3) in VERBS or m.group(3) in TYPES and not re.search(r"\[\d+\]", line[m.end():])):
@@ -394,13 +403,12 @@ def _beats(lines: list[tuple[int, str]], dropped: list[str] | None = None) -> tu
 HEAD = re.compile(r"^==\s*(.+?)\s*(?:==)?$")
 
 
-def _check(text: str, again: str = "") -> SceneCheck:
-    q, choices, answer, why = _choices(text)
-    d = {"question": q, "choices": choices, "answer": answer, "explanation": why}
-    if again:
-        q, choices, answer, why = _choices(again)
-        d["variant"] = {"question": q, "choices": choices, "answer": answer, "explanation": why}
-    return SceneCheck.model_validate(d)
+def _check(extra: dict) -> SceneCheck:
+    """The check of a scene's labeled lines, with its second question and either one's pictures."""
+    def one(key: str) -> dict:
+        q, choices, answer, why = _choices(extra[key])
+        return {"question": q, "choices": choices, "answer": answer, "explanation": why, "pictures": extra.get(f"{key} pics", [])}
+    return SceneCheck.model_validate({**one("check"), **({"variant": one("again")} if extra.get("again") else {})})
 
 
 def parse(text: str, fmt: str = "landscape", dropped: list[str] | None = None) -> Video:
@@ -439,7 +447,7 @@ def parse(text: str, fmt: str = "landscape", dropped: list[str] | None = None) -
             sc = MotionScene(heading=heading, kind=kind, beats=beats, misconception=extra.get("wrong", ""),
                              part=int(opts["part"]) if opts.get("part", "").isdigit() else 0, set=opts.get("set", "table"))
             if extra.get("check"):
-                sc.check = _check(extra["check"], extra.get("again", ""))
+                sc.check = _check(extra)
             scenes.append(sc)
         except ScriptError as e:
             errors.append(str(e))
@@ -466,12 +474,12 @@ def parse_fix(text: str, dropped: list[str] | None = None) -> tuple[dict[tuple[i
         if m := re.match(r"^(\d+)\s+check", head):
             _, extra = _beats(lines, dropped)
             if extra.get("check"):
-                checks[int(m[1])] = _check(extra["check"], extra.get("again", ""))
+                checks[int(m[1])] = _check(extra)
         elif m := re.match(r"^(\d+)\.(\d+)", head):
             got, extra = _beats(lines, dropped)
             beats[(int(m[1]), int(m[2]))] = got
             if extra.get("check"):
-                checks[int(m[1])] = _check(extra["check"], extra.get("again", ""))
+                checks[int(m[1])] = _check(extra)
         else:
             raise ScriptError(f"line {n}: a changed beat starts with @ scene.beat, like @ 3.2")
     return beats, checks
@@ -565,11 +573,16 @@ def write_beat(b: MotionBeat) -> str:
         out += [f"{spot[i]}{off} {x}" for x in _action_lines(a)]
     if b.predict:
         out.append("ask: " + " / ".join([b.predict.prompt, *(("*" if c == b.predict.answer else "") + c for c in b.predict.choices)]))
+        out += _pics_line(b.predict)
     return "\n".join(out)
 
 
 def _check_line(key: str, c) -> str:
-    return f"{key}: " + " / ".join([c.question, *(("*" if x == c.answer else "") + x for x in c.choices), f"why: {c.explanation}"])
+    return f"{key}: " + " / ".join([c.question, *(("*" if x == c.answer else "") + x for x in c.choices), f"why: {c.explanation}"]) + "".join("\n" + p for p in _pics_line(c))
+
+
+def _pics_line(q) -> list[str]:
+    return ["pics: " + " | ".join(q.pictures)] if q.pictures else []
 
 
 def write_scene(sc: MotionScene, n: int | None = None) -> str:

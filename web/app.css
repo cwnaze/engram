@@ -276,6 +276,16 @@ body.player-filled { overflow: hidden; }
 .x-bar i { display: block; height: 100%; background: var(--m-c1); transform-origin: left center; }
 .x-timer b { width: 70px; text-align: right; font: 800 54px var(--m-display); font-variant-numeric: tabular-nums; color: var(--m-c1); }
 .x-check .katex { font-size: 1.05em; }
+/* choices that are pictures: side by side, their words fading in with the answer */
+.x-choices.x-pics { grid-template-columns: repeat(3, minmax(0, 1fr)); } .x-choices.x-pics:is(.x-pics-2, .x-pics-4) { grid-template-columns: repeat(2, minmax(0, 1fr)); } .x-choices.x-pics-4 .pic-box { max-width: 420px; }
+.x-pics .x-choice { position: relative; flex-direction: column; justify-content: flex-start; gap: 14px; padding: 24px; } .x-pics .x-key { position: absolute; left: 20px; top: 20px; } .x-pics .pic-box { width: 100%; max-width: 480px; } .x-pics .pic { --pic-ground: var(--m-card); }
+.x-pics .x-body { align-items: center; text-align: center; font-size: 34px; } .x-pics :is(.x-words, .x-why) { opacity: var(--shown, 0); } .x-pics .x-why { font-size: 27px; } .x-pics .x-why:not(:empty) { display: block; }
+.x-pics .x-choice.right .pic { --pic-ground: var(--m-c2-soft); }
+
+/* a picture's own lines (ui/pics.js), in the ink around it */
+.pic { display: block; width: 100%; height: auto; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; --pic-ground: var(--card, var(--m-card)); }
+.pic text { fill: currentColor; stroke: none; font-family: var(--m-font, inherit); font-weight: 600; text-anchor: middle; dominant-baseline: central; } .pic .p-node { fill: var(--pic-ground); } .pic .p-hit { fill: color-mix(in srgb, currentColor 26%, var(--pic-ground)); } .pic .p-dot { fill: currentColor; stroke: none; } .pic .p-open { fill: var(--pic-ground); stroke-width: 2; }
+.pic .p-axis { stroke-width: 1; opacity: .42; } .pic .p-curve { stroke-width: 2.5; } .pic .p-dash { stroke-dasharray: 6 6; } .pic .p-fill { fill: color-mix(in srgb, currentColor 20%, transparent); stroke: none; } .pic .p-edge { stroke: currentColor; } .pic .p-face { fill: color-mix(in srgb, currentColor var(--l), var(--pic-ground)); stroke-width: .5; }
 
 /* ---------- video look: Night ----------
    Typeset-math serif on a near-black ground, lots of empty space, pastel concept colors that glow,

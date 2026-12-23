@@ -747,7 +747,7 @@ def answer_check(lesson_id: str, req: CheckAnswer):
             raise HTTPException(409, "that check has no second question yet")
         ck = ck.variant
     card = {"id": f"{lesson_id}-check-{req.scene}{'-v' if req.variant else ''}", "type": "mcq", "prompt": ck.question,
-            "choices": ck.choices, "answer": ck.answer, "explanation": ck.explanation}
+            "choices": ck.choices, "pictures": ck.pictures, "answer": ck.answer, "explanation": ck.explanation}
     return srs.answer_check(lesson_id, card, req.right)
 
 

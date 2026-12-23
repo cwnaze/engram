@@ -356,6 +356,7 @@ The signature. `web/ui/trace.js` plots a harmonograph curve seeded by the lesson
 
 ### Answers and Practice
 - **Choice:** a 48px minimum row with a hairline border and a lettered key. The correct answer gets an ink border, filled key and check; a wrong pick gets a red border and strike.
+- **Picture choices:** two to four equal cards, each a line drawing in ink with its letter in the corner. The choice's words are read to screen readers but stay hidden until it's answered. Two columns on a phone.
 - **Feedback:** the drawn mark, then words. Only the verdict is colored; there is no tinted panel.
 - **Run line:** one segment per card. Ink for right the first time, broken red for missed, broken second ink once a missed card is got right, accent and taller for the current one.
 - **Return chart:** each card is a dot above the day it comes back. Cards due within a day are red.
@@ -366,7 +367,9 @@ The signature. `web/ui/trace.js` plots a harmonograph curve seeded by the lesson
 - **Empty and failed:** left-aligned text that says what happened and what to do.
 
 ### Player
-- **Controls:** the scrub bar is full width with one segment per scene. The round play control is ink. The large start button is accent the first time and ink on a revisit.
+- **Controls:** the scrub bar is full width with one segment per scene. The round play control is ink. The large start button is accent the first time and ink on a revisit. Only play, speed, settings and full screen sit in the bar; captions, voice, sounds, music and reporting a misread word are rows in the settings menu.
+- **Size:** the picture is as wide as leaves its controls in the window. A lesson's goal and its stats sit under the player.
+- **YouTube page:** the player, one main action, then rows that open (`.studio-fold`), each with its state at the right.
 - **Overlays:** sheets on a translucent ground. A guess made before a reveal sits low, so the picture stays clear.
 
 ## Do's and Don'ts

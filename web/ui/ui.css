@@ -322,9 +322,9 @@ input[type="radio"]::after { content: ""; width: 8px; height: 8px; border-radius
 .phase-name { font-weight: 620; font-size: 17px; line-height: 1.25; } .phase-blurb { font-size: 14px; color: var(--ink-3); } .phase-tab.missing { opacity: .65; }
 .narration-badge { display: grid; gap: 6px; max-width: 420px; } .narration-badge p { margin: 0; }
 .video-stats, .rewatch { margin-top: 24px; } .rewatch { margin: 0 0 20px; }
-.video-stats > summary, .rewatch > summary { list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; cursor: pointer; font-weight: 600; } :is(.video-stats, .rewatch) > summary::-webkit-details-marker { display: none; }
+.video-stats > summary, .rewatch > summary { list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; cursor: pointer; font-weight: 600; } .video-stats > summary { justify-content: flex-start; padding: 8px 0; color: var(--ink-2); font-size: 15px; } .video-stats > summary:hover { color: var(--ink); } .video-stats[open] > summary .fold-chevron { transform: translateY(2px) rotate(-135deg); } :is(.video-stats, .rewatch) > summary::-webkit-details-marker { display: none; }
 .rewatch[open] .chev { transform: rotate(180deg); } .rewatch > p { margin: 0 20px 8px; } .rewatch-list { list-style: none; margin: 0; padding: 0 20px 16px; display: grid; gap: 8px; } .rewatch-list li { display: flex; align-items: baseline; gap: 10px; }
-.stats-body { padding: 0 20px 20px; display: flex; flex-direction: column; gap: 12px; } .stats-line { margin: 0; color: var(--ink-2); } .stats-scroll { overflow-x: auto; }
+.stats-body { padding: 8px 0 20px; display: flex; flex-direction: column; gap: 12px; } .stats-line { margin: 0; color: var(--ink-2); } .stats-scroll { overflow-x: auto; }
 :is(.stats-table, .topic-table) { width: 100%; border-collapse: collapse; font-size: 15px; font-variant-numeric: tabular-nums; } :is(.stats-table, .topic-table) :is(th, td) { padding: 9px 12px 9px 0; border-bottom: 1px solid var(--rule-2); text-align: left; }
 .stats-table :is(th, td) { white-space: nowrap; } :is(.stats-table, .topic-table) thead th { font-size: 14px; font-weight: 600; color: var(--ink-3); border-color: var(--rule); } .stats-table tbody th { font-weight: 550; max-width: 280px; overflow: hidden; text-overflow: ellipsis; } .num { text-align: right !important; } .stats-table tr.part-row > * { border-top: 1px solid var(--ink-3); }
 .stats-split h4 { margin: 6px 0 2px; font-size: 16px; } .stats-split p { margin: 0 0 6px; } .topic-table .weak td:first-child { font-weight: 650; }
@@ -404,12 +404,14 @@ input.s-box[type="checkbox"] { position: relative; z-index: 2; flex: none; width
 .score { display: flex; align-items: baseline; gap: 18px; } .score strong { font: 660 64px/1 var(--display); font-variant-numeric: tabular-nums; } .exam-results { display: flex; flex-direction: column; gap: 14px; } .exam-results > h2 { margin-top: 24px; } .q-answer { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 12px; margin: 8px 0; align-items: baseline; } .given { white-space: pre-wrap; } .graded .fb { margin: 10px 0; color: var(--ink-2); }
 
 /* ---------- studio ---------- */
-.studio-step { margin-bottom: 44px; } .studio-step > h2 { margin-bottom: 6px; } .studio-step > p { margin: 0 0 16px; max-width: 70ch; } .studio-panel { display: flex; flex-direction: column; gap: 14px; max-width: 760px; margin-top: 12px; } .studio-panel > p { margin: 0; } .studio-form select.input { width: auto; max-width: 100%; } .studio-form { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; } .studio-form textarea { resize: vertical; } .studio-mp4 { width: 100%; aspect-ratio: 16 / 9; border-radius: 8px; background: #000; } .video-toggle { display: inline-flex; align-items: center; gap: 9px; cursor: pointer; }
+.studio .head { padding-bottom: 18px; } .studio-now { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; margin: 22px 0 34px; } .studio-now > .making { flex: 1; }
+.studio-folds { border-top: 1px solid var(--rule); } .studio-fold { border-bottom: 1px solid var(--rule); } .studio-fold > summary { display: flex; align-items: center; gap: 14px; min-height: 60px; padding: 0 8px; cursor: pointer; list-style: none; } .studio-fold > summary::-webkit-details-marker { display: none; } .studio-fold > summary:hover { background: var(--hover); } .studio-fold > summary h2 { flex: 1; font-size: 18px; } .studio-fold[open] > summary .fold-chevron { transform: translateY(2px) rotate(-135deg); }
+.studio-panel { display: flex; flex-direction: column; gap: 14px; max-width: 760px; padding: 6px 8px 28px; } .studio-again { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; } .studio-panel > p { margin: 0; } .studio-form select.input { width: auto; max-width: 100%; } .studio-form { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; } .studio-form textarea { resize: vertical; } .studio-mp4 { width: 100%; aspect-ratio: 16 / 9; border-radius: 8px; background: #000; } .video-toggle { display: inline-flex; align-items: center; gap: 9px; cursor: pointer; }
 
 /* the guided picture's own heading, and a compact head on the lesson page so the player sits high */
 .stage-heading { font: 600 15px var(--sans); letter-spacing: 0; text-transform: none; color: var(--ink-2); }
 .viz-title { font-size: 14px; font-weight: 600; letter-spacing: 0; text-transform: none; }
-.lesson .head { padding: 6px 0 18px; } .lesson .head h1 { font-size: 34px; } .lesson .head-figure { width: 112px; height: 112px; } .lesson .lede { font-size: 17px; }
+.lesson .head { padding: 6px 0 18px; } .lesson .head h1 { font-size: 34px; } .lesson .head-figure { width: 112px; height: 112px; } .lesson .lede { font-size: 17px; } .lesson.seeing .head { align-items: center; } .lesson.seeing .head-figure { width: 72px; height: 72px; } .seeing-for { max-width: 70ch; margin: 28px 0 0; color: var(--ink-2); }
 .phase-body { scroll-margin-top: 64px; }
 
 /* ---------- smaller windows ---------- */
@@ -437,3 +439,11 @@ input.s-box[type="checkbox"] { position: relative; z-index: 2; flex: none; width
 }
 @media (prefers-reduced-motion: reduce) { .plotter .pen { animation: none; stroke-dasharray: none; } .btn, .choice, .rate-btn, .icon-btn { transition-property: background, border-color, color; } }
 ::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; } ::view-transition-old(root) { z-index: 1; } ::view-transition-new(root) { z-index: 2; }
+
+/* ---------- pictures as choices (pics.js; the drawing's own lines are in app.css, which films load too) ---------- */
+.pics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; } .pics:is(.pics-3, .pics-5, .pics-6) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.pics :is(.choice, .exam-choice) { position: relative; display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 6px; padding: 12px; border: 1px solid var(--rule); } .pics :is(.key, .mark, input) { position: absolute; top: 10px; z-index: 1; } .pics .key { left: 10px; background: var(--card); } .pics :is(.mark, input) { right: 10px; } .pics .correct .key { background: var(--ink); }
+.pics .exam-choice:has(input:checked) { border-color: var(--ink); } .pic-box { display: block; width: 100%; max-width: 300px; margin-inline: auto; } .pics .pic-words { text-align: center; font-size: 15px; line-height: 1.35; }
+.pics:not(.locked):not(:has(.correct)) .pic-words { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.pics-seen { display: flex; flex-wrap: wrap; gap: 12px; } .pics-seen figure { width: 190px; margin: 0; padding: 8px; border: 1px solid var(--rule); border-radius: 6px; } .pics-seen figcaption { font-size: 14px; text-align: center; }
+@media (max-width: 560px) { .pics.pics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } .pics :is(.choice, .exam-choice) { padding: 8px; } .pics .exam-choice .pic-box { margin-top: 26px; } }

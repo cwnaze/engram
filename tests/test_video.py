@@ -152,52 +152,6 @@ def test_pronunciation_keeps_word_count(monkeypatch):
     assert beats[2].say == "Here ex-one moves."
 
 
-def test_clarify_keeps_animation_anchors(monkeypatch):
-    from engram import lessons
-    from engram import video as V
-    from engram.schema import Lesson
-
-    lesson = Lesson.model_validate({
-        "title": "T", "summary": "s",
-        "video": {"scenes": [{"heading": "h", "beats": [
-            {"narration": "The mirror reverses the direction perpendicular.", "actions": [{"do": "focus", "at": "the mirror", "ids": []}]},
-            {"narration": "Then A flips it.", "actions": [{"do": "focus", "at": "A flips", "ids": []}]}]}]},
-        "guided": [{"title": "g", "setup": "s", "steps": [{"instruction": "i", "question": "q", "answer_type": "short", "answer": "a", "explanation": "e"}]}],
-        "practice": [{"type": "short", "prompt": "Why?", "answer": "a", "explanation": "Maps to it."}],
-    })
-    monkeypatch.setattr(lessons, "_ask_json", lambda *a, **k: {"edits": {
-        "n1.1": "The mirror flips the arrow over.",  # keeps "the mirror", fits the animation
-        "n1.2": "Then the reflection flips it.",  # drops the anchor "A flips": rejected
-        "p1.explanation": "The reflection sends (0, 1) to (0, -1).",
-        "zz": "unknown id: ignored"}})
-    monkeypatch.setattr(V, "add_pronunciation", lambda v: 0)
-    r = lessons.clarify(lesson)
-    beats = lesson.video.scenes[0].beats
-    assert beats[0].narration == "The mirror flips the arrow over."
-    assert beats[1].narration == "Then A flips it."
-    assert lesson.practice[0].explanation == "The reflection sends (0, 1) to (0, -1)."
-    assert r == {"edited": 2, "narration": 1}
-
-
-def test_clarify_reverts_narration_that_outruns_the_animation(monkeypatch):
-    from engram import lessons
-    from engram import video as V
-    from engram.schema import Lesson
-
-    lesson = Lesson.model_validate({
-        "title": "T", "summary": "s",
-        "video": {"scenes": [{"heading": "h", "beats": [
-            {"narration": "The mirror reverses it.", "actions": [{"do": "focus", "at": "The mirror", "ids": []}]}]}]},
-        "guided": [{"title": "g", "setup": "s", "steps": [{"instruction": "i", "question": "q", "answer_type": "short", "answer": "a", "explanation": "e"}]}],
-        "practice": [{"type": "short", "prompt": "Why?", "answer": "a"}],
-    })
-    long = "The mirror flips any vector that points straight out from it, so that vector lands on its own negative and its eigenvalue is negative one."
-    monkeypatch.setattr(lessons, "_ask_json", lambda *a, **k: {"edits": {"n1.1": long}})
-    monkeypatch.setattr(V, "add_pronunciation", lambda v: 0)
-    assert lessons.clarify(lesson) == {"edited": 0, "narration": 0}
-    assert lesson.video.scenes[0].beats[0].narration == "The mirror reverses it."
-
-
 SCRIPT = """
 palette: c1=the new key
 part: Heaps | "Why is the smallest on top?" | Every parent is smaller than its children.
@@ -330,7 +284,7 @@ def test_explain_audit_turns_gaps_into_failures(monkeypatch):
     monkeypatch.setattr(V, "_ask_json", fake)
     fails = V.explain_audit(v, "MAS3114 L19")
     assert "1: A reflects every point" in seen["prompt"] and "MAS3114" not in seen["prompt"]  # narration only goes in
-    assert seen["tier"] == "light"
+    assert seen["tier"] == "bulk"
     assert fails == ["Scene 1 beat 1: this line loses a new student: Never says what reflecting means. Say it flips like a mirror.",
                      "Scene 1 beat 1: this line sounds wrong out loud: Nobody talks like this. Shorten it."]
 

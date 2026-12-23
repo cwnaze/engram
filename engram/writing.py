@@ -1,7 +1,23 @@
 """How engram writes anything a student reads or hears: narration, quiz explanations, guided
 steps, practice questions. Shared by every prompt so the voice of a lesson is consistent."""
 
-WRITING = """\
+# What a line has to survive: someone stopping to think about it. Shared by the video's writer, everything
+# else that's written, and the last read of a finished lesson (clarity.py).
+SENSE = """\
+SENSE. Every line has to hold up when the listener stops and thinks about it:
+- Its words can't cancel each other out. "Sometimes three always does it" says nothing: sometimes and always
+  can't both be true. Check every sometimes, always, never, only, every, at most and at least against the rest
+  of the sentence.
+- When things turn out differently, say what makes the difference, in the same breath. Not "sometimes it takes
+  seven guesses and sometimes three", but "Guess in order and it can take seven. Start in the middle each time
+  and three is always enough."
+- It says one thing, and only one reading is possible. "It", "this", "that one" and "the difference" point at
+  something the listener can name without going back.
+- It agrees with what was said before it, with the numbers in the example, and with what's true.
+- A comparison names both sides. A "so" or "because" really follows.
+- A teaser still has to make sense: leave out the answer, never the meaning."""
+
+WRITING = f"""\
 WRITING. Write for a student who hears or reads each sentence once, with no other context:
 - Every sentence is complete and makes sense on its own: who or what does what to what. No
   compressed noun phrases ("reverses the direction perpendicular", "eigenvalue test result").
@@ -19,7 +35,9 @@ WRITING. Write for a student who hears or reads each sentence once, with no othe
 - One idea per sentence. Keep sentences short but not telegraphic: keep the small words
   (the, a, so, because, which).
 - Before you finish, reread each sentence as the student would hear it. If it only makes sense
-  with the picture, the note, or a second read, rewrite it."""
+  with the picture, the note, or a second read, rewrite it.
+
+{SENSE}"""
 
 # For text shown on the page (questions, choices, steps, hints, explanations): the page renders
 # $…$ with KaTeX. Never for spoken narration, which says math in words.

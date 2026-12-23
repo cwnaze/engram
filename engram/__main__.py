@@ -121,6 +121,11 @@ def main(argv: list[str] | None = None) -> None:
     lc.add_argument("lessons", nargs="*", help="lesson ids (default: every lesson missing checks)")
     lc.add_argument("--overwrite", action="store_true")
 
+    lp = le.add_parser("pictures", help="draw the choices of questions that are answered by looking, in lessons and tests made without them")
+    lp.add_argument("lessons", nargs="*", help="lesson ids (default: every lesson and unit test)")
+    ly = le.add_parser("clarity", help="read lessons and tests once more and fix the lines that don't make sense")
+    ly.add_argument("lessons", nargs="*", help="lesson ids (default: every lesson and unit test)")
+
     args = p.parse_args(argv)
     if args.cmd is None:
         return serve(args)
@@ -265,6 +270,22 @@ def main(argv: list[str] | None = None) -> None:
                           f"{sum(1 for sc in lesson.visualize if sc.check)} checks, {left} storyboard issues left)", file=sys.stderr)
                     done.append(lid)
             return _out({"updated": done})
+
+        if args.cmd == "lesson" and args.action in ("pictures", "clarity"):
+            from . import clarity, pictures
+
+            ids = args.lessons or [l["id"] for l in lessons.store.list()]
+            found = [lessons.store.get(i) for i in ids]
+            if None in found:
+                raise KeyError(ids[found.index(None)])
+            exams = [] if args.lessons else plans.all_exams()
+            if args.action == "clarity":
+                edits = clarity.sweep([*found, *exams], pictures.save, log=lambda m: print(m, file=sys.stderr))
+                return _out({"edits": [{"lesson": s.id, "id": e.id, "why": e.why, "was": e.old, "now": e.new} for s, e in edits]})
+            drawn = pictures.backfill([*found, *exams])
+            for i in drawn:
+                pictures.save([*found, *exams][i])
+            return _out({"pictures": {(ids[i] if i < len(ids) else exams[i - len(ids)].id): n for i, n in drawn.items()}})
 
         if args.cmd == "lesson" and args.action == "export":
             from . import export as exporter

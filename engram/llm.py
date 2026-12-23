@@ -199,12 +199,12 @@ STEP_GROUP = {
     # small patches to a storyboard the checker flagged: many calls, each a short fix
     "repair": "repair",
     # the lesson's text, worked problems and practice
-    "lesson": "writing", "practice": "writing", "choreo": "writing", "clarify": "writing", "exam": "writing",
+    "lesson": "writing", "practice": "writing", "choreo": "writing", "clarity": "writing", "exam": "writing",
     # a course from official sources (learn.py)
     "research": "writing", "course": "writing", "note": "writing",
     # small checks and fix-ups
     "checks": "checks", "grade": "checks", "audit": "checks", "say": "checks", "latexify": "checks",
-    "profile": "checks", "chat": "checks", "reveal": "checks", "youtube": "checks",
+    "profile": "checks", "chat": "checks", "reveal": "checks", "youtube": "checks", "pictures": "checks",
 }
 GROUP_PARENT = {"repair": "video"}
 

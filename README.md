@@ -128,15 +128,23 @@ what moves, and keeps labels upright and readable.
 
 Before a video ships it's **checked**. `web/film.html` draws the moments where the picture rests in a
 headless browser, and the checker measures them: text cut off, colliding, too small or too faint, a stretch
-where nothing happens, an action that points at something that isn't there. Meanwhile a light model reads the narration alone, as a
-student new to the topic, and marks where it got lost. Only the lines with problems go back to be fixed, and only
-the scenes that changed are drawn again. The report lands in `data/film/<lesson>/report.md`.
+where nothing happens, an action that points at something that isn't there. Meanwhile a second model reads the narration alone, as a
+student new to the topic, and marks where it got lost and any line that doesn't hold up ("sometimes three always
+does it"). Only the lines with problems go back to be fixed, and only
+the scenes that changed are drawn again. The report lands in `data/film/<lesson>/report.md`. Once no
+repair will touch it again, the finished script gets one last read that asks only whether every line makes sense
+(`engram/clarity.py`); so do the lesson's questions, hints and explanations.
+
+Questions you answer by looking ("Which of these is a tree?") have **drawn choices** instead of worded ones
+(`engram/pictures.py`, `web/ui/pics.js`): trees, graphs, arrays, curves, fields and surfaces. The words come with the answer.
 
 On an 8 GB M2 with the default models, three 7 to 8 minute videos took 3 to 4.5 minutes each to write and check, with about 17,000
 to 30,000 tokens of output. Rendering an MP4 took a little longer than the video runs.
 
 ```
 ./engram.sh lesson video <lesson-id> [--rounds 2] [--no-review]   # (re)make a lesson's video
+./engram.sh lesson clarity [lesson-id ...]    # reread lessons and tests, and fix lines that don't make sense
+./engram.sh lesson pictures [lesson-id ...]   # draw the choices of questions answered by looking
 ```
 
 ## Publishing to YouTube
@@ -183,11 +191,10 @@ default narrator. Exporting needs ffmpeg (`brew install ffmpeg`).
 On a unit page, **Export → YouTube** renders every lecture in order and offers one ZIP download with numbered MP4s, captions, and descriptions.
 
 **YouTube video only** (the "What to make" menu on a note) makes just the video, skipping the guided
-problems and practice. Its page is a small studio: **preview** it exactly as it will publish (each
-quick check counts down, then the answer is narrated), **request changes** in plain words for the
-whole video or one scene (the storyboard is rewritten, then rendered and checked again), then
-**render the MP4**, watch the rendered file right there, and download it with its captions and
-description.
+problems and practice. Its page is the video, playing exactly as it will publish (each quick
+check counts down, then the answer is narrated), with **Render the video** under it, or **Download** once
+it's rendered. Three rows below open when you need them: **Change it** (say what should change, in plain words, for the
+whole video or one scene), **Files and YouTube** (the rendered file, captions, its voice, publishing) and **Shorts**.
 
 ## Study plans and practice exams
 

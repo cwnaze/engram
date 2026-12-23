@@ -4,6 +4,7 @@
 import { Motion, estimateWords, actionTimes, spokenStarts, mathReady, POST_REVEAL, SCENE_GAP } from "./motion.js";
 import { layoutFindings } from "./layout.js";
 import { applyTheme, themeFonts } from "./util.js";
+import { picturesOf } from "./ui/pics.js";
 
 const ASK_DELAY = 0.4; // the card settles before the question is read
 const ASK_BREATH = 0.4; // between the question and the countdown
@@ -181,14 +182,14 @@ export function checkOverlay(host, checks) {
   function build(si, c) {
     const letter = (k) => String.fromCharCode(65 + k);
     const right = c.order.indexOf(c.answer);
-    const long = c.order.some((x) => x.length > 34);
+    const long = c.order.some((x) => x.length > 34), pics = picturesOf({ choices: c.order, pictures: c.pictures });
     root.innerHTML = `
       <div class="x-card">
         <div class="x-eyebrow">Pause and think</div>
         <div class="x-q">${texHtml(c.question)}</div>
-        <div class="x-choices${long ? " one" : ""}">${c.order.map((x, k) => `
+        <div class="x-choices${pics ? ` x-pics x-pics-${c.order.length}` : long ? " one" : ""}">${c.order.map((x, k) => `
           <div class="x-choice" data-k="${k}"><span class="x-key">${letter(k)}</span>
-            <span class="x-body"><span>${texHtml(x)}</span><span class="x-why">${k === right ? "" : texHtml(c.why?.[letter(k)] || "")}</span></span></div>`).join("")}
+            ${pics ? `<span class="pic-box">${pics.get(x)}</span>` : ""}<span class="x-body"><span class="x-words">${texHtml(x)}</span><span class="x-why">${k === right ? "" : texHtml(c.why?.[letter(k)] || "")}</span></span></div>`).join("")}
         </div>
         <div class="x-timer"><div class="x-bar"><i></i></div><b></b></div>
       </div>`;
@@ -232,6 +233,7 @@ export function checkOverlay(host, checks) {
       shown.items.forEach((el, i) => {
         el.classList.toggle("right", revealed && i === shown.right);
         el.classList.toggle("wrong", revealed && i !== shown.right);
+        el.style.setProperty("--shown", revealed ? String(r) : "0"); // a picture's words wait for the answer
         el.style.opacity = revealed && i !== shown.right ? String(1 - 0.45 * r) : "1";
       });
     },
