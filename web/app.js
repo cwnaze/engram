@@ -496,7 +496,7 @@ function renderSide() {
     const late = plans.reduce((a, p) => a + (p.overdue || 0), 0), days = plans.map((p) => p.exam_days).filter((d) => d != null && d >= 0).sort((a, b) => a - b)[0];
     return late ? h("span", { class: "badge" }, `${late} late`) : days == null ? null : h("span", { class: "muted small", title: "Until the exam" }, days === 0 ? "today" : `${days}d`);
   };
-  const full = (g) => brief(g.title || g.hub, g.hub).replace(/\s*\([^)]*\)$/, ""); // without "(Fall 2026)", which its page says
+  const full = courseName;
   el.replaceChildren(...[
     courses.length ? h("div", { class: "side-label" }, "Courses") : [],
     courses.map((g) => h("a", { class: "course-link", href: hubHref(g.hub), "data-hub": g.hub },
@@ -1500,7 +1500,8 @@ function setMain(...kids) {
 // ---------------------------------------------------------------- home
 
 function viewHome() {
-  cleanup = homeView({ state, main, setMain, safeGet, safeSet, sessionRow, byCourse, unitName, planHref, hubHref, hubOfNote, openInObsidian, browse: () => { openDrawer(); document.querySelector("#courses a, #courses summary")?.focus(); } }) || (() => {});
+  cleanup = homeView({ state, main, setMain, safeGet, safeSet, sessionRow, byCourse, unitName, planHref, hubHref, hubOfNote, openInObsidian,
+    courseName: (hub) => courseName(state.tree.find((g) => g.hub === hub) || { hub }), browse: () => { openDrawer(); document.getElementById("search")?.focus(); } }) || (() => {});
 }
 
 // ---------------------------------------------------------------- note → lesson
@@ -2742,6 +2743,9 @@ async function loadPlans() {
 
 // Plans under the courses they belong to, in the vault's order; ones with no course come last. `whole`
 // is the one plan of a course without units. `all`: courses with nothing made yet too.
+// A course's name without its code or "(Fall 2026)", which its page says.
+function courseName(g) { return brief(g.title || g.hub, g.hub).replace(/\s*\([^)]*\)$/, ""); }
+
 function byCourse(plans, all = false) {
   const groups = new Map((state.tree || []).filter((g) => g.hub).map((g) => [g.hub, { hub: g.hub, whole: null, plans: [] }]));
   groups.set("", { hub: "", whole: null, plans: [] });

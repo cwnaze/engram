@@ -96,7 +96,12 @@ function pickNext({ state, safeGet }, mine, today, exam) {
   const plan = state.plans.find((p) => p.next && p.lessons_ready);
   if (plan) return { kind: "session", title: plan.next.title || plan.title, why: `Next in ${plan.title}.`, cta: "Start", href: plan.next.id ? `#/session/${plan.id}/${plan.next.id}` : `#/plan/${plan.id}`, seed: plan.next.id || plan.id, plan: plan.id, sid: plan.next.id };
   if (fresh.length) return lessonNext(fresh[0], "Made from your notes and not started yet.");
-  return mine.length ? { kind: "done", title: "Nothing is waiting", why: "Every lesson is finished and every card is holding.", cta: "Open a lesson again", href: `#/lesson/${mine[0].id}`, seed: mine[0].id, lesson: mine[0] } : null;
+  return mine.length ? { kind: "done", title: "Nothing is waiting", why: "Every lesson is finished and every card is holding.", cta: "Open a lesson again", href: `#/lesson/${mine[0].id}`, seed: mine[0].id, lesson: mine[0] } : videoNext(state);
+}
+// Only YouTube videos made so far: the newest is still something to open, and Home still shows the courses.
+function videoNext({ lessons }) {
+  const v = lessons.find((l) => l.youtube && !l.short_of);
+  return v ? { kind: "video", title: v.title, why: "The video you've made. Pick more lessons to make from a course below.", cta: "Open the video", href: `#/lesson/${v.id}`, seed: v.id } : null;
 }
 const lessonNext = (l, why) => ({ kind: "lesson", lesson: l, title: l.title, why, seed: l.id, href: `#/lesson/${l.id}/${nextPhase(l)}`,
   cta: { visualize: "Watch the lesson", guided: "Work through it", practice: "Practice it" }[nextPhase(l)] });
@@ -184,14 +189,17 @@ function library({ state, hubOfNote }) {
     }))));
 }
 
-function firstRun({ state, browse }, offs) {
+// Nothing made yet: the courses themselves, to open from here.
+function firstRun({ state, browse, byCourse, hubHref, courseName }, offs) {
   const fig = new TraceFigure("engram", { done: [true, true, true], passes: 3, hold: 1 }, { label: "A trace: the line a lesson leaves" });
-  const notes = state.tree.reduce((a, g) => a + g.notes.length, 0), courses = state.tree.some((g) => g.hub);
+  const notes = state.tree.reduce((a, g) => a + g.notes.length, 0), courses = byCourse([], true);
   offs.push(() => fig.stop());
   if (!reduced()) requestAnimationFrame(() => fig.arrive({ duration: 1.8 }));
   return h("section", { class: "page home" }, h("header", { class: "hero" },
-    h("div", { class: "hero-text" }, h("h1", {}, courses ? "Pick a course to start" : "Pick a note to learn from"),
+    h("div", { class: "hero-text" }, h("h1", {}, courses.length ? "Pick a course to start" : "Pick a note to learn from"),
       h("p", { class: "lede" }, "engram turns your notes into narrated lessons, problems you work with a coach, and cards that come back before you'd forget them."),
-      h("div", { class: "row gap" }, notes ? h("button", { class: "btn primary big", onclick: browse }, courses ? "Pick a course" : `Browse ${plural(notes, "note")}`, icon("arrow-right")) : h("a", { class: "btn primary big", href: "#/setup" }, "Set up your vault", icon("arrow-right")))),
+      courses.length ? h("nav", { class: "wait-list first-courses", "aria-label": "Courses" }, courses.map(({ hub }) => h("a", { class: "wait-row", href: hubHref(hub) },
+        h("span", { class: "wait-text" }, h("strong", {}, hub), courseName(hub) !== hub ? h("span", { class: "muted small" }, courseName(hub)) : null), icon("arrow-right", "go"))))
+        : h("div", { class: "row gap" }, notes ? h("button", { class: "btn primary big", type: "button", onclick: browse }, `Browse ${plural(notes, "note")}`, icon("arrow-right")) : h("a", { class: "btn primary big", href: "#/setup" }, "Set up your vault", icon("arrow-right")))),
     h("div", { class: "hero-figure" }, fig.el)));
 }

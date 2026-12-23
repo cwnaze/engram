@@ -284,6 +284,8 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .track .done a { color: var(--ink-2); } .track .next a { color: var(--ink); font-weight: 600; } .track .next .ico { color: var(--accent); }
 .wait-list { border-top: 1px solid var(--rule); }
 .wait-row { display: flex; align-items: center; gap: 18px; padding: 12px 8px; border-bottom: 1px solid var(--rule); text-decoration: none; transition: background var(--t); }
+.first-courses { align-self: stretch; margin-top: 6px; }
+.course-head > .muted { margin-right: auto; }
 .wait-row:hover, .unit-head:hover { background: var(--hover); }
 .wait-mark { display: grid; place-items: center; width: 44px; height: 44px; color: var(--ink-2); } .wait-mark .ico { width: 24px; height: 24px; }
 .wait-text { display: flex; flex-direction: column; min-width: 0; flex: 1; } .wait-text strong { font-weight: 600; }
