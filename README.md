@@ -171,3 +171,8 @@ node --test tests/
 
 The app is a FastAPI server and plain JavaScript, with no build step. Start with
 [Architecture](docs/architecture.md).
+
+## License
+
+[MIT](LICENSE). Bundled third-party files keep their own licenses, such as
+[three.js](web/vendor/three-LICENSE.txt) and the [icons](web/icons-LICENSE.txt).
