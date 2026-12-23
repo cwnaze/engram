@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 
 from . import export as exporter
-from . import llm, narration, plans, secretary, tts, watch, youtube
+from . import learn, llm, narration, plans, secretary, tts, watch, youtube
 from .config import ROOT, settings
 from .lessons import add_video, generate, generate_youtube, grade, more_practice, record_error, revise_video, slug, stage_progress, store, wake_paused
 from .schema import Exam, Lesson, Plan
@@ -271,6 +271,88 @@ def vault_note(name: str):
         note["units"] = hub_units(vault, note["body"], name)
     note["obsidian_url"] = f"obsidian://open?vault={quote(vault.root.name)}&file={quote(name)}"
     return note
+
+
+class NewCourse(BaseModel):
+    topic: str
+    goal: str = ""  # what the learner wants from it, in their words
+    size: str = "full"  # quick | full | deep (learn.SIZES)
+
+
+class CourseChoices(BaseModel):
+    name: str = ""
+    sources: list[str] | None = None  # source ids to keep; None keeps every one that could be read
+    lectures: list[str] | None = None  # "unit.lecture" (from 0) to keep; None keeps them all
+
+
+def _course(course_id: str) -> learn.Course:
+    c = learn.get(course_id)
+    if c is None:
+        raise HTTPException(404, "no such course")
+    return c
+
+
+def _course_out(c: learn.Course) -> dict:
+    return {**c.model_dump(), "busy": c.id in learn.RUNNING, "kinds": learn.KINDS}
+
+
+def _course_job(c: learn.Course, fn, title: str) -> dict:
+    learn.RUNNING.add(c.id)  # before the thread starts, so the page opens already following it
+    return {"id": c.id, "job": _run_job(fn, with_status=True, meta={"kind": "learn", "title": title, "note": "", "learn": c.id})}
+
+
+@app.get("/api/learn")
+def list_courses():
+    """Courses being put together from official sources (finished ones are in the vault)."""
+    return [_course_out(c) for c in learn.all_courses() if c.status != "done"]
+
+
+@app.post("/api/learn")
+def start_course(req: NewCourse):
+    """Search the web for official sources on a topic, read them, and plan a course for review."""
+    _vault()
+    try:
+        c = learn.start(req.topic, req.goal, req.size)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return _course_job(c, lambda status: learn.research(c.id, status), f"Sources for {c.topic}")
+
+
+@app.get("/api/learn/{course_id}")
+def get_course(course_id: str):
+    return _course_out(_course(course_id))
+
+
+@app.post("/api/learn/{course_id}/search")
+def search_again(course_id: str):
+    c = _course(course_id)
+    if c.id in learn.RUNNING or c.status not in ("searching", "review"):
+        raise HTTPException(409, "This course is already being made.")
+    c.status, c.error = "searching", ""
+    learn.save(c)
+    return _course_job(c, lambda status: learn.research(c.id, status), f"Sources for {c.topic}")
+
+
+@app.post("/api/learn/{course_id}/write")
+def write_course(course_id: str, req: CourseChoices):
+    """Write the reviewed course into the vault; on one that stopped partway, carry on."""
+    c, vault = _course(course_id), _vault()
+    if c.id in learn.RUNNING:
+        raise HTTPException(409, "This course is already being made.")
+    if c.status != "writing":
+        try:
+            c = learn.choose(c, vault, req.name, req.sources, req.lectures)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+    return _course_job(c, lambda status: learn.write(c.id, vault, status), f"Writing {c.name}")
+
+
+@app.delete("/api/learn/{course_id}")
+def delete_course(course_id: str):
+    """Forget a course that isn't in the vault yet, and stop making it."""
+    _course(course_id)
+    learn.delete(course_id)
+    return {"ok": True}
 
 
 class NewLesson(BaseModel):

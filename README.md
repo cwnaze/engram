@@ -29,6 +29,21 @@ you pick there which lectures to make. To make a lesson from a single note or on
 the sidebar, choose what it should cover, and press **Make lesson**.
 A built-in demo lesson on heap insertion is ready to play right away.
 
+## Learn anything
+
+**Learn something new** in the sidebar (or a search for something you have no notes on) turns a topic into a course:
+
+1. A model with web search finds pages from official sources: a project's own documentation, standards, government
+   agencies, universities, open textbooks, peer-reviewed research, professional societies and edited references.
+   Blogs, forums, Wikipedia and tutorial sites are refused, whatever the model says about them.
+2. engram downloads those pages itself (respecting robots.txt) and plans units and lectures from the ones it could read.
+3. You look over the sources and the outline, and leave out what you don't want. Nothing is in your vault yet.
+4. Each lecture is written from its own sources, with links to them, and the course is added to your vault: a hub note
+   with its units, and a note per lecture. It then works like any other course.
+
+Searching needs Claude Code or an Anthropic API key. The notes are written by a model from the pages it read, so check
+anything that matters against the links at the foot of each note. The pages stay in `data/learn/`.
+
 ## The look
 
 The app opens in **Atlas**: a drafting table under a lamp, bone ink on petrol, and orange kept for the

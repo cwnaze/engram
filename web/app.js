@@ -8,6 +8,7 @@ import { icon, iconHtml, mark } from "./ui/icons.js";
 import { traceSvg, traceOf, traceLabel, TraceFigure } from "./ui/trace.js";
 import { settle, reveal, watchTraces, landTrace, relight, watchHead, onScroll, reduced } from "./ui/moves.js";
 import { runLine, returnsChart, backIn } from "./ui/returns.js";
+import { learnView } from "./ui/learn.js";
 import { homeView } from "./ui/home.js";
 
 const narrator = new Narrator();
@@ -110,7 +111,7 @@ function whereIs([page, id, , into, unit]) {
 // what's open, marked in the sidebar: the nav item, and the course it's in
 function markActive() {
   const parts = location.hash.replace(/^#\/?/, "").split("/");
-  const nav = !parts[0] ? "home" : parts[0] === "review" ? "review" : "";
+  const nav = !parts[0] ? "home" : ["review", "learn"].includes(parts[0]) ? parts[0] : "";
   document.querySelectorAll(".nav-item").forEach((a) => { const on = a.dataset.nav === nav; a.classList.toggle("active", on); on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"); });
   const here = parts[1] ? `#/${parts[0]}/${parts[1]}` : "";
   const [hub, other] = whereIs(parts.map(decodeURIComponent));
@@ -498,7 +499,7 @@ function renderSide() {
       e.target.open ? state.open.add(g.key) : state.open.delete(g.key); safeSet("open", JSON.stringify([...state.open]));
     } }, h("summary", { class: "group-head" }, icon("chevron-right", "chev"), h("span", { class: "truncate" }, g.label), h("span", { class: "count" }, g.notes.length)),
       g.notes.map((n) => h("a", { class: "lesson-link", href: hubHref(n.name), title: n.name }, h("span", { class: "truncate" }, n.name)))))] : [],
-    courses.length || loose.length || folders.length ? [] : h("p", { class: "muted small pad" }, state.status?.setup ? "Set up your vault to see your courses." : state.treeError || "No courses in your vault yet. A course is a hub note that links to its lecture notes."),
+    courses.length || loose.length || folders.length ? [] : h("p", { class: "muted small pad" }, state.status?.setup ? "Set up your vault to see your courses." : state.treeError || "No courses yet. Learn something new to have one written, or make a hub note that links to your lecture notes."),
   ].flat(3));
   markActive();
 }
@@ -515,8 +516,10 @@ function searchResults(q) {
     ["Lessons", state.lessons.filter((l) => !l.short_of && hit(l.title, l.source_note || "")).map((l) => row(`#/lesson/${l.id}`, l.title, l.youtube ? "YouTube video" : l.source_note))],
     ["Notes", state.tree.flatMap((g) => g.notes).filter((n) => hit(n.name)).map((n) => row(hubHref(n.name), n.name))],
   ].filter(([, rows]) => rows.length);
-  if (!kinds.length) return [h("p", { class: "muted small pad" }, "Nothing matches that.")];
-  return kinds.flatMap(([name, rows]) => [h("div", { class: "side-label" }, name), ...rows.slice(0, 12), rows.length > 12 ? h("p", { class: "muted small pad" }, `${rows.length - 12} more. Keep typing to narrow it down.`) : null].filter(Boolean));
+  const typed = document.getElementById("search").value.trim();
+  const learn = h("a", { class: "lesson-link learn-this", href: `#/learn/new/${encodeURIComponent(typed)}` }, icon("compass"), h("span", {}, `Learn “${typed}” from official sources`));
+  if (!kinds.length) return [h("p", { class: "muted small pad" }, "Nothing you have matches that."), learn];
+  return [...kinds.flatMap(([name, rows]) => [h("div", { class: "side-label" }, name), ...rows.slice(0, 12), rows.length > 12 ? h("p", { class: "muted small pad" }, `${rows.length - 12} more. Keep typing to narrow it down.`) : null].filter(Boolean)), learn];
 }
 
 // ---------------------------------------------------------------- jobs in progress
@@ -588,13 +591,14 @@ async function watchJobs() {
     }
     jobSeen.set(j.id, j.status);
   }
-  if (finished) await Promise.all([loadLessons(), loadPlans()]);
+  if (finished) await Promise.all([loadLessons(), loadPlans(), state.jobs.some((j) => j.learn) ? loadTree() : null]);
   renderJobs();
   document.dispatchEvent(new CustomEvent("jobs"));
   if (state.jobs.some((j) => j.status === "running")) jobTimer = setTimeout(watchJobs, 3000);
 }
 
 function jobHref(j) {
+  if (j.learn) return j.result?.note ? hubHref(j.result.note) : `#/learn/${j.learn}`;
   if (j.plan) return `#/plan/${j.plan}`;
   if (j.lesson) return `#/lesson/${j.lesson}${j.kind === "video" ? "/visualize" : ""}`;
   if (j.status === "done" && j.result?.id) return `#/lesson/${j.result.id}`;
@@ -1387,10 +1391,18 @@ function route() {
   if (parts[0] === "settings") return viewSettings(parts[1]);
   if (parts[0] === "setup" || state.status?.setup) return viewSetup();
   if (parts[0] === "plan" && parts[1]) return viewPlan(parts[1]);
+  if (parts[0] === "learn") return viewLearn(parts[1] === "new" ? "" : parts[1], parts[1] === "new" ? parts.slice(2).join("/") : "");
   if (parts[0] === "unit" && parts[1]) return viewUnit(parts[1], Number(parts[2]) - 1);
   if (parts[0] === "session" && parts[1] && parts[2]) return viewSession(parts[1], parts[2]);
   if (parts[0] === "exam" && parts[1]) return viewExam(parts[1], parts[2]);
   return viewHome();
+}
+
+async function viewLearn(id, topic) {
+  const here = location.hash;
+  const stop = await learnView({ state, setMain, strip, head, toast, ask, lost, route, watchJobs, paintJob, loadTree, hubHref }, id, topic);
+  if (!stop) return;
+  if (location.hash === here) { const before = cleanup; cleanup = () => { before(); stop(); }; } else stop();
 }
 
 // ---------------------------------------------------------------- page furniture

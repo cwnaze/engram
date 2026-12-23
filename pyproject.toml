@@ -17,6 +17,9 @@ dependencies = [
     "soundfile>=0.12",
     # Windows has no system time zone database; zoneinfo reads this package instead.
     "tzdata; sys_platform == 'win32'",
+    "beautifulsoup4>=4.12",
+    "markdownify>=0.13",
+    "pypdf>=5",
 ]
 
 [project.optional-dependencies]

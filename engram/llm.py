@@ -200,6 +200,8 @@ STEP_GROUP = {
     "repair": "repair",
     # the lesson's text, worked problems and practice
     "lesson": "writing", "practice": "writing", "choreo": "writing", "clarify": "writing", "exam": "writing",
+    # a course from official sources (learn.py)
+    "research": "writing", "course": "writing", "note": "writing",
     # small checks and fix-ups
     "checks": "checks", "grade": "checks", "audit": "checks", "say": "checks", "latexify": "checks",
     "profile": "checks", "chat": "checks", "reveal": "checks", "youtube": "checks",
@@ -391,6 +393,64 @@ def _complete_cli(system: str, prompt: str, effort: str | None = None, model: st
         _check_limit(str(out.get("result", "")))
         raise LLMError(f"Claude Code error: {out.get('result', '')[:500]}")
     return out.get("result", "")
+
+
+# ---------------------------------------------------------------- web search
+
+def research(system: str, prompt: str, blocked: list[str] | None = None) -> str:
+    """A reply from a model that can search the web (and nothing else). Claude does it, through Claude
+    Code or the API, whichever the writing steps use; without either it can't be done."""
+    names = [n for n in chain("research") if n in ("api", "cli")] or [n for n in ("cli", "api") if available(n)]
+    if not names:
+        raise LLMError("Finding sources needs web search: install Claude Code (`claude`) or set ANTHROPIC_API_KEY.")
+
+    def call(backend: str) -> str:
+        model = _model(backend, "bulk")
+        return _research_api(system, prompt, model, blocked or []) if backend == "api" else _research_cli(system, prompt, model)
+
+    with _at_step("research"):
+        return _run_chain(call, names)
+
+
+def _research_cli(system: str, prompt: str, model: str | None) -> str:
+    cmd = [*_cli_cmd(system, "medium", tools="WebSearch,WebFetch", model=model), "--allowedTools", "WebSearch,WebFetch"]
+    try:
+        proc = _run_awake(cmd, prompt, timeout=1200)
+    except subprocess.TimeoutExpired as e:
+        raise LLMError("The search for sources took longer than 20 minutes.") from e
+    if proc.returncode != 0:
+        _check_limit(proc.stdout + proc.stderr)
+        raise LLMError(f"claude -p failed: {(proc.stderr or proc.stdout).strip()[:300]}")
+    try:
+        out = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return proc.stdout
+    _cli_usage(out, model)
+    if out.get("is_error"):
+        _check_limit(str(out.get("result", "")))
+        raise LLMError(f"Claude Code error: {str(out.get('result', ''))[:300]}")
+    return out.get("result", "")
+
+
+def _research_api(system: str, prompt: str, model: str | None, blocked: list[str]) -> str:
+    import anthropic
+
+    client, messages = anthropic.Anthropic(), [{"role": "user", "content": prompt}]
+    # called directly, so any model can use it; the newer versions filter through code execution by default
+    tool = {"type": "web_search_20250305", "name": "web_search", "max_uses": 14, **({"blocked_domains": blocked} if blocked else {})}
+    try:
+        for _ in range(6):  # a long search pauses its turn; sending it back carries on
+            with client.messages.stream(model=model or settings.model, max_tokens=24000, system=system, messages=messages, tools=[tool]) as stream:
+                message = stream.get_final_message()
+            _log_usage(model or settings.model, getattr(message.usage, "model_dump", lambda: {})(), None)
+            if message.stop_reason != "pause_turn":
+                break
+            messages = [messages[0], *messages[1:], {"role": "assistant", "content": message.content}]
+    except anthropic.RateLimitError as e:
+        raise LLMError("Rate limited by the Anthropic API; try again in a minute.") from e
+    except anthropic.APIError as e:
+        raise LLMError(f"The Anthropic API couldn't search: {e}") from e
+    return "".join(b.text for b in message.content if b.type == "text")
 
 
 # ---------------------------------------------------------------- Codex, Antigravity, OpenAI-compatible

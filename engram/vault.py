@@ -177,7 +177,7 @@ def _profile(p: Profile | None) -> Profile:
 
 def sections(body: str, profile: Profile | None = None) -> list[dict]:
     """Top-level (##) and second-level (###) headings, with line counts so the UI can show size."""
-    ignore = {s.lower() for s in _profile(profile).ignore_sections}
+    ignore = {s.lower() for s in _profile(profile).ignore_sections} | {"sources"}  # a note's list of links is never material
     out = []
     matches = list(HEADING.finditer(body))
     for i, m in enumerate(matches):
