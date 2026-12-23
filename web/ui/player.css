@@ -201,3 +201,12 @@
   .player:not(.vertical, .filled, :fullscreen) .video-stage:has(> .stage-check) { aspect-ratio: auto; height: min(500px, 72dvh); max-height: none; }
   .player :is(.check-card, .stage-predict) .pics.pics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* ---------- a YouTube video's thumbnails and what to fill in by hand ---------- */
+.thumb-set { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; }
+.thumb-set.tall { grid-template-columns: minmax(0, 220px); }
+.thumb-set figure { margin: 0; } .thumb-set img { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 8px; } .thumb-set.tall img { aspect-ratio: 9 / 16; }
+.thumb-set figcaption { display: flex; justify-content: space-between; gap: 12px; margin-top: 8px; font-size: 14px; color: var(--ink-2); } .thumb-set figcaption a { font-weight: 600; }
+.yt-fields { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 10px 16px; margin: 0; font-size: 15px; } .yt-fields dt { color: var(--ink-2); } .yt-fields dd { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin: 0; }
+.yt-fields pre { margin: 0 0 6px; font: inherit; white-space: pre-wrap; }
+@media (max-width: 560px) { .yt-fields { grid-template-columns: minmax(0, 1fr); gap: 2px; } .yt-fields dd { margin-bottom: 12px; } }

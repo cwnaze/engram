@@ -67,10 +67,9 @@ For each short:
   replays ("...which is exactly why" -> hook)
 - scene: the scene of the long video that covers this idea (1-based), for the viewer who wants more
 - description: one or two plain sentences for the upload
-- thumbnail: 2-4 words set big on the short's cover, the hook in fewest words ("Never divide by zero?")
 Reply with one JSON object and nothing else:
 {"shorts": [{"angle": str, "title": str, "hook": str, "idea": str, "picture": str, "payoff": str,
-             "loop": str, "scene": int, "description": str, "thumbnail": str}]}
+             "loop": str, "scene": int, "description": str}]}
 Use American English."""
 
 FRAME = f"""\
@@ -254,8 +253,7 @@ def make(video_lesson: Lesson, body: str, note_name: str, log=lambda m: None) ->
             continue
         short = Lesson(title=str(spec["title"])[:70], summary=str(spec.get("description") or spec.get("idea") or ""),
                        source_note=video_lesson.source_note, source_section=video_lesson.source_section,
-                       youtube=True, short_of=video_lesson.id, angle=str(spec.get("angle") or ""),
-                       thumbnail=" ".join(str(spec.get("thumbnail") or "").split()[:5]))
+                       youtube=True, short_of=video_lesson.id, angle=str(spec.get("angle") or ""))
         short.id = slug(short.title)
         say = lambda m, n=n: log(f"Short {n} of {len(specs)}: {m}")
         try:

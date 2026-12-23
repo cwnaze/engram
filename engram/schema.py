@@ -155,6 +155,55 @@ class Video(BaseModel):
         return (1080, 1920) if self.format == "vertical" else (1920, 1080)
 
 
+class CoverPart(BaseModel):
+    text: str = Field(max_length=16)
+    cut: bool = False  # struck out
+
+
+class CoverCurve(BaseModel):
+    y: str  # a formula of x
+    tag: str = Field("", max_length=12)
+
+
+class CoverArt(BaseModel):
+    """One thing on a thumbnail (web/thumb.js draws it)."""
+    kind: Literal["prop", "blocks", "bars", "curves", "text", "code", "draw"]
+    tag: str = Field("", max_length=14)
+    crossed: bool = False
+    model: str = ""  # prop
+    values: list[str | float] = Field([], max_length=8)  # blocks, bars
+    hot: list[int] = []  # blocks, bars, code: the ones that stand out
+    curves: list[CoverCurve] = Field([], max_length=3)
+    parts: list[CoverPart] = Field([], max_length=4)  # text
+    lines: list[str] = Field([], max_length=5)  # code
+    draw: str = ""  # a picture line (engram/pictures.py): a tree or a graph
+
+    @model_validator(mode="after")
+    def _has_its_part(self):
+        need = {"prop": "model", "blocks": "values", "bars": "values", "text": "parts", "code": "lines"}.get(self.kind, self.kind)
+        if not getattr(self, need):
+            raise ValueError(f"a {self.kind} picture needs {need}")
+        return self
+
+
+class Cover(BaseModel):
+    """A YouTube thumbnail's idea (engram/covers.py)."""
+    words: str = Field("", max_length=28)
+    hot: str = ""  # the part of `words` to highlight
+    art: list[CoverArt] = Field(min_length=1, max_length=2)
+    join: Literal["", "vs", "arrow"] = ""  # between two things
+    ground: str = "sun"
+
+
+class Listing(BaseModel):
+    """YouTube Studio's Education fields for a video, and two more titles to test (engram/covers.py)."""
+    titles: list[str] = []
+    type: Literal["Concept overview", "Problem walkthrough", "How-to", "Lecture", "Real life application", "Science experiment", "Tips"] = "Concept overview"
+    system: str = ""  # the country whose schooling it follows, when the note shows one
+    level: str = ""  # who it's for: "Undergraduate", "Grade 9"
+    exam: str = ""  # an exam, course or standard to search YouTube's list for
+
+
 class Lesson(BaseModel):
     id: str = ""
     title: str
@@ -170,7 +219,9 @@ class Lesson(BaseModel):
     shorts: list[str] = []
     short_of: str = ""
     angle: str = ""
-    thumbnail: str = ""  # the 2-4 words set big on a YouTube video's or short's thumbnail
+    thumbnail: str = ""  # before covers: the words that were set on a frame of the video
+    covers: list[Cover] = []  # its thumbnails: three ideas for a YouTube video, to test against each other; one for a short
+    listing: Optional[Listing] = None  # what YouTube Studio asks about a video that its API can't be told
     guided: list[GuidedExercise] = []
     practice: list[Card] = []
 

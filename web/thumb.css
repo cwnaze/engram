@@ -1,0 +1,35 @@
+/* A YouTube thumbnail (thumb.js), drawn at 1280x720 or 1080x1920 and shown at about 170 px wide on a
+   phone: one bright ground, one or two big things, a few huge words. */
+html, body { margin: 0; background: #000; }
+#thumb { position: relative; overflow: hidden; font-family: "National Park", sans-serif; font-weight: 800; }
+#thumb > * { position: absolute; }
+.t-ground { inset: 0; }
+.t-disc { border-radius: 50%; }
+.t-gl { left: 0; top: 0; width: 100%; height: 100%; }
+.t-box { display: flex; align-items: center; justify-content: center; text-align: center; }
+.t-words { line-height: 1.13; letter-spacing: -.02em; text-wrap: balance; }
+.t-words.left { justify-content: flex-start; text-align: left; }
+.t-words .in { display: block; }
+/* its own box, no taller than the line: an inline background is as tall as the font says, and covered the lines around it */
+.t-words .hot { display: inline-block; line-height: .82; padding: .09em .16em .2em; border-radius: .13em; white-space: nowrap; }
+.t-words.slab { border-radius: 22px; }
+.t-tag { line-height: 1; letter-spacing: -.02em; text-wrap: balance; }
+.t-text { line-height: 1.02; letter-spacing: -.03em; }
+.t-text .in { white-space: nowrap; }
+.t-text .part { position: relative; display: inline-block; margin: 0 .05em; }
+.t-text sup, .t-tag sup, .t-words sup { font-size: .6em; line-height: 0; vertical-align: baseline; position: relative; top: -.62em; }
+.t-text .cut { opacity: .5; }
+.t-strike { position: absolute; left: -6%; width: 112%; top: 50%; height: .13em; translate: 0 -50%; rotate: -9deg; border-radius: .07em; }
+.t-code { border-radius: 26px; text-align: left; font-family: "Atkinson Hyperlegible Mono", monospace; font-weight: 700; line-height: 1.42; }
+.t-code .in { display: block; padding: .5em .7em; white-space: pre; }
+.t-code .ln { display: block; padding: 0 .3em; border-radius: .18em; }
+.t-join { display: grid; place-items: center; border-radius: 50%; }
+svg.t-svg { overflow: visible; }
+.t-svg text { font-family: "National Park", sans-serif; font-weight: 800; }
+.t-pic svg { width: 100%; height: 100%; overflow: visible; }
+.t-pic svg * { vector-effect: none; }
+.t-pic svg :is(path, line, circle, polyline, rect) { fill: none; stroke: currentColor; stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; }
+.t-pic svg .p-dot { fill: currentColor; }
+.t-pic svg .p-node, .t-pic svg .p-cell { fill: var(--main); stroke: none; }
+.t-pic svg text { fill: var(--on-main); stroke: none; font-family: "National Park", sans-serif; font-weight: 800; text-anchor: middle; dominant-baseline: central; }
+.t-pic svg .p-axis { stroke-width: 2; opacity: .5; }

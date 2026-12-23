@@ -98,3 +98,23 @@ def test_every_upload_and_reschedule_is_marked_as_made_with_ai(privacy, monkeypa
 def test_titles_fit_youtubes_limits():
     assert youtube._title("a <b> " + "x" * 200).startswith("a b ")
     assert len(youtube._title("x" * 200)) == 100
+
+
+def test_a_shorts_thumbnail_waits_until_youtube_has_processed_it(tmp_path, monkeypatch):
+    jpg = tmp_path / "t.jpg"
+    jpg.write_bytes(b"jpg")
+    entry = youtube.enqueue([{**post("s1", "short"), "thumbnail": str(jpg)}])[0]
+    youtube._update(entry["id"], video_id="abc", status="scheduled")
+    ready = []
+
+    def send(video_id, path):
+        if not ready:
+            raise youtube.YouTubeError("YouTube said 400: still processing")
+
+    monkeypatch.setattr(youtube, "set_thumbnail", send)
+    monkeypatch.setattr(youtube, "status", lambda: {"connected": True})
+    assert "once YouTube has processed" in youtube._thumbnail(entry, "abc")
+    ready.append(True)
+    youtube.process()
+    done = youtube.queue()[0]
+    assert not done["thumb_tries"] and not done["note"]

@@ -44,7 +44,7 @@ then recall it days later with nothing to lean on.
 | **Learn something new** | Name a topic and Engram finds official sources, plans a course for you to approve, and adds it to your vault with every source linked. |
 | **Study plans** | Dated sessions toward an exam: learn, reps, a timed practice exam and a debrief on what you missed. Move the block on your calendar and the session moves too. |
 | **Voices** | ElevenLabs, or free voices that run on your computer: Phonon, Qwen3-TTS, Kokoro, VoiceStudio and the macOS voice. |
-| **YouTube** | Export a 1080p video or shorts with captions, chapters and a description, or publish them on a schedule. |
+| **YouTube** | Export a 1080p video or shorts with captions, chapters and a description, or publish them on a schedule. Three thumbnails per video, ready for YouTube's A/B tests. |
 | **Sharing** | Send a lesson or a whole unit as one file that opens in someone else's Engram. |
 | **Themes** | Eight, each in light and dark, that style the app and its videos together. |
 

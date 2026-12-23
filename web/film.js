@@ -110,37 +110,8 @@ export async function mountFilm() {
     texts: [...motion.objs.values()].filter((o) => o.words).map((o) => ({ id: o.id, text: o.words.map((w) => w.textContent).join(" "), scene: o.scene })),
     seek(time) { motion.stage.clock = time; film.tl.seek(time, false); motion.sync(); card?.at(time); captions?.at(time); },
     layout: () => layoutFindings(motion),
-    // the video's thumbnail: its strongest frame (a reveal), the picture eased aside, the words big
-    thumbnail(text) {
-      const t = thumbTime(film.beats);
-      motion.stage.clock = t; film.tl.seek(t, false); motion.sync(); card?.at(-1); captions?.at(-1);
-      const vertical = lesson.video?.format === "vertical";
-      document.body.classList.add("thumb", vertical ? "thumb-v" : "thumb-h");
-      // make room for the words by moving the camera, not the drawing: the world's own ground
-      // still fills the frame (a CSS shrink showed the page's black around it)
-      const { w, h } = motion.frame, cam = motion.cam;
-      if (vertical) { cam.y -= (h * 0.12) / cam.s; cam.s *= 0.84; }
-      else { cam.x -= (w * 0.2) / cam.s; cam.s *= 0.72; }
-      motion.applyCam(); motion.stage.render();
-      const words = String(text || "").trim().split(/\s+/);
-      const el = document.createElement("div");
-      el.className = "thumb-text";
-      // the last word carries the accent: the hook of the phrase ("Matrices STRETCH")
-      words.forEach((w, i) => el.append(Object.assign(document.createElement("span"), { textContent: w, className: i === words.length - 1 && words.length > 1 ? "accent" : "" }), " "));
-      host.append(el);
-      return t;
-    },
     ready: true,
   };
-}
-
-// The moment a thumbnail shows: the end of the first reveal after the hook (the first concept's
-// payoff, a short's one payoff), when the picture is at its fullest; else the middle of the video.
-function thumbTime(beats) {
-  const pay = beats.find((b) => b.payoff && b.kind !== "hook" && b.kind !== "recap") || beats.find((b) => b.payoff);
-  if (pay) return Math.max(pay.start, pay.end - 0.05);
-  const last = beats.at(-1);
-  return last ? last.end / 2 : 0;
 }
 
 // ---------------------------------------------------------------- export: voice timings and quick-check cards

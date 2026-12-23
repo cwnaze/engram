@@ -479,13 +479,3 @@ body.player-filled { overflow: hidden; }
 .short-captions span { transition: none; }
 .short-captions span.on { color: var(--m-c2); }
 
-/* ---------- thumbnails (film page, __film.thumbnail): the frame eased aside, 2-4 words big ----------
-   Landscape: words on the left third over a fade of the ground, the camera eased right. Vertical:
-   words across the top, the camera lower. Sized to the frame's width. */
-body.thumb #film::after { content: ""; position: absolute; inset: 0; pointer-events: none; }
-body.thumb-h #film::after { background: linear-gradient(90deg, var(--m-bg-b) 0%, color-mix(in srgb, var(--m-bg-b) 85%, transparent) 30%, transparent 58%); }
-body.thumb-v #film::after { background: linear-gradient(180deg, var(--m-bg-b) 0%, color-mix(in srgb, var(--m-bg-b) 80%, transparent) 26%, transparent 44%); }
-.thumb-text { position: absolute; z-index: 2; font: 800 8.6vw/1.02 var(--m-display); letter-spacing: -0.02em; color: var(--m-ink); text-wrap: balance; }
-body.thumb-h .thumb-text { left: 5.5%; top: 50%; translate: 0 -50%; width: 39%; font-size: 7.6vw; }
-body.thumb-v .thumb-text { left: 7%; right: 7%; top: 6%; font-size: 14vw; text-align: left; }
-.thumb-text .accent { color: var(--m-c2); }

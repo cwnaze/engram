@@ -20,6 +20,28 @@ whole video or one scene), **Files and YouTube** (the rendered file, captions, i
 **Cancel**, on anything being made here or in the sidebar, stops it right away, even while the model is writing;
 the video and the render you had stay as they were. Publishing can't be cancelled once it has started.
 
+## Thumbnails
+
+Each thumbnail is drawn on its own (`engram/covers.py`, `web/thumb.js`) rather than taken from a frame: one idea, a
+bright ground, one or two big things and at most a few words, so it still reads at the size a phone shows it. One small model call
+thinks up a video's and its shorts' together. They're on the video's page under **Thumbnails and upload details**,
+where **Think of new ones** starts over without touching the video.
+
+A video gets three, each on a different idea, for the two experiments YouTube Studio offers under
+**Thumbnail › Experiments** (on a computer, with [advanced features](https://support.google.com/youtube/answer/9890437) on):
+
+- [**A/B testing**](https://support.google.com/youtube/answer/13861714) ends within two weeks and keeps the one with the most watch time.
+- [**Dynamic thumbnails**](https://support.google.com/youtube/answer/18997321) keeps running and shows each viewer the one likeliest to keep them watching.
+
+A video can run one at a time. Neither works on shorts or on a private video, and YouTube's API can't start either, so
+that step is by hand. Publishing sets the first thumbnail.
+
+## Education fields
+
+YouTube Studio's Education category also asks for a type, problems, academic system, level, and exam or course. The API
+has no way to send them, so engram works them out and lists them on the video's page and in `UPLOAD.md`. **Problems** is
+each quick check with the time its explanation starts, ready to paste.
+
 ## Publishing
 
 A YouTube video's page has **Publish to YouTube**: it renders the video and its shorts (reusing renders
@@ -42,8 +64,8 @@ also deletes it on YouTube.
 Each upload costs about 1,600 of the API's default 10,000 daily quota units, so a video with six shorts
 won't all upload in one day. What's left waits on the queue (`data/youtube/queue.json`) and engram tries
 again every half hour. The quota resets at midnight Pacific. A post whose slot passed while it waited moves
-to the next free one. Google keeps uploads from an unaudited API project private, so to post publicly the
-project must pass YouTube's API compliance audit. While the OAuth consent screen is in Testing, the sign-in
+to the next free one. (Since November 2, 2026, YouTube no longer keeps uploads from unverified API projects private.)
+While the OAuth consent screen is in Testing, the sign-in
 also expires after 7 days, so publish the app (it can stay unverified for your own use).
 
 ## Sharing lessons with another engram

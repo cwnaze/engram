@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>engram thumbnail</title>
+  <link href="https://fonts.googleapis.com/css2?family=National+Park:wght@200..800&family=Atkinson+Hyperlegible+Mono:wght@200..800&display=block" rel="stylesheet">
+  <link rel="stylesheet" href="thumb.css">
+</head>
+<body>
+  <div id="thumb"></div>
+  <script type="module">import { mountThumbs } from "./thumb.js"; mountThumbs().catch((e) => { window.__thumbError = String(e && e.stack || e); });</script>
+</body>
+</html>

@@ -70,19 +70,31 @@ def test_vertical_videos_skip_the_lesson_structure_rules():
 def test_everything_for_youtube_bundles_the_video_and_its_shorts(tmp_path, monkeypatch):
     from zipfile import ZipFile
 
-    from engram import export
+    from engram import covers, export
     from engram.lessons import LessonStore
-    from engram.schema import Lesson
+    from engram.schema import Cover, Lesson
 
     store = LessonStore(tmp_path / "lessons")
     monkeypatch.setattr(export, "store", store)
     monkeypatch.setattr(export, "EXPORTS", tmp_path / "exports")
     from tests.test_video import GOOD
     main = store.save(Lesson(id="vid-1", title="Heaps: why the minimum sits on top", summary="s", youtube=True,
-                             video=Video.model_validate(GOOD), shorts=["s-1"], thumbnail="Smallest wins"))
+                             video=Video.model_validate(GOOD), shorts=["s-1"]))
     store.save(Lesson(id="s-1", title="Why three is on top", summary="d", youtube=True, short_of="vid-1", video=short()))
-    asked = []
-    monkeypatch.setattr(export, "_ask_json", lambda system, prompt, **k: asked.append(prompt) or {"thumbnails": [{"id": "s-1", "text": "Three wins"}]})
+    made = []
+
+    def fake_make(items, folder, again=False, log=None):
+        made.append([l.id for l in items])
+        out = {}
+        for l in items:
+            l.covers = [Cover(words="Smallest wins", art=[{"kind": "prop", "model": "trophy"}])] * (1 if l.short_of else 3)
+            out[l.id] = [folder(l) / n for n in covers.names(l)]
+            for p in out[l.id]:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("jpg")
+        return out
+
+    monkeypatch.setattr(covers, "make", fake_make)
     rendered = []
 
     def fake_export(lesson_id, *a, **k):
@@ -97,18 +109,18 @@ def test_everything_for_youtube_bundles_the_video_and_its_shorts(tmp_path, monke
         return {"mp4": str(d / f"{name}.mp4"), "srt": str(d / f"{name}.srt"), "description": str(d / f"{name}.txt")}
 
     monkeypatch.setattr(export, "export", fake_export)
-    monkeypatch.setattr(export, "thumbnail", lambda lesson, out, theme="night": (out.write_text(lesson.thumbnail), out)[1])
     job = {}
     zpath = export.export_youtube("vid-1", "say", "female", job)
     names = ZipFile(zpath).namelist()
     top = export._slug(main.title)
-    for f in ("video/thumbnail.jpg", "video/captions.srt", "video/description.txt", "UPLOAD.md",
+    for f in ("video/thumbnail.jpg", "video/thumbnail-b.jpg", "video/thumbnail-c.jpg", "video/captions.srt", "video/description.txt", "UPLOAD.md",
               "shorts/01-why-three-is-on-top/thumbnail.jpg", "shorts/01-why-three-is-on-top/captions.srt"):
         assert f"{top}/{f}" in names, f
     assert any(n.endswith(".mp4") and "/shorts/" in n for n in names)
-    assert rendered == ["vid-1", "s-1"] and len(asked) == 1 and "Smallest" not in asked[0]  # only the short lacked words
-    assert store.get("s-1").thumbnail == "Three wins"
+    assert rendered == ["vid-1", "s-1"] and made == [["vid-1", "s-1"]]
+    assert not any("/shorts/" in n and "thumbnail-b" in n for n in names)
     upload = ZipFile(zpath).read(f"{top}/UPLOAD.md").decode()
     assert "Related video" in upload and main.title in upload
+    assert "Category: Education" in upload and "Dynamic thumbnails" in upload
     export.export_youtube("vid-1", "say", "female", {})  # up-to-date renders are reused, not rendered again
     assert rendered == ["vid-1", "s-1"]

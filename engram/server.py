@@ -1326,6 +1326,31 @@ def revoice_export(lesson_id: str, name: str, req: ExportReq):
     return {"job": job_id, "voice": voice}
 
 
+@app.get("/api/lessons/{lesson_id}/youtube")
+def youtube_details(lesson_id: str):
+    """What goes into YouTube Studio by hand: the thumbnails, the Education fields and titles to test."""
+    from . import covers
+
+    return covers.details(_lesson(lesson_id))
+
+
+@app.post("/api/lessons/{lesson_id}/thumbnails")
+def make_thumbnails(lesson_id: str, again: bool = False):
+    """Draw a YouTube video's or short's thumbnails; `again` thinks up new ones."""
+    from . import covers
+
+    lesson = _lesson(lesson_id)
+    if not lesson.youtube or not lesson.video:
+        raise HTTPException(400, "Only a YouTube video or short has thumbnails.")
+
+    def work(job):
+        covers.make([lesson], lambda l: exporter.EXPORTS / l.id, again, log=lambda m: job.__setitem__("stage", m))
+        return {"id": lesson_id, "title": lesson.title}
+
+    return {"job": _run_job(work, meta={"kind": "thumbnails", "title": f"Thumbnails: {lesson.title}", "note": lesson.source_note, "lesson": lesson_id},
+                            with_status=True)}
+
+
 @app.get("/api/lessons/{lesson_id}/exports")
 def list_exports(lesson_id: str):
     return _export_files(lesson_id)
@@ -1334,7 +1359,7 @@ def list_exports(lesson_id: str):
 @app.get("/api/lessons/{lesson_id}/exports/{name}")
 def get_export(lesson_id: str, name: str):
     path = exporter.EXPORTS / lesson_id / name
-    if "/" in name or "\\" in name or name.startswith(".") or not path.is_file() or path.suffix not in (".zip", ".mp4", ".srt", ".txt"):
+    if "/" in name or "\\" in name or name.startswith(".") or not path.is_file() or path.suffix not in (".zip", ".mp4", ".srt", ".txt", ".jpg"):
         raise HTTPException(404, "no such export")
     return FileResponse(path, filename=name)
 

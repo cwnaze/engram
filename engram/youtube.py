@@ -59,6 +59,7 @@ DEFAULT_SCHEDULE = {
 
 # queued: rendered, waiting to upload · uploading · scheduled: on YouTube, private until its slot ·
 # error: the upload failed for a reason a retry won't fix (the message says why)
+THUMB_TRIES = 6  # runs (half an hour apart) a short's thumbnail is tried on
 _lock = threading.RLock()  # the queue file
 _run = threading.Lock()  # one uploader at a time
 _pending_states: dict[str, float] = {}  # OAuth state -> when it was issued
@@ -473,6 +474,27 @@ def set_thumbnail(video_id: str, path: Path) -> None:
           headers={"Content-Type": "image/jpeg"})
 
 
+def _thumbnail(entry: dict, video_id: str) -> str:
+    """Set a post's thumbnail, and return what to say about it when that didn't work. YouTube takes a short's only
+    once it has processed the video, minutes after the upload, so a refused one is tried again on later runs."""
+    path = Path(entry.get("thumbnail") or "")
+    tries = 0
+    note = ""
+    if path.is_file():
+        try:
+            set_thumbnail(video_id, path)
+        except YouTubeError as e:
+            tries = entry.get("thumb_tries", 0) + 1
+            if entry["kind"] == "short" and tries < THUMB_TRIES:
+                note = "Its thumbnail goes on once YouTube has processed the short."
+            else:
+                tries = 0
+                note = ("No custom thumbnail: verify the channel's phone number in YouTube Studio to allow them."
+                        if "403" in str(e) else f"Thumbnail: {e}")
+    _update(entry["id"], thumb_tries=tries)
+    return note
+
+
 def add_captions(video_id: str, srt_path: Path) -> None:
     boundary = uuid.uuid4().hex
     meta = json.dumps({"snippet": {"videoId": video_id, "language": "en", "name": "English", "isDraft": False}})
@@ -504,6 +526,9 @@ def process(log=lambda m: None, progress=lambda pct: None) -> dict:
     try:
         if not status()["connected"]:
             return {"uploaded": 0, "waiting": len([e for e in queue() if e["status"] == "queued"]), "connected": False}
+        for e in queue():  # a short's, sent before YouTube had processed it
+            if e.get("thumb_tries") and e.get("video_id"):
+                _update(e["id"], note=_thumbnail(e, e["video_id"]))
         # a run that died mid-upload left its post "uploading": it starts over
         for e in queue():
             if e["status"] == "uploading":
@@ -554,13 +579,8 @@ def process(log=lambda m: None, progress=lambda pct: None) -> dict:
             _update(entry["id"], status="scheduled", video_id=vid, uploaded=datetime.now().astimezone().isoformat())
             uploaded += 1
             notes = []
-            thumb = Path(entry.get("thumbnail") or "")
-            if thumb.is_file():
-                try:
-                    set_thumbnail(vid, thumb)
-                except YouTubeError as e:
-                    notes.append("No custom thumbnail: verify the channel's phone number in YouTube Studio to allow them."
-                                 if "403" in str(e) else f"Thumbnail: {e}")
+            if (why := _thumbnail(entry, vid)):
+                notes.append(why)
             srt_path = Path(entry.get("srt") or "")
             if entry["kind"] == "video" and srt_path.is_file():  # shorts have theirs burned in
                 try:
@@ -599,7 +619,7 @@ def _loop() -> None:
     while True:
         try:
             refresh_published()
-            if any(e["status"] == "queued" for e in queue()) and status()["connected"]:
+            if any(e["status"] == "queued" or e.get("thumb_tries") for e in queue()) and status()["connected"]:
                 process()
         except Exception:  # the loop must outlive one bad run
             import traceback

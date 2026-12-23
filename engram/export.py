@@ -25,7 +25,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 from pathlib import Path
 
-from . import llm, tts
+from . import covers, llm, tts
 from . import delivery as directing
 from .browser import GPU, launch
 from .config import settings
@@ -710,67 +710,6 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
 
 # ---------------------------------------------------------------- everything YouTube needs
 
-THUMB_SYSTEM = """\
-You write the words set big on YouTube thumbnails for educational videos and shorts. For each one,
-2-4 words: the hook that makes someone click, plain and concrete, not the title repeated, no emoji,
-no clickbait words ("Matrices that only stretch", "Never divide by zero?"). Use American English.
-Reply with one JSON object and nothing else: {"thumbnails": [{"id": str, "text": str}]}"""
-
-
-def thumbnail_texts(lessons: list[Lesson]) -> None:
-    """Fill in the thumbnail words of any that have none (videos made before they were written),
-    in one small call, and keep them on the lessons."""
-    todo = [l for l in lessons if not l.thumbnail.strip()]
-    if not todo:
-        return
-    prompt = "\n".join(f"- id {l.id}: {'short' if l.short_of else 'video'} titled {l.title!r}: {l.summary}" for l in todo)
-    data = _ask_json(THUMB_SYSTEM, prompt, effort="low", tier="light", step="youtube")
-    got = {str(t.get("id")): " ".join(str(t.get("text") or "").split()[:5]) for t in data.get("thumbnails") or [] if isinstance(t, dict)}
-    for l in todo:
-        l.thumbnail = got.get(l.id) or l.title.split(":")[0][:40]
-        fresh = store.get(l.id)
-        if fresh:
-            fresh.thumbnail = l.thumbnail
-            store.save(fresh)
-
-
-def thumbnail(lesson: Lesson, out: Path, theme: str = "atlas") -> Path:
-    """The video's thumbnail as a JPEG (YouTube takes up to 2 MB): 1280x720 for a video, 1080x1920
-    for a short. Its strongest frame with the thumbnail words set big (film.js thumbnail)."""
-    from playwright.sync_api import sync_playwright
-
-    from .video import _server_url
-
-    token = uuid.uuid4().hex[:12]
-    DRAFTS.mkdir(parents=True, exist_ok=True)
-    draft = DRAFTS / f"{token}.json"
-    draft.write_text(json.dumps({"id": f"draft-{token}", "title": lesson.title, "summary": "",
-                                 "video": lesson.video.model_dump(exclude_none=True),
-                                 "theme": theme if theme.split("-")[0] in THEMES else "atlas"}), encoding="utf-8")
-    size = {"width": 1080, "height": 1920} if lesson.video.format == "vertical" else {"width": 1280, "height": 720}
-    base, server = _server_url(token)
-    try:
-        with sync_playwright() as pw:
-            browser = launch(pw, args=GPU)
-            try:
-                page = browser.new_page(viewport=size)
-                page.goto(f"{base}/film.html#draft-{token}")
-                page.wait_for_function("window.__film?.ready || window.__filmError", timeout=120000)
-                err = page.evaluate("window.__filmError")
-                if err:
-                    raise ExportError(f"the film page failed: {err[:300]}")
-                page.evaluate("(t) => __film.thumbnail(t)", lesson.thumbnail or lesson.title)
-                page.wait_for_timeout(300)  # fonts settle on the new words
-                page.screenshot(path=str(out), type="jpeg", quality=90)
-            finally:
-                browser.close()
-    finally:
-        draft.unlink(missing_ok=True)
-        if server is not None:
-            server.should_exit = True
-    return out
-
-
 def bundle_path(lesson: Lesson) -> Path:
     return EXPORTS / lesson.id / f"{_slug(lesson.title)}.youtube.zip"
 
@@ -817,8 +756,7 @@ def export_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, th
         raise ExportError("That lesson has no video to export.")
     shorts = [s for s in (store.get(i) for i in main.shorts) if s and s.video]
     items = [main, *shorts]
-    job["stage"] = "Writing the thumbnail words"
-    thumbnail_texts(items)
+    thumbs = covers.make(items, lambda l: EXPORTS / l.id, log=lambda m: job.update(stage=m))
     archive = bundle_path(main)
     archive.parent.mkdir(parents=True, exist_ok=True)
     count = len(items)
@@ -832,7 +770,7 @@ def export_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, th
                  "- Video: video/ (the MP4)",
                  "- Description: paste description.txt (its chapter timestamps become YouTube chapters)",
                  "- Thumbnail: thumbnail.jpg (Details > Thumbnail > Upload file)",
-                 "- Captions: captions.srt (Subtitles > Add language > Upload file > With timing)", ""]
+                 "- Captions: captions.srt (Subtitles > Add language > Upload file > With timing)"]
         with ZipFile(temporary, "w") as zf:
             for index, item in enumerate(items):
                 label = "The video" if index == 0 else f"Short {index} of {count - 1}"
@@ -847,19 +785,25 @@ def export_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, th
                                     progress=lambda pct, index=index: job.update(pct=round((index * 100 + pct) / count)))
                 else:
                     job["stage"] = f"{label} · already rendered"
-                thumb = thumbnail(item, work / f"{index:02d}-thumbnail.jpg", theme)
                 zf.write(result["mp4"], f"{folder}/{Path(result['mp4']).name}")
-                zf.write(thumb, f"{folder}/thumbnail.jpg")
+                for thumb in thumbs[item.id]:
+                    zf.write(thumb, f"{folder}/{thumb.name}")
                 zf.write(result["srt"], f"{folder}/captions.srt")
                 zf.write(result["description"], f"{folder}/description.txt")
-                if index:
+                if not index:
+                    asked = covers.details(item)["problems"]
+                    if asked:
+                        zf.writestr(f"{folder}/problems.txt", asked + "\n")
+                    lines += [*covers.checklist(item, asked), ""]
+                else:
                     lines += [f"## Short {index}: {item.title}", "",
                               f"- Folder: shorts/{index:02d}-{_slug(item.title)}/",
                               f"- Title: {item.title}",
                               "- Description: paste description.txt",
                               f"- Related video: set \"{main.title}\" (this link, shown on the short, is what sends viewers to the full lesson)",
                               "- Captions: already burned into the video; captions.srt is there too if you want them selectable",
-                              "- Thumbnail: thumbnail.jpg (the Shorts cover can be set from the YouTube app)", ""]
+                              "- Thumbnail: thumbnail.jpg (Details > Thumbnail in YouTube Studio)",
+                              "- AI use: Yes", "- Category: Education", ""]
             if len(items) > 1:
                 lines += ["Upload the video first, so each short can link to it as its Related Video.", ""]
             zf.writestr(f"{top}/UPLOAD.md", "\n".join(lines))
@@ -886,8 +830,7 @@ def publish_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, t
     items = [i for i in items if not youtube.posted(i.id)]
     if not items:
         raise ExportError("Everything here is already on the YouTube queue.")
-    job["stage"] = "Writing the thumbnail words"
-    thumbnail_texts(items)
+    thumbs = covers.make(items, lambda l: EXPORTS / l.id, log=lambda m: job.update(stage=m))
     count = len(items)
     posts = []
     for index, item in enumerate(items):
@@ -900,12 +843,10 @@ def publish_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, t
                             voicestudio_voice=voicestudio_voice, music=music, music_shorts=music_shorts,
                             log=lambda msg, label=label: job.update(stage=f"{label} · {msg}"),
                             progress=lambda pct, index=index: job.update(pct=round(80 * (index * 100 + pct) / (count * 100))))
-        job["stage"] = f"{label} · thumbnail"
-        thumb = thumbnail(item, EXPORTS / item.id / "thumbnail.jpg", theme)
         posts.append({"lesson_id": item.id, "kind": "short" if item.short_of else "video",
                       "parent": item.short_of or "", "title": item.title, "parent_title": main.title if main and item.short_of else "",
                       "description": Path(result["description"]).read_text(encoding="utf-8"),
-                      "mp4": result["mp4"], "srt": result["srt"], "thumbnail": str(thumb)})
+                      "mp4": result["mp4"], "srt": result["srt"], "thumbnail": str(thumbs[item.id][0])})
     added = youtube.enqueue(posts)
     job["pct"] = 80
     job["stage"] = "Uploading"

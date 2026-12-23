@@ -1780,6 +1780,7 @@ async function viewStudio(lesson) {
   const isShort = !!lesson.short_of;
   const parent = isShort ? state.lessons.find((l) => l.id === lesson.short_of) : null;
   const busy = () => state.jobs.find((j) => j.lesson === id && j.status === "running" && ["video", "export", "publish"].includes(j.kind));
+  const thumbsJob = () => state.jobs.find((j) => j.lesson === id && j.kind === "thumbnails" && j.status === "running");
   const shortsJob = () => state.jobs.find((j) => j.lesson === id && j.kind === "shorts" && j.status === "running");
   const stage = h("div", { class: "studio-player" }, loadingView("Loading the preview"));
   const changes = h("div", { class: "studio-panel" });
@@ -1792,6 +1793,7 @@ async function viewStudio(lesson) {
     location.hash = isShort ? `#/lesson/${lesson.short_of}` : "#/";
   } }, "Delete");
   const shelf = isShort ? null : h("div", { class: "studio-panel" });
+  const upload = h("div", { class: "studio-panel" });
   // the video first and what it needs next right under it; everything else is a row that opens
   const fold = (name, panel) => {
     const state = h("span", { class: "muted small" });
@@ -1800,13 +1802,13 @@ async function viewStudio(lesson) {
     return el;
   };
   const doNow = h("div", { class: "studio-now" });
-  const changeFold = fold("Change it", changes), filesFold = fold("Files and YouTube", render), shortsFold = shelf ? fold("Shorts", shelf) : null;
+  const changeFold = fold("Change it", changes), filesFold = fold("Files and YouTube", render), uploadFold = fold(isShort ? "Thumbnail" : "Thumbnails and upload details", upload), shortsFold = shelf ? fold("Shorts", shelf) : null;
   setMain(h("section", { class: `page studio${isShort ? " studio-short" : ""}` },
     strip(isShort ? [parent ? [parent.title, `#/lesson/${parent.id}`] : null, "Short"]
       : [courseCrumb(lesson), "YouTube video"],
       [moreMenu(sourceNote(lesson), del)], lesson.title),
     head(lesson.title, "", { extra: narrationBadge(lesson) }),
-    stage, doNow, h("div", { class: "studio-folds" }, changeFold, filesFold, shortsFold)));
+    stage, doNow, h("div", { class: "studio-folds" }, changeFold, filesFold, uploadFold, shortsFold)));
 
   // the preview: the player in YouTube mode, with the reveals the export will narrate
   // the reveals are written by Claude the first time (a minute or two after the checks change): the
@@ -1910,6 +1912,44 @@ async function viewStudio(lesson) {
     if (posts.length) kids.push(h("div", { class: "yt-posts" }, h("h3", { class: "yt-sub" }, "On YouTube"), postList(posts, { onChange: refreshPosts })));
     render.replaceChildren(...kids.filter(Boolean));
     paintShelf();
+    paintUpload();
+  }
+
+  // the thumbnails (three for a video, to test against each other) and what YouTube Studio asks that
+  // engram can't send: its API has no Education fields and can't start a thumbnail experiment
+  let details = await api(`/api/lessons/${id}/youtube`).catch(() => ({ thumbnails: [], listing: null, problems: "" }));
+  const thumbJob = h("div", {});
+  function paintUpload() {
+    const job = thumbsJob(), { thumbnails: made, listing, problems } = details;
+    uploadFold.say(job ? "Being made" : !made.length ? "Not made yet" : isShort ? "Ready" : `${made.length} to test`);
+    if (job) { paintJob(thumbJob, job, "Making the thumbnails", ""); return upload.replaceChildren(thumbJob); }
+    const make = h("button", { class: made.length ? "btn small" : "btn", disabled: !lesson.video || !!busy(), onclick: async () => {
+      make.disabled = true;
+      try { await api(`/api/lessons/${id}/thumbnails${made.length ? "?again=true" : ""}`, { method: "POST" }); await watchJobs(); paintUpload(); }
+      catch (e) { toast(e.message, 5000); make.disabled = false; }
+    } }, made.length ? "Think of new ones" : isShort ? "Make the thumbnail" : "Make three thumbnails");
+    const letter = (i) => (made.length > 1 ? `Thumbnail ${i + 1}` : "Thumbnail");
+    const kids = [];
+    if (made.length) kids.push(h("div", { class: `thumb-set${isShort ? " tall" : ""}` }, made.map((t, i) =>
+      h("figure", {}, h("img", { src: `${t.url}?v=${t.made}`, alt: `${letter(i)} for ${lesson.title}`, loading: "lazy" }),
+        h("figcaption", {}, h("span", {}, letter(i)), h("a", { href: t.url, download: t.name }, "Download"))))));
+    else kids.push(h("p", { class: "muted small" }, isShort ? "A cover drawn for this short." : "Three different ideas for the same video, to test against each other on YouTube."));
+    kids.push(h("div", { class: "row gap", style: "margin-top: 0" }, make));
+    if (made.length > 1) kids.push(h("p", { class: "muted small" }, "To test them, open the video in YouTube Studio on a computer once it's public or unlisted, then Thumbnail, then Experiments. ",
+      h("strong", {}, "A/B testing"), " ends within two weeks and keeps the winner. ", h("strong", {}, "Dynamic thumbnails"), " keeps running and picks one for each viewer. A video can run one at a time."));
+    if (listing && !isShort) {
+      const row = (name, value, note) => (value ? [h("dt", {}, name), h("dd", {}, value, note ? h("span", { class: "muted small" }, note) : null)] : []);
+      const copy = h("button", { class: "btn small", onclick: async () => {
+        try { await navigator.clipboard.writeText(problems); toast("Copied the problems."); } catch { toast("Your browser wouldn't copy it. Select the text instead."); }
+      } }, "Copy the problems");
+      kids.push(h("h3", { class: "yt-sub" }, "To fill in on YouTube"),
+        h("dl", { class: "yt-fields" }, row("Category", "Education"), row("Type", listing.type), row("Academic system", listing.system),
+          row("Level", listing.level, "or the closest one listed"), row("Exam, course, or standard", listing.exam, "if YouTube's search finds it"),
+          listing.titles.length ? [h("dt", {}, "Titles to test"), h("dd", {}, listing.titles.map((t) => h("span", {}, t)))] : [],
+          problems ? [h("dt", {}, "Problems"), h("dd", {}, h("pre", {}, problems), copy)] : []));
+      if (!problems) kids.push(h("p", { class: "muted small" }, "Render the video to get the list for YouTube's Problems box."));
+    }
+    upload.replaceChildren(...kids);
   }
 
   function publishNote(left) {
@@ -1950,12 +1990,14 @@ async function viewStudio(lesson) {
     shelf.replaceChildren(...kids);
   }
   let shortsWere = !!shortsJob();
-  let was = busy()?.kind;
+  let was = busy()?.kind, thumbsWere = !!thumbsJob();
   async function onJobs() {
     if (!render.isConnected) return document.removeEventListener("jobs", onJobs);
     const now = busy()?.kind;
     if (shortsWere && !shortsJob()) return viewLesson(id, ""); // the shorts are in: show them
     shortsWere = !!shortsJob();
+    if ((thumbsWere && !thumbsJob()) || (was && !now)) details = await api(`/api/lessons/${id}/youtube`).catch(() => details);
+    thumbsWere = !!thumbsJob();
     if (was && !now) {
       // a change or render just finished: a changed video reloads the page, a render shows its file
       if (was === "video") return viewLesson(id, "");

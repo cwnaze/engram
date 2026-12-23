@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import logging
 import re
 import threading
@@ -177,7 +178,9 @@ class LessonStore:
             raise KeyError(lesson_id)
         return self.root / f"{lesson_id}.json"
 
-    def save(self, lesson: Lesson) -> Lesson:
+    def save(self, lesson: Lesson, same_video: bool = False) -> Lesson:
+        """`same_video` keeps the file's date: a render is reused only while it's newer than its lesson, and a
+        new thumbnail is no reason to render the video again."""
         for i, card in enumerate(lesson.practice):
             if not card.id:
                 card.id = f"{lesson.id}-{i}-{uuid.uuid4().hex[:6]}"
@@ -185,6 +188,9 @@ class LessonStore:
         temp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
         try:
             temp.write_text(lesson.model_dump_json(indent=2), encoding="utf-8")
+            if same_video and path.exists():
+                was = path.stat()
+                os.utime(temp, ns=(was.st_atime_ns, was.st_mtime_ns))
             temp.replace(path)
         finally:
             temp.unlink(missing_ok=True)
@@ -344,13 +350,11 @@ def add_video(vault: Vault, lesson: Lesson, context: str = "", log=lambda m: Non
 
 YOUTUBE_SYSTEM = """\
 You name a short educational YouTube video made from a student's lecture note. Reply with one
-JSON object and nothing else: {"title": str, "summary": str, "thumbnail": str}.
+JSON object and nothing else: {"title": str, "summary": str}.
 - title: what a viewer would search for, specific and plain, at most 70 characters, no clickbait,
   no emoji ("Green's Theorem: Turning a Loop Integral into an Area Integral").
 - summary: one sentence starting "You will be able to", saying what the viewer can do after
   watching. It is the video's teaching goal.
-- thumbnail: the 2-4 words set big on the thumbnail. Not the title again: the hook that makes
-  someone click, plain and concrete ("Matrices that only stretch", "Why loops become areas").
 Use American English."""
 
 
@@ -426,8 +430,7 @@ def _generate_youtube(vault: Vault, note_name: str, section: str, focus: str, co
             named = _ask_json(YOUTUBE_SYSTEM, prompt, tier="light", step="youtube")
         lesson = Lesson(title=str(named.get("title") or section or note_name)[:90],
                         summary=str(named.get("summary") or f"You will be able to explain {section or note_name}."),
-                        source_note=note_name, source_section=section, youtube=True,
-                        thumbnail=" ".join(str(named.get("thumbnail") or "").split()[:5]))
+                        source_note=note_name, source_section=section, youtube=True)
         lesson.id = slug(lesson.title)
         draft.parent.mkdir(parents=True, exist_ok=True)
         draft.write_text(lesson.model_dump_json(), encoding="utf-8")
