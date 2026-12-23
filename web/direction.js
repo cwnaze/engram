@@ -74,7 +74,7 @@ export class Direction {
 
   _createRow(spec, p) {
     const bars = spec.type === "bars3", vals = spec.values || [], n = vals.length || 1;
-    const cell = num(spec.cell, bars ? 110 : 124), gap = num(spec.gap, bars ? 70 : 14), step = cell + gap, w = n * cell + (n - 1) * gap;
+    const cell = num(spec.cell, bars ? 110 : 124), gap = num(spec.gap, bars ? 70 : cell < 60 ? 2 : 14), step = cell + gap, w = n * cell + (n - 1) * gap;
     const o = this._base({ ...spec, type: "row3" }, p);
     Object.assign(o, { c: { ...p }, w, h: cell, cell, step, slots: [], vals: vals.map(String), kind3: spec.type, high: 0 });
     const top = Math.max(1e-9, ...vals.map((v) => Math.abs(num(v, 0)))), tall = num(spec.h, 420);
@@ -91,6 +91,15 @@ export class Direction {
     });
     o.inner.style.display = "none";
     return made;
+  }
+
+  // A flat box to `k` times its own length, about its middle: a bar halving (it used to stay as it was).
+  _stretchBox(tl, o, k, t) {
+    o.long ||= o.w;
+    const w = Math.max(12, o.long * k), h = o.h;
+    tl.to(o.shape, { attr: { x: -w / 2, width: w, rx: Math.min(18, w / 3, h / 3) }, duration: 0.95, ease: "power2.inOut", onUpdate: () => this._fitGlow(o) }, t);
+    o.w = w;
+    return t + 0.95;
   }
 
   // How each arrives says what it is: a thing is put down, a column grows, a surface rises out of the
@@ -399,7 +408,10 @@ export class Direction {
       case "explode": case "assemble": if (!need()) return t; return this._set3(o, tl, t, { explode: a.do === "assemble" ? 0 : num(a.to, 1) }, 1.2, "power3.inOut");
       case "cut": if (!need()) return t; for (const x of this._threes(o)) this._set3(x, tl, t, { cut: num(a.to, 0.5) }, 1.5, "power2.inOut"); return t + 1.4;
       case "spin": if (!need()) return t; return this._set3(o, tl, t, { turn: (o.spun = (o.spun || 0) + num(a.by, 360)) }, num(a.duration, 1.8), "power2.inOut");
-      case "stretch": if (!need()) return t; this._glide = num(a.to, 1.5) >= 1 ? [1, 1.15] : [1.1, 1]; for (const x of this._threes(o)) this._set3(x, tl, t, { stretch: Math.max(0.1, num(a.to, 1.5)) }, 0.95, "power2.inOut"); return t + 0.95;
+      case "stretch":
+        this._glide = num(a.to, 1.5) >= 1 ? [1, 1.15] : [1.1, 1];
+        if (o?.type === "box" && o.shape && !o.three) return this._stretchBox(tl, o, num(a.to, 1.5), t);
+        if (!need()) return t; for (const x of this._threes(o)) this._set3(x, tl, t, { stretch: Math.max(0.1, num(a.to, 1.5)) }, 0.95, "power2.inOut"); return t + 0.95;
       case "lift": if (!need()) return t; for (const x of this._threes(o)) this._set3(x, tl, t, { lift: num(a.by, 180) }, 0.8, "power3.out"); return t + 0.8;
       case "flatten": case "raise": {
         if (!need()) return t;

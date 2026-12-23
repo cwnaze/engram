@@ -338,7 +338,8 @@ export class Motion extends Direction {
 
   toWorld(x, y) {
     const r = region(this.scene);
-    return { x: r.x + Number(x ?? W / 2), y: r.y + Number(y ?? H / 2) };
+    const m = this._mid(r); // (a spot left out is the scene's middle, as its storyboard is laid out)
+    return { x: x == null ? m.x : r.x + Number(x), y: y == null ? m.y : r.y + Number(y) };
   }
 
   // Keep edges and pointers attached to whatever they connect.
@@ -839,6 +840,7 @@ export class Motion extends Direction {
     const existing = this.objs.get(spec.id);
     if (existing && !existing.removed) return [existing];
     if (existing) this.objs.set(`${spec.id}~${Math.random().toString(36).slice(2, 7)}`, existing); // keep syncing the ghost
+    if (spec.type === "caption" && spec.y == null && H > W) spec = { ...spec, y: 1370 }; // a short's caption is low in the frame, not across the picture
     const p = this.toWorld(spec.x, spec.y);
     const c = spec.color;
     if (TYPES_3D.has(spec.type)) return this._create3d(spec, p);
