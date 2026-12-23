@@ -157,6 +157,11 @@ export async function themeFonts() {
   await Promise.race([Promise.allSettled(loads), new Promise((r) => setTimeout(r, 3000))]);
 }
 
+// A command written with its backslash doubled ("16 \\rightarrow 31", escaped as if for JSON) is a line
+// break and then plain letters: it was drawn as "16rightarrow31". One line of math has no line breaks,
+// so the pair is one backslash; in an environment (a matrix's rows) it means what it says.
+export const oneSlash = (tex) => (/\\begin/.test(tex) ? String(tex) : String(tex).replace(/\\\\(?=[A-Za-z,;:!])/g, "\\"));
+
 // TeX that KaTeX can't parse though LaTeX can: a prime straight after a spacing command
 // ("\vec r\,'(t)") failed as "Got group of unknown type", and the card showed the raw source in red.
 // The prime goes on an empty group instead ("\vec r\,{}'(t)"), which looks the same.

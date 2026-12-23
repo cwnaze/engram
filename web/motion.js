@@ -15,6 +15,7 @@ import { centerText } from "./textcenter.js";
 import { ICONS } from "./icons.js";
 import { Stage3D, TYPES_3D, SETS, modelOf } from "./stage3d.js";
 import { Direction } from "./direction.js";
+import { oneSlash } from "./util.js";
 
 /* global gsap */
 // The frame: 1920x1080 for a lesson video, 1080x1920 for a vertical short. One Motion is live at a
@@ -2320,7 +2321,7 @@ export class Motion extends Direction {
       case "math": {
         const o = this.objs.get(a.id);
         if (o && !o.removed && o.words && (a.terms || []).length) // a text block: it takes the new words as text
-          return this.act(tl, { do: "morph", id: o.id, text: (a.terms || []).map((x) => plainTex(x.tex)).join(" ").replace(/\s+/g, " ").trim(), at: a.at }, t);
+          return this.act(tl, { do: "morph", id: o.id, text: (a.terms || []).map((x) => plainTex(oneSlash(x.tex))).join(" ").replace(/\s+/g, " ").trim(), at: a.at }, t);
         if (!o || o.type !== "math") { this._warn(a, o ? `a ${o.type} isn't an equation` : "nothing by that id is on screen"); return t; }
         const keep = new Set((a.terms || []).map((x) => `${o.id}.${x.id}`));
         const plan = this._mathLayout(o, a.terms || [], false);
@@ -2615,6 +2616,7 @@ const norm = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 const OP = "[+\\-=<>−]|\\\\(?:cdot|times|pm|mp|le|leq|ge|geq|ne|neq|approx|equiv|in|notin|to|div|sim|cup|cap|subset|subseteq|lt|gt)(?![A-Za-z])";
 const LEADS = new RegExp(`^\\s*(?:${OP})`), ENDS = new RegExp(`(?:${OP})\\s*$`), ONLY = new RegExp(`^\\s*(?:${OP})\\s*$`);
 function spaceOps(terms) {
+  terms = terms.map((t) => ({ ...t, tex: oneSlash(t.tex ?? "") }));
   const out = terms.map((t) => ({ ...t }));
   out.forEach((t, i) => {
     const tex = String(t.tex ?? "");
