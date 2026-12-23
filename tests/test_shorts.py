@@ -104,7 +104,7 @@ def test_everything_for_youtube_bundles_the_video_and_its_shorts(tmp_path, monke
         for ext in ("mp4", "srt", "txt"):
             (d / f"{name}.{ext}").write_text(ext)
         # the real export's plan: which sounds it was mixed from and whether it has music (a short: on)
-        (d / f"{name}.voice.json").write_text(json.dumps({"mix": export._mix(), "music": bool(store.get(lesson_id).short_of)}))
+        (d / f"{name}.voice.json").write_text(json.dumps({"mix": export._mix(), "music": bool(store.get(lesson_id).short_of), "framing": export.SHORT_FRAMING}))
         rendered.append(lesson_id)
         return {"mp4": str(d / f"{name}.mp4"), "srt": str(d / f"{name}.srt"), "description": str(d / f"{name}.txt")}
 
@@ -193,7 +193,7 @@ def test_rendering_the_shorts_leaves_the_video_and_finished_shorts_alone(tmp_pat
         name = export._slug(store.get(lesson_id).title)
         for ext in ("mp4", "srt", "txt"):
             (d / f"{name}.{ext}").write_text(ext)
-        (d / f"{name}.voice.json").write_text(json.dumps({"mix": export._mix(), "music": True}))
+        (d / f"{name}.voice.json").write_text(json.dumps({"mix": export._mix(), "music": True, "framing": export.SHORT_FRAMING}))
         rendered.append(lesson_id)
 
     monkeypatch.setattr(export, "export", fake_export)
@@ -206,3 +206,7 @@ def test_rendering_the_shorts_leaves_the_video_and_finished_shorts_alone(tmp_pat
     os.utime(tmp_path / "lessons" / "a.json", (later, later))  # its ending was rewritten since
     assert export.renders("vid")["shorts"]["a"] == "changed"
     assert export.export_shorts("vid", "say", "female", {}) == ["a"]
+    # one drawn before shorts were centered counts as changed
+    plan = next((export.EXPORTS / "a").glob("*.voice.json"))
+    plan.write_text(json.dumps({**json.loads(plan.read_text()), "framing": 0}))
+    assert export.renders("vid")["shorts"]["a"] == "changed"

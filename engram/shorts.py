@@ -89,8 +89,8 @@ THE PICTURE
 One vertical 1080x1920 frame (a phone held upright), one scene, one ground seen by one camera. Looking
 straight down (shot top) it's a flat drawing board; tilt the camera and solid things stand on it. Going from
 the thing to its diagram is one move the viewer can follow (become, cut, dive, trace, flatten).
-Keep everything inside x {SAFE_X[0]}-{SAFE_X[1]}, y {SAFE_Y[0]}-{SAFE_Y[1]}, around (480, 760): buttons cover the right edge and
-captions burn in at y {CAPTION_Y}. The frame is narrow, so stack top to bottom. The engine list below was
+Keep everything inside x {SAFE_X[0]}-{SAFE_X[1]}, y {SAFE_Y[0]}-{SAFE_Y[1]}, laid out evenly around (480, 760): the camera puts the
+middle of what's there in the middle of the frame, above the captions burned in at y {CAPTION_Y}. The frame is narrow, so stack top to bottom. The engine list below was
 written for a 1920x1080 frame; sizes and actions are the same.
 - Big and bold: text and equations L or XL, nothing under M; props 300-560. One thing to look at at a time.
 - At most three things in view; exit what's done. What the words say happens, happens on that word.

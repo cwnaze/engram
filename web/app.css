@@ -470,7 +470,7 @@ body.player-filled { overflow: hidden; }
    at y 1500 of 1920, clear of YouTube's title and buttons. */
 #film { position: relative; }
 .short-captions {
-  position: absolute; left: 8%; right: 16%; top: 78.1%; translate: 0 -50%;
+  position: absolute; left: 12%; right: 12%; top: 78.1%; translate: 0 -50%;
   display: flex; flex-wrap: wrap; justify-content: center; gap: 0 1.6vw;
   font: 800 6.6vw/1.15 var(--m-display); color: var(--m-ink); text-align: center;
   /* a halo in the ground's color keeps the words readable over whatever the picture puts behind them */

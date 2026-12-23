@@ -27,6 +27,8 @@ export const VIEWS = {
 };
 // each set's own light: long evening shadows in a field, a spot from overhead on a stage
 const LIGHT = { table: [-38, 52], space: [-70, 34], field: [-64, 25], city: [-48, 36], stage: [-14, 70] };
+// a short: the middle its storyboard is written around, and the clear space its pictures have (engram/shorts.py)
+const TALL = { x: 480, y: 760, top: 130, bottom: 1350 };
 const FROM = { left: -90, right: 90, back: 0, front: 180, top: null };
 
 export class Direction {
@@ -197,7 +199,7 @@ export class Direction {
   _seat(view, b, a = {}) {
     const V = VIEWS[view] || VIEWS.table, { w: W, h: H } = this.frame, r = this.home(this.scene);
     const tilt = num(a.tilt, V.tilt), sin = Math.sin((tilt * Math.PI) / 180), cos = Math.cos((tilt * Math.PI) / 180), az = tilt ? num(a.turn, V.turn || 0) : 0;
-    if (!b) return { x: r.x + W / 2, y: r.y + H / 2, s: tilt ? V.fill * 1.45 : 1, tilt, az, roll: 0, h: 0, dist: 1, lamp: V.lamp || 1 };
+    if (!b) return { ...this._mid(r), s: tilt ? V.fill * 1.45 : 1, tilt, az, roll: 0, h: 0, dist: 1, lamp: V.lamp || 1 };
     // Solved, not guessed: the box the things stand in is projected, and the camera is moved until that
     // fills the shot and sits in the middle. A tall thing close to the lens can't lose its top.
     const T1 = Math.tan((15 * Math.PI) / 180), phi = (az * Math.PI) / 180, sinA = Math.sin(phi), cosA = Math.cos(phi), f = H / 2 / T1;
@@ -205,29 +207,44 @@ export class Direction {
     const m = tilt ? 34 : 24, box = []; // a little air, and room for a name under it
     for (const x of [b.x0 - m, b.x1 + m]) for (const z of [b.y0 - m, b.y1 + m + (b.named ? 60 : 0)]) { box.push([x, b.low || 0, z]); if (b.high) box.push([x, b.high, z]); }
     box.push(...(b.tips || []));
-    const at = [(b.x0 + b.x1) / 2, (b.high + (b.low || 0)) / 2, (b.y0 + b.y1) / 2], fw = W * Math.min(0.94, V.fill * 1.08), room = tilt ? this._wordRoom() : 0, fh = Math.min(H * Math.min(0.9, V.fill), H - room - 70), zoom = num(a.zoom, 1);
-    const lo = tilt ? 0.3 : 0.8, hi = tilt ? 3.2 : 2.4; let s = 1;
+    const at = [(b.x0 + b.x1) / 2, (b.high + (b.low || 0)) / 2, (b.y0 + b.y1) / 2], fw = W * Math.min(0.94, V.fill * 1.08), room = tilt ? this._wordRoom() : 0, fh = Math.min(H * Math.min(0.9, V.fill), H > W ? TALL.bottom - (room ? room + 40 : TALL.top) : H - room - 70), zoom = num(a.zoom, 1);
+    const lo = tilt ? 0.3 : 0.8, hi = tilt ? 3.2 : 2.4; let s = 1, tall = 0;
     for (let i = 0; i < 14; i++) {
       const dist = H / s / (2 * T1); let u0 = 1e9, u1 = -1e9, v0 = 1e9, v1 = -1e9;
       for (const p of box) { const q = [p[0] - at[0], p[1] - at[1], p[2] - at[2]], w = Math.max(dist * 0.12, dist - dot(q, dir)), u = (dot(q, right) / w) * f, v = (dot(q, up) / w) * f; u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
+      tall = v1 - v0;
       const cu = (u0 + u1) / 2 / s, cv = (v0 + v1) / 2 / s;
       for (let k = 0; k < 3; k++) at[k] += right[k] * cu + up[k] * cv;
       s = clamp(s * Math.min(fw / (u1 - u0), fh / (v1 - v0)) ** 0.8, lo, hi);
     }
-    const [ax, ay0] = this._anchor(), ay = ay0 + room / 2;
+    let [ax, ay] = this._anchor(tall, room);
+    // a shot of some of what's on the ground, with more of it nearer to us: held higher in a short, so the rest stays above the captions
+    if (H > W && (a.focus || a.ids || []).length && (this._extent()?.y1 ?? b.y1) > b.y1 + 40) ay = Math.min(ay, -200);
     for (let k = 0; k < 3; k++) at[k] += (-right[k] * ax + up[k] * ay) / s;
     return { x: at[0], y: at[2], h: at[1], s: clamp(s * zoom, lo, hi * 1.4), tilt, az, roll: 0, dist: 1, lamp: V.lamp || 1 };
   }
 
-  // Where in the frame a picture is centered, as an offset from the middle (px): a vertical short's
-  // clear space is left of its buttons and above its captions.
-  _anchor() { const { w: W, h: H } = this.frame; return H > W ? [-60, -200] : [0, 0]; }
+  // Where in the frame a picture `h` px tall is centered, as an offset from the middle (px), under `room`
+  // px of words. A short's picture sits in the true middle, and rises only as far as it must to stay
+  // clear of the burned-in captions: held up and to the left for YouTube's buttons, all of it looked
+  // like a mistake.
+  _anchor(h = 0, room = 0) {
+    const { w: W, h: H } = this.frame;
+    if (H <= W) return [0, room / 2];
+    const lo = (room ? room + 40 : TALL.top) + h / 2, hi = TALL.bottom - h / 2;
+    return [0, (lo > hi ? (lo + hi) / 2 : clamp(H / 2, lo, hi)) - H / 2];
+  }
+
+  // The middle of a scene as storyboards lay it out: a short's is written around (480, 760).
+  _mid(r = this.home(this.scene)) { const { w: W, h: H } = this.frame; return H > W ? { x: r.x + TALL.x, y: r.y + TALL.y } : { x: r.x + W / 2, y: r.y + H / 2 }; }
 
   // Straight down, framed to what's there.
   _flatSeat(b) {
-    const { w: W, h: H } = this.frame, r = this.home(this.scene), [ax, ay] = this._anchor();
-    if (!b) return { ...FLAT, s: 1, x: r.x + W / 2, y: r.y + H / 2 };
+    const { w: W, h: H } = this.frame, r = this.home(this.scene);
+    if (!b) return { ...FLAT, s: 1, ...this._mid(r) };
     const pad = 90, s = clamp(Math.min((W * 0.82) / (b.x1 - b.x0 + pad), (H * (H > W ? 0.58 : 0.78)) / (b.y1 - b.y0 + pad)), 0.55, 1.8);
+    const [ax, ay] = this._anchor((b.y1 - b.y0) * s);
+    if (H > W) return { ...FLAT, s, x: (b.x0 + b.x1) / 2 - ax / s, y: (b.y0 + b.y1) / 2 - ay / s }; // what's there is what's centered
     // the wider the shot, the nearer to the scene's own frame, as long as everything is in it
     const f = this.frame, r0 = { x0: r.x + 70, x1: r.x + f.w - 70, y0: r.y + 50, y1: r.y + f.h - 50 }, inside = b.x0 >= r0.x0 && b.x1 <= r0.x1 && b.y0 >= r0.y0 && b.y1 <= r0.y1;
     const k = inside ? clamp((s - 1) / 0.3, 0, 1) : 1;
@@ -246,7 +263,7 @@ export class Direction {
     const b = this._extent(ids, t + 0.4), to = view === "top" && !ids.length ? this._flatSeat(b) : this._seat(view, b, a);
     const from = this.aim || { tilt: 0 }, swing = Math.abs(to.tilt - from.tilt) / 57 + Math.abs(to.az - (from.az || 0)) / 90;
     const d = this.reduced ? 0.01 : num(a.duration, clamp(1.05 + swing * 0.95, 1.0, 2.6));
-    this.aim = to; this.shotView = view; this.shotIds = ids;
+    this.aim = to; this.shotView = view; this.shotIds = ids; this._shotIn = this._beat;
     this.camAimed = view !== "top" || ids.length > 0; this.framed = view === "top" ? to : null;
     this._glide = view === "top" ? [1.08, 0.95] : [0.95, 1.1];
     tl.to(this.cam, { ...to, duration: d, ease: "power3.inOut", onUpdate: () => this.applyCam() }, t);
@@ -260,7 +277,8 @@ export class Direction {
     const acts = beat.actions || [], wordy = this.wordy; this.wordy = false;
     if (this.lower && (this.lower.beats -= 1) < 0) this._dropLower(tl, offset);
     this._flushShots(tl);
-    if (acts.some((a) => ["camera", "shot", "become"].includes(a.do) || (a.do === "dive" && a.out))) return;
+    const tall = this.frame.h > this.frame.w, shot = this._shotIn === this._beat; // (a flat thing becoming another moves no camera: a short's picture is still centered)
+    if (acts.some((a) => ["camera", "shot"].includes(a.do) || (a.do === "become" && (!tall || shot)) || (a.do === "dive" && a.out))) return;
     // a shot of particular things goes with them when they move, and takes in what's added beside them
     let on = null;
     if (this.shotIds?.length && this.aim) {
@@ -273,12 +291,14 @@ export class Direction {
     const b = this._extent(on, start + 0.4); if (!b) return;
     const { w: W, h: H } = this.frame, tilted = this.aim?.tilt > 0;
     let to;
-    if (tilted) to = this._seat(this.shotView, b, { turn: this.aim.az });
+    if (tilted) to = this._seat(this.shotView, b, { turn: this.aim.az, ids: on || [] });
     else to = on ? this._seat("top", b) : this._flatSeat(b);
-    const f = this.framed || (tilted ? this.aim : { ...FLAT, s: 1, x: this.home(this.scene).x + W / 2, y: this.home(this.scene).y + H / 2 });
+    const f = this.framed || (tilted ? this.aim : { ...FLAT, s: 1, ...this._mid() });
     const out = !tilted && [[b.x0, f.x - W / 2 / f.s], [b.y0, f.y - H / 2 / f.s]].some(([v, e]) => v < e + 40) || !tilted && [[b.x1, f.x + W / 2 / f.s], [b.y1, f.y + H / 2 / f.s]].some(([v, e]) => v > e - 40);
-    const moved = Math.hypot(to.x - f.x, to.y - f.y) * f.s;
-    if (!out && Math.abs(Math.log(to.s / f.s)) < 0.13 && moved < 130) return;
+    // (off to one side shows sooner than off in height, and in a narrow frame sooner still)
+    const moved = H > W ? Math.max(Math.abs(to.x - f.x) * 5, Math.abs(to.y - f.y) * 1.6) * f.s : Math.hypot(to.x - f.x, to.y - f.y) * f.s;
+    const low = H > W && !tilted && H / 2 + (b.y1 - f.y) * f.s > TALL.bottom + 12; // down into a short's captions
+    if (!out && !low && Math.abs(Math.log(to.s / f.s)) < 0.13 && moved < 130) return;
     this.framed = to; if (tilted) this.aim = to;
     const at = Math.max(start, this._dove != null ? this._dove + 1.05 : 0);
     this._dove = null;
@@ -555,7 +575,7 @@ export class Direction {
   // (the memory in a server, the cells in a leaf). `out` pulls back to the outside, still as it was.
   _dive(tl, a, o, t) {
     const cam = this.cam, go = () => this.applyCam(), { w: W, h: H } = this.frame, r = this.home(this.scene), mine = [...this.objs.values()].filter((x) => x.g && x.scene === this.scene && !x.removed);
-    const home = { x: r.x + W / 2, y: r.y + H / 2, ...FLAT }, set = (vars, when) => { tl.set(cam, { ...vars, onComplete: go }, when); };
+    const home = { ...this._mid(r), ...FLAT }, set = (vars, when) => { tl.set(cam, { ...vars, onComplete: go }, when); };
     const fill = (k, d, when, ease) => tl.to(this.scrim, { attr: { opacity: k }, duration: d, ease }, when);
     if (a.out) {
       const d = this.dove; if (!d) { this._warn(a, "nothing to come back out of"); return t; }

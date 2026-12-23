@@ -261,7 +261,7 @@ export class Motion extends Direction {
     this.overlay = el("g", { class: "m-overlay" }, this.hud);
     // tilt, az(imuth), roll in degrees; h: how far above the ground it looks (px); dist: a multiplier.
     // All zero is the flat frame, looking straight down.
-    this.cam = { x: W / 2, y: H / 2, s: 1, ...FLAT };
+    this.cam = { ...this._mid(region(0)), s: 1, ...FLAT };
     this.stage = new Stage3D(this, host);
     if (this.stage.ok) { this.bg.style.display = "none"; this.ground.style.display = "none"; } // the 3D ground takes over
     // how far unfocused objects fade: on a dark ground 30% of a color turns to mud, so dark mode fades less
@@ -312,7 +312,7 @@ export class Motion extends Direction {
     this.camAimed = false;
     this.warnings = [];
     this.scene = 0;
-    Object.assign(this.cam, { x: W / 2, y: H / 2, s: 1, ...FLAT });
+    Object.assign(this.cam, { ...this._mid(region(0)), s: 1, ...FLAT });
     this.applyCam();
   }
 
@@ -670,7 +670,7 @@ export class Motion extends Direction {
       const others = [...this.objs.values()].some((o) => !o.removed && o.g && o.scene === this.scene && !all.includes(o)
         && !["edge", "arrow", "pointer", "caption", "treeref", "term", "line"].includes(o.type) && !/[[#]/.test(o.id)
         && (() => { const h = this._home(o); return h && h.y1 > span.y0 - 60 && h.y0 < span.y1 + 60; })());
-      let shift = others ? -side * d / 2 : r.x + W / 2 - (x0 + x1) / 2;
+      let shift = others ? -side * d / 2 : this._mid(r).x - (x0 + x1) / 2;
       if (x0 + shift < r.x + 96) shift = r.x + 96 - x0;
       if (x1 + shift > r.x + W - 96) shift = r.x + W - 96 - x1;
       if (x0 + shift < r.x + 96 - 1) continue; // too wide to fit either way: leave it
@@ -1716,8 +1716,8 @@ export class Motion extends Direction {
   // used to cancel the centering altogether).
   _centerOffset(b) {
     const r = region(this.scene);
-    const dx = r.x + W / 2 - (b.x0 + b.x1) / 2;
-    let dy = r.y + H / 2 - (b.y0 + b.y1) / 2;
+    const m = this._mid(r), dx = m.x - (b.x0 + b.x1) / 2;
+    let dy = m.y - (b.y0 + b.y1) / 2;
     const caps = [...this.objs.values()].filter((o) => o.type === "caption" && !o.removed && o.scene === this.scene).map((o) => this._home(o)).filter(Boolean);
     const capTop = Math.min(...caps.map((c) => c.y0));
     if (Number.isFinite(capTop) && b.y1 + dy > capTop - STAGE_GAP) dy = Math.max(r.y + 40 - b.y0, capTop - STAGE_GAP - b.y1);
@@ -2304,7 +2304,8 @@ export class Motion extends Direction {
           // "scene" is the 1-based scene number, as storyboards count them
           const r = region(a.scene != null ? Math.max(0, Number(a.scene) - 1) : this.scene);
           this.framed = null;
-          return this._camTo(tl, r.x + W / 2, r.y + H / 2, 1, t, a.scene != null ? DUR.big : DUR.big * 0.8);
+          const to = H > W ? this._flatSeat(this._extent(null, t + 0.4)) : { ...this._mid(r), s: 1 };
+          return this._camTo(tl, to.x, to.y, to.s, t, a.scene != null ? DUR.big : DUR.big * 0.8);
         }
         const ids = a.focus || a.ids || [];
         if (!ids.some((id) => this._resolve(id).length)) { this._warn(a, `not on screen: ${ids.join(", ")}`); return t; }

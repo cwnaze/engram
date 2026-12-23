@@ -641,7 +641,7 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
             _soundtrack(lines, duration, info.get("events") or [], info["checks"] or {}, sound_effects, lesson.id, exe, wav, speed, music=music, short=short)
             plan = json.dumps({
                 "duration": duration, "speed": speed, "sound_effects": sound_effects, "music": music, "short": short, "mix": _mix(), "events": info.get("events") or [],
-                "checks": info["checks"] or {}, "voice": {"provider": provider, "gender": gender, "id": voicestudio_voice},
+                "checks": info["checks"] or {}, "voice": {"provider": provider, "gender": gender, "id": voicestudio_voice}, "framing": SHORT_FRAMING if short else 0,
                 "lines": [{k: line[k] for k in ("key", "text", "caption", "start", "duration", "delivery") if k in line} for line in lines]})
 
             # 4. frames straight into the encoder, the film's clock sampled `speed` times faster
@@ -723,9 +723,14 @@ def _mix() -> str:
     return f"sfx{sfx.VERSION}-music{bed_music.VERSION}"
 
 
+# How a short's picture sits in its frame (web/direction.js _anchor). Raised when that changes, so the
+# shorts already rendered count as changed. 1: centered (they used to sit up and to the left).
+SHORT_FRAMING = 1
+
+
 def _fresh_render(lesson: Lesson, music: bool = False) -> dict | None:
     """The lesson's last export, if its MP4 is newer than the lesson (nothing changed since) and its
-    soundtrack was mixed from today's sounds, with the music as asked."""
+    soundtrack was mixed from today's sounds, with the music as asked (and a short is framed as today's are)."""
     d = EXPORTS / lesson.id
     name = _slug(lesson.title)
     mp4, srt_, txt = d / f"{name}.mp4", d / f"{name}.srt", d / f"{name}.txt"
@@ -738,6 +743,8 @@ def _fresh_render(lesson: Lesson, music: bool = False) -> dict | None:
     except (OSError, ValueError):
         return None
     if plan.get("mix") != _mix() or bool(plan.get("music")) != music:
+        return None
+    if lesson.short_of and plan.get("framing", 0) != SHORT_FRAMING:
         return None
     if all(p.is_file() for p in (mp4, srt_, txt)) and mp4.stat().st_mtime >= changed:
         desc = txt.read_text(encoding="utf-8")
