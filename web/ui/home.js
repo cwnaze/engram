@@ -49,7 +49,7 @@ async function build(ctx, alive, offs) {
   ].filter(Boolean);
   const rest = today.filter((s) => s !== next.session);
 
-  const hero = heroFor(next, offs, main);
+  const hero = heroFor(next, offs, main, ctx.openInObsidian);
   const courses = ctx.byCourse(state.plans, true);
   const units = courses.length ? h("section", { class: "home-units", "data-still": "" }, h("h2", {}, "Courses"), courses.map(({ hub, whole, plans }) => h("section", { class: "home-course" },
     whole ? unitRoute(whole, ctx, alive, true) : h(hub ? "a" : "div", { class: "course-head", href: hub ? ctx.hubHref(hub) : null }, h("h3", {}, hub || "Other plans"), whole || plans.length ? null : h("span", { class: "muted small" }, "Nothing made yet"), hub ? icon("arrow-right", "go") : null),
@@ -96,12 +96,12 @@ function pickNext({ state, safeGet }, mine, today, exam) {
   const plan = state.plans.find((p) => p.next && p.lessons_ready);
   if (plan) return { kind: "session", title: plan.next.title || plan.title, why: `Next in ${plan.title}.`, cta: "Start", href: plan.next.id ? `#/session/${plan.id}/${plan.next.id}` : `#/plan/${plan.id}`, seed: plan.next.id || plan.id, plan: plan.id, sid: plan.next.id };
   if (fresh.length) return lessonNext(fresh[0], "Made from your notes and not started yet.");
-  return mine.length ? { kind: "done", title: "Nothing is waiting", why: "Every lesson is finished and every card is holding.", cta: "See the library", href: `#/lesson/${mine[0].id}`, seed: mine[0].id, lesson: mine[0] } : null;
+  return mine.length ? { kind: "done", title: "Nothing is waiting", why: "Every lesson is finished and every card is holding.", cta: "Open a lesson again", href: `#/lesson/${mine[0].id}`, seed: mine[0].id, lesson: mine[0] } : null;
 }
 const lessonNext = (l, why) => ({ kind: "lesson", lesson: l, title: l.title, why, seed: l.id, href: `#/lesson/${l.id}/${nextPhase(l)}`,
   cta: { visualize: "Watch the lesson", guided: "Work through it", practice: "Practice it" }[nextPhase(l)] });
 
-function heroFor(next, offs, scroller) {
+function heroFor(next, offs, scroller, openInObsidian) {
   const l = next.lesson, st = l ? traceOf(l) : { done: [false, false, false], passes: 0, hold: 1 };
   const fig = new TraceFigure(next.seed, st, { label: l ? `The trace of ${l.title}: ${traceLabel(st).toLowerCase()}` : "A trace" });
   const go = h("a", { class: "btn primary big", href: next.href, onpointerenter: () => fig.previewNext(true), onpointerleave: () => fig.previewNext(false),
@@ -113,7 +113,7 @@ function heroFor(next, offs, scroller) {
     h("a", { href: `#/lesson/${l.id}/${k}${next.tail || ""}` }, icon(st.done[i] ? "check" : MARKS[k]), h("span", {}, label))))) : null;
   const marks = l ? callouts(fig, st) : null;
   const words = h("div", { class: "hero-text" }, h("h1", {}, next.title), h("p", { class: "lede" }, next.why),
-    h("div", { class: "row gap" }, go, learning && l.source_note ? h("a", { class: "btn", href: `#/note/${encodeURIComponent(l.source_note)}` }, "Open its note") : null), track);
+    h("div", { class: "row gap" }, go, learning && l.source_note ? h("button", { class: "btn", type: "button", title: `${l.source_note}, in Obsidian`, onclick: () => openInObsidian(l.source_note) }, "Open its note", icon("external-link")) : null), track);
   const plot = h("div", { class: "hero-figure" }, fig.el, marks);
   offs.push(() => fig.stop());
   return {

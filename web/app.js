@@ -7,6 +7,7 @@ import { api, waitJob, h, toast, ask, checkLocal, shuffle, rich, THEMES, applyTh
 import { icon, iconHtml, mark } from "./ui/icons.js";
 import { traceSvg, traceOf, traceLabel, TraceFigure } from "./ui/trace.js";
 import { settle, reveal, watchTraces, landTrace, relight, watchHead, onScroll, reduced } from "./ui/moves.js";
+import { flowGround } from "./ui/ground.js";
 import { runLine, returnsChart, backIn } from "./ui/returns.js";
 import { learnView } from "./ui/learn.js";
 import { homeView } from "./ui/home.js";
@@ -28,6 +29,7 @@ function setThemeMode(m) { safeSet(`vmode.${videoTheme()}`, m); applyTheme(video
 // what an export renders in: the theme and its mode
 const exportTheme = () => `${videoTheme()}-${themeMode()}`;
 applyTheme(videoTheme(), themeMode());
+flowGround();
 
 function setupSidebar() {
   const side = document.querySelector(".sidebar"), root = document.documentElement;
@@ -90,6 +92,11 @@ function strokes(done) {
 const hubOf = (plan) => (state.tree || []).find((g) => g.hub && (plan.title.startsWith(`${g.hub} · `) || g.hub.toLowerCase() === (plan.course || "").toLowerCase()))?.hub || "";
 const hubOfNote = (name) => (state.tree || []).find((g) => g.hub && (g.hub === name || g.notes.some((n) => n.name === name)))?.hub || "";
 const hubHref = (hub) => `#/note/${encodeURIComponent(hub)}`;
+// a note no unit lists has no page: its link opens what can be made from it, over the page you're on
+const noteLink = (name, attrs, ...kids) => h("a", { ...attrs, href: hubHref(name), title: name, onclick: (e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); makeFrom(name); } }, ...kids);
+async function openInObsidian(name) {
+  try { location.href = (await api(`/api/vault/note?name=${encodeURIComponent(name)}`)).obsidian_url; } catch (e) { toast(e.message); }
+}
 const hasUnits = new Set(); // hubs seen to list real units
 // A course with no units has one plan holding all of it. The course's own page shows that plan, so
 // everything that would open the plan opens the course.
@@ -498,7 +505,7 @@ function renderSide() {
     folders.length ? [h("div", { class: "side-label" }, courses.length ? "Other notes" : "Notes"), folders.map((g) => h("details", { class: "group", open: state.open.has(g.key), ontoggle: (e) => {
       e.target.open ? state.open.add(g.key) : state.open.delete(g.key); safeSet("open", JSON.stringify([...state.open]));
     } }, h("summary", { class: "group-head" }, icon("chevron-right", "chev"), h("span", { class: "truncate" }, g.label), h("span", { class: "count" }, g.notes.length)),
-      g.notes.map((n) => h("a", { class: "lesson-link", href: hubHref(n.name), title: n.name }, h("span", { class: "truncate" }, n.name)))))] : [],
+      g.notes.map((n) => noteLink(n.name, { class: "lesson-link" }, h("span", { class: "truncate" }, n.name)))))] : [],
     courses.length || loose.length || folders.length ? [] : h("p", { class: "muted small pad" }, state.status?.setup ? "Set up your vault to see your courses." : state.treeError || "No courses yet. Learn something new to have one written, or make a hub note that links to your lecture notes."),
   ].flat(3));
   markActive();
@@ -602,7 +609,8 @@ function jobHref(j) {
   if (j.plan) return `#/plan/${j.plan}`;
   if (j.lesson) return `#/lesson/${j.lesson}${j.kind === "video" ? "/visualize" : ""}`;
   if (j.status === "done" && j.result?.id) return `#/lesson/${j.result.id}`;
-  return `#/note/${encodeURIComponent(j.note)}`;
+  const hub = hubOfNote(j.note || "");
+  return hub ? hubHref(hub) : "#/";
 }
 
 const fmtElapsed = (s) => (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`);
@@ -664,8 +672,10 @@ function jobRow(j) {
 // it's organized from its structure (folders, frontmatter, headings, links; never what the notes
 // say), choose what to include, adjust how it reads the vault, save. Every change previews live.
 async function viewSetup() {
+  const left = leaving();
   let info;
-  try { info = await api("/api/setup"); } catch (e) { return setMain(problem("Your vault settings didn't load", e.message, () => viewSetup())); }
+  try { info = await api("/api/setup"); } catch (e) { return left() ? undefined : setMain(problem("Your vault settings didn't load", e.message, () => viewSetup())); }
+  if (left()) return;
   const first = !info.saved;
   const here = location.hash;
   let profile = info.profile ? structuredClone(info.profile) : null;
@@ -1028,6 +1038,7 @@ const SETTING_GROUPS = [
 ];
 
 async function viewSettings(tab) {
+  const left = leaving();
   // back from Google's sign-in: #/settings/youtube?yt=connected (or the reason it didn't work)
   const [tabName, query] = (tab || "").split("?");
   tab = tabName;
@@ -1037,8 +1048,10 @@ async function viewSettings(tab) {
     toast(ytResult === "connected" ? "Your YouTube channel is connected." : ytResult === "cancelled" || ytResult === "access_denied" ? "YouTube wasn't connected." : ytResult, 6000);
   }
   let info;
-  try { info = await api("/api/settings"); } catch (e) { return setMain(problem("Settings didn't load", e.message, () => viewSettings(tab))); }
+  try { info = await api("/api/settings"); } catch (e) { return left() ? undefined : setMain(problem("Settings didn't load", e.message, () => viewSettings(tab))); }
+  if (left()) return;
   let yt = tab === "youtube" ? await api("/api/youtube").catch(() => null) : null;
+  if (left()) return;
   const here = location.hash;
   let elVoices = null; // the ElevenLabs account's voices, once loaded
   let elState = "idle", elError = ""; // idle · loading · ready · error
@@ -1380,7 +1393,12 @@ async function viewSettings(tab) {
 
 // ---------------------------------------------------------------- routing
 
+// Every page fetches before it draws. One that loads slowly must not draw over the page opened since:
+// it takes `const left = leaving()` when it starts, and stops if left() once its answer is in.
+let visit = 0;
+const leaving = () => { const v = visit; return () => v !== visit; };
 function route() {
+  visit++;
   cleanup(); cleanup = () => {};
   narrator.stop();
   const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
@@ -1431,6 +1449,10 @@ function facts(...items) {
 }
 
 // Actions used rarely, folded behind one button.
+// the course a lesson opened by itself belongs to, and the way to the note it came from
+const courseCrumb = (l) => { const hub = hubOfNote(l.source_note || ""); return hub ? [hub, hubHref(hub)] : null; };
+const sourceNote = (l) => (l.source_note ? h("button", { class: "btn small", type: "button", title: l.source_note, onclick: () => openInObsidian(l.source_note) }, "Open its note") : null);
+
 function moreMenu(...items) {
   const kids = items.flat().filter(Boolean);
   if (!kids.length) return null;
@@ -1464,115 +1486,80 @@ function setMain(...kids) {
 // ---------------------------------------------------------------- home
 
 function viewHome() {
-  cleanup = homeView({ state, main, setMain, safeGet, safeSet, sessionRow, byCourse, unitName, planHref, hubHref, hubOfNote, browse: () => { openDrawer(); document.querySelector("#courses a, #courses summary")?.focus(); } }) || (() => {});
-}
-
-function lessonCard(l) {
-  const t = traceOf(l);
-  return h("a", { class: "plate", href: `#/lesson/${l.id}`, title: l.summary },
-    traceSvg(l.id, t),
-    h("span", { class: "plate-text" }, h("strong", {}, l.title),
-      h("span", { class: "muted small" }, l.youtube ? "YouTube video" : `${traceLabel({ ...t, hold: 1 })}${t.passes && l.srs?.due ? `, ${l.srs.due} card${l.srs.due === 1 ? "" : "s"} due` : ""}`)));
+  cleanup = homeView({ state, main, setMain, safeGet, safeSet, sessionRow, byCourse, unitName, planHref, hubHref, hubOfNote, openInObsidian, browse: () => { openDrawer(); document.querySelector("#courses a, #courses summary")?.focus(); } }) || (() => {});
 }
 
 // ---------------------------------------------------------------- note → lesson
 
+// `#/note/HUB` is a course's page. Any other note goes to what it became: its lesson, else the unit that
+// lists it, else its course (or home) with the choice of what to make from it.
 async function viewNote(name) {
-  if (shownHash !== location.hash) setMain(loadingView("Opening the note"));
+  const here = location.hash, at = () => location.hash === here;
+  if (shownHash !== here) setMain(loadingView("Opening"));
+  const read = (n) => api(`/api/vault/note?name=${encodeURIComponent(n)}`);
   let note;
-  try { note = await api(`/api/vault/note?name=${encodeURIComponent(name)}`); }
-  catch (e) { return lost("That note didn't open", e, () => viewNote(name)); }
-  shownHash = null; // the loading line was this page too: let the note itself arrive
+  try { note = await read(name); }
+  catch (e) { return at() ? lost("That didn't open", e, () => viewNote(name)) : undefined; }
+  if (!at()) return;
+  shownHash = null; // the loading line was this page too: let the course itself arrive
   if (note.units?.length) return viewCourse(name, note);
+  if (note.units) return setMain(h("section", { class: "page course-view" },
+    strip([name, "Course"], h("a", { class: "btn small in-obsidian", href: note.obsidian_url, "aria-label": "Open in Obsidian", title: "Open in Obsidian" }, h("span", {}, "Open in Obsidian"), icon("external-link")), name),
+    head(name, "This course doesn't list any units yet. Add headings like \"### Unit 1\" to its note, with lecture notes linked under them."), restOfCourse(name, [], [])));
 
-  // A note holding lectures (## L1, ## L2 …) is a module: one lesson by default (its class's unit
-  // has it as one lesson too), or split into a unit of a lesson per lecture plus a unit test.
-  const UNIT = "\u0000unit";
-  const n = note.lectures.length;
+  const made = state.lessons.filter((l) => l.source_note === name && !l.short_of && !l.youtube);
+  if (made.length === 1) return location.replace(`#/lesson/${made[0].id}`);
+  const hub = hubOfNote(name), units = hub ? (await read(hub).catch(() => null))?.units || [] : [];
+  if (!at()) return;
+  const ui = units.findIndex((u) => u.lessons.some((l) => l.note === name));
+  if (ui >= 0) return location.replace(units[ui].flat ? hubHref(hub) : `#/unit/${encodeURIComponent(hub)}/${ui + 1}`);
+  location.replace(hub ? hubHref(hub) : "#/");
+  makeFrom(name, note);
+}
+
+// What to make from a note no unit lists: all of it, one section, or (when it holds lectures, as ## L1,
+// ## L2 …) a unit of a lesson each.
+async function makeFrom(name, note = null) {
+  try { note ||= await api(`/api/vault/note?name=${encodeURIComponent(name)}`); } catch (e) { return toast(e.message); }
+  const UNIT = "\u0000unit", n = note.lectures.length, back = document.activeElement;
   let section = "";
-  const existing = state.lessons.filter((l) => l.source_note === name);
-  const focus = h("input", { type: "text", placeholder: "Optional, e.g. \"sift-up with duplicates\"", class: "input", "aria-label": "Anything to focus on" });
-  // what to make: a full lesson, its questions only, or just a video to publish on YouTube
-  const make = makeSelect(() => label());
-  const narr = narratorSelect();
-  const label = () => {
-    go.textContent = section === UNIT ? "Make unit" : make.value === "youtube" ? "Make video" : "Make lesson";
-  };
-  const sectionList = h("div", { class: "sections", role: "radiogroup", "aria-label": "What to learn" },
-    sectionOption("", n ? "One lesson on the whole note" : "The whole note", "Claude picks the core idea", true),
-    n ? sectionOption(UNIT, "Split it into a unit", `${n} lessons, one per lecture, then a unit test`, false) : null,
-    note.sections.map((s) => sectionOption(s.title, s.title, `${s.lines} lines`, false, s.level)));
-  function sectionOption(value, title, sub, checked, level = 2) {
-    return h("label", { class: `section-opt lvl${level}` },
-      h("input", { type: "radio", name: "section", value, checked, onchange: () => { section = value; label(); } }),
-      h("span", {}, rich(title)), h("span", { class: "muted small" }, sub));
-  }
-
-  const go = h("button", { class: "btn primary", onclick: async () => {
-    go.disabled = true;
-    if (section === UNIT) {
-      try {
-        const { plan } = await api("/api/units", { method: "POST", body: { note: name, focus: focus.value, make: make.value, video: make.value !== "questions", generate: false, narrator: narr?.value || "" } });
+  const made = state.lessons.filter((l) => l.source_note === name && !l.short_of);
+  const focus = h("input", { type: "text", placeholder: "Optional, e.g. \"sift-up with duplicates\"", class: "input" });
+  const make = makeSelect(() => label()), narr = narratorSelect(), wrong = h("p", { class: "make-wrong", role: "alert" });
+  const label = () => { go.textContent = section === UNIT ? "Make unit" : make.value === "youtube" ? "Make video" : "Make lesson"; };
+  const option = (value, title, sub, checked, level = 2) => h("label", { class: `section-opt lvl${level}` },
+    h("input", { type: "radio", name: "section", value, checked, onchange: () => { section = value; label(); } }), h("span", {}, rich(title)), h("span", { class: "muted small" }, sub));
+  const go = h("button", { class: "btn primary", type: "button", onclick: async () => {
+    go.disabled = true; wrong.textContent = "";
+    const body = { note: name, focus: focus.value, narrator: narr?.value || "" };
+    try {
+      if (section === UNIT) {
+        const { plan } = await api("/api/units", { method: "POST", body: { ...body, make: make.value, video: make.value !== "questions", generate: false } });
         await loadPlans(); watchJobs();
         location.hash = `#/plan/${plan}`;
-      } catch (e) { toast(e.message); go.disabled = false; }
-      return;
-    }
-    try {
-      const { job } = make.value === "youtube"
-        ? await api("/api/youtube", { method: "POST", body: { note: name, section, focus: focus.value, narrator: narr?.value || "" } })
-        : await api("/api/lessons", { method: "POST", body: { note: name, section, focus: focus.value, video: make.value !== "questions", narrator: narr?.value || "" } });
-      jobSeen.set(job, "running");
-      await watchJobs();
-      showJob(job);
-    } catch (e) {
-      panel.replaceChildren(problem("The lesson couldn't be started", e.message, () => viewNote(name)));
-    }
-  } }, section === UNIT ? "Make unit" : "Make lesson");
+      } else {
+        const { job } = make.value === "youtube" ? await api("/api/youtube", { method: "POST", body: { ...body, section } })
+          : await api("/api/lessons", { method: "POST", body: { ...body, section, video: make.value !== "questions" } });
+        jobSeen.set(job, "running"); watchJobs();
+        toast("Making it now, usually 5 to 15 minutes. The sidebar shows its progress.");
+      }
+      box.close();
+    } catch (e) { wrong.textContent = e.message; go.disabled = false; }
+  } });
   label();
-
-  const panel = note.units ? h("p", { class: "muted" }, "This hub doesn't list any units yet. Add headings like \"### Unit 1\" with lecture notes linked under them.") : h("div", { class: "make" },
-    h("div", { class: "make-cover" }, h("h2", {}, "What should this lesson cover?"), sectionList),
-    h("div", { class: "make-side sheet" },
-      h("label", { class: "field" }, h("span", {}, "Make"), make),
-      narr ? h("label", { class: "field" }, h("span", {}, "Narration"), narr) : null,
-      h("label", { class: "field" }, h("span", {}, "Focus on"), focus),
-      go, h("p", { class: "muted small" }, "Usually 5 to 15 minutes. You can leave this page while it's made.")));
-
-  // A lesson from this note that's generating: follow it here (it keeps going if you leave).
-  const here = location.hash;
-  function showJob(id) {
-    const draw = () => {
-      if (location.hash !== here) return document.removeEventListener("jobs", draw);
-      const j = state.jobs.find((x) => x.id === id);
-      if (!j) return;
-      if (j.status === "done") {
-        document.removeEventListener("jobs", draw);
-        const id = j.result.id, t = traceOf(state.lessons.find((l) => l.id === id) || {});
-        const ready = h("div", { class: "ready sheet", "data-carries": "" }, traceSvg(id, t, { next: true, cls: "plot" }), h("div", {}, h("h2", {}, j.result?.title || j.title),
-          h("p", { class: "muted" }, "The lesson is ready."), h("a", { class: "btn primary", href: `#/lesson/${id}` }, "Start the lesson", icon("arrow-right"))));
-        panel.replaceChildren(ready);
-        return settle([ready]);
-      }
-      if (j.status === "error") {
-        document.removeEventListener("jobs", draw);
-        return panel.replaceChildren(problem("This lesson couldn't be made", j.error, () => viewNote(name)));
-      }
-      panel.className = "";
-      paintJob(panel, j, `Making “${j.title}”`, "Usually 5 to 15 minutes. It keeps going if you open other pages; the sidebar shows its progress.");
-    };
-    document.addEventListener("jobs", draw);
-    draw();
-  }
-  const meta = note.meta || {}, hub = hubOfNote(name);
-  setMain(h("section", { class: "page note-view" },
-    strip([hub && hub !== name ? [hub, hubHref(hub)] : meta.course || meta.certification ? String(meta.course || meta.certification) : null, note.name],
-      h("a", { class: "btn small in-obsidian", href: note.obsidian_url, "aria-label": "Open in Obsidian", title: "Open in Obsidian" }, h("span", {}, "Open in Obsidian"), icon("external-link")), note.name),
-    head(note.name, note.units ? "A course hub." : [n ? `${n} lectures in this note.` : "", existing.length ? `${existing.length} lesson${existing.length > 1 ? "s" : ""} already made from it.` : "Turn it into a lesson you watch, work through, then recall."].filter(Boolean).join(" ")),
-    existing.length ? h("div", { class: "plates" }, existing.map(lessonCard)) : null,
-    panel, hub === name ? restOfCourse(name, [], []).at(-1) : null));
-  const running = state.jobs.find((j) => j.kind === "lesson" && j.note === name && j.status === "running");
-  if (running) showJob(running.id);
+  const box = h("dialog", { class: "ask make-from", "aria-labelledby": "make-title" }, h("h2", { id: "make-title" }, brief(name, hubOfNote(name))),
+    made.length ? h("p", {}, "Already made: ", made.flatMap((l, i) => [i ? ", " : "", h("a", { href: `#/lesson/${l.id}` }, l.title)])) : null,
+    h("div", { class: "sections", role: "radiogroup", "aria-label": "What the lesson covers" }, option("", n ? "One lesson on the whole note" : "The whole note", "", true),
+      n ? option(UNIT, "Split it into a unit", `${n} lessons and a unit test`, false) : null, note.sections.map((x) => option(x.title, x.title, `${x.lines} lines`, false, x.level))),
+    h("div", { class: "make-how" }, h("label", { class: "field" }, h("span", {}, "Make"), make), narr ? h("label", { class: "field" }, h("span", {}, "Narration"), narr) : null, h("label", { class: "field" }, h("span", {}, "Focus on"), focus)),
+    wrong, h("div", { class: "ask-actions" }, h("a", { class: "make-open small", href: note.obsidian_url }, "Open in Obsidian"), h("button", { class: "btn", type: "button", onclick: () => box.close() }, "Cancel"), go));
+  const gone = () => box.close(), listen = () => window.addEventListener("hashchange", gone);
+  box.addEventListener("click", (e) => { if (e.target === box) box.close(); });
+  box.addEventListener("close", () => { window.removeEventListener("hashchange", gone); box.remove(); back?.isConnected && back.focus({ preventScroll: true }); });
+  document.body.append(box);
+  box.showModal();
+  box.querySelector("input:checked").focus(); // the choices, not the list they scroll in
+  setTimeout(listen, 60); // not the hop from the note's own link to the page under this
 }
 
 // The VoiceStudio voice to render a new lesson's narration in (narration.py renders every line once
@@ -1794,8 +1781,8 @@ async function viewStudio(lesson) {
   const headRegen = !isShort && lesson.source_note ? regenVideoControl(lesson, null) : null;
   setMain(h("section", { class: `page studio${isShort ? " studio-short" : ""}` },
     strip(isShort ? [parent ? [parent.title, `#/lesson/${parent.id}`] : null, "Short"]
-      : [lesson.source_note ? [lesson.source_note, `#/note/${encodeURIComponent(lesson.source_note)}`] : null, "YouTube video"],
-      [headRegen?.button, moreMenu(del)], lesson.title),
+      : [courseCrumb(lesson), "YouTube video"],
+      [headRegen?.button, moreMenu(sourceNote(lesson), del)], lesson.title),
     head(lesson.title, lesson.summary, { extra: narrationBadge(lesson) }),
     h("section", { class: "studio-step" }, h("h2", {}, "Preview"),
       h("p", { class: "muted" }, isShort
@@ -1973,9 +1960,11 @@ async function viewStudio(lesson) {
 }
 
 async function viewLesson(id, phase, unit = null) {
+  const left = leaving();
   let lesson;
   try { lesson = await api(`/api/lessons/${id}`); }
-  catch (e) { return lost("That lesson didn't open", e, () => viewLesson(id, phase, unit)); }
+  catch (e) { return left() ? undefined : lost("That lesson didn't open", e, () => viewLesson(id, phase, unit)); }
+  if (left()) return;
   safeSet("last", id); // home picks up here
   if (lesson.youtube) return viewStudio(lesson);
   const meta = state.lessons.find((l) => l.id === id) || { done: [] };
@@ -2008,9 +1997,8 @@ async function viewLesson(id, phase, unit = null) {
   const chat = lessonChat(lesson, phase, body);
   const plan = unit && state.plans.find((p) => p.id === unit.planId);
   setMain(h("section", { class: `page lesson${meta.done.includes(phase) ? " revisit" : ""}` },
-    strip([...(plan ? planCrumbs(plan) : unit ? [["The unit", `#/plan/${unit.planId}`]] : hubOfNote(lesson.source_note) ? [[hubOfNote(lesson.source_note), hubHref(hubOfNote(lesson.source_note))]] : []),
-      unit ? null : lesson.source_note ? [lesson.source_note + (lesson.source_section ? ` › ${lesson.source_section}` : ""), `#/note/${encodeURIComponent(lesson.source_note)}`] : null,
-      PHASES.find((p) => p.key === phase)?.label], [chat.button, menu, moreMenu(regen?.button, del)], lesson.title),
+    strip([...(plan ? planCrumbs(plan) : unit ? [["The unit", `#/plan/${unit.planId}`]] : [courseCrumb(lesson)]),
+      PHASES.find((p) => p.key === phase)?.label], [chat.button, menu, moreMenu(sourceNote(lesson), regen?.button, del)], lesson.title),
     head(lesson.title, lesson.summary, { figure: headFigure(id, meta), extra: [narrationBadge(lesson), downloads] }),
     tabs, body, chat.panel));
 
@@ -2697,6 +2685,7 @@ function runPractice(root, { lesson = null, cards = null, title = "", onDone = n
 }
 
 async function viewReview() {
+  const left = leaving();
   // Review is for what's been learned: due cards from lessons that have been started, and any card
   // practiced before. The rest of what's due hasn't been met yet, so it's offered, not mixed in.
   let due, unmet;
@@ -2706,7 +2695,8 @@ async function viewReview() {
     const other = all.filter((c) => !ids.has(c.lesson_id));
     due = [...mine.flat(), ...other.filter((c) => c.reps > 0)].slice(0, 50);
     unmet = other.filter((c) => !c.reps);
-  } catch (e) { return setMain(problem("Your due cards didn't load", e.message, () => viewReview())); }
+  } catch (e) { return left() ? undefined : setMain(problem("Your due cards didn't load", e.message, () => viewReview())); }
+  if (left()) return;
   const body = h("div", { class: "phase-body" });
   const go = (cards, title) => { cleanup(); cleanup = runPractice(body, { cards, title }); };
   const meet = unmet.length ? h("button", { class: due.length ? "btn small" : "btn", title: "Due cards from lessons you haven't started", onclick: (e) => { e.currentTarget.remove(); go(unmet, "Cards you haven't met"); } }, `Meet ${unmet.length} new card${unmet.length === 1 ? "" : "s"}`) : null;
@@ -2768,6 +2758,8 @@ function sessionRow(s, planId, showPlan = false, figure = null) {
 
 // The next session to do in a plan: anything scheduled first (they're in time order).
 const sessionReady = (plan, s) => s.lessons.every((k) => plan.lessons.find((l) => l.key === k)?.status === "ready");
+// a lecture that isn't made yet can't be started, only picked on the route
+const startable = (plan, s) => !!s && (s.phase !== "learn" || sessionReady(plan, s));
 // what's booked soonest, else the first one whose lessons exist
 const nextSession = (plan) => plan.sessions.find((s) => ["today", "overdue", "upcoming"].includes(s.status)) || plan.sessions.find((s) => s.status !== "done" && sessionReady(plan, s));
 
@@ -2839,18 +2831,20 @@ function restOfCourse(name, units, plans) {
   const notes = (state.tree.find((g) => g.hub === name)?.notes || []).filter((n) => !listed.has(n.name));
   return [
     lessons.length ? h("section", { class: "course-rest" }, h("h2", {}, units[0]?.flat ? "Other lessons in this course" : "Lessons outside the units"), h("ul", { class: "shelf-list" }, lessons.map((l) => h("li", {}, h("a", { href: `#/lesson/${l.id}`, title: l.summary }, traceSvg(l.id, traceOf(l)), h("span", { class: "truncate" }, l.title)))))) : null,
-    notes.length ? h("section", { class: "course-rest" }, h("h2", {}, units.length ? "Other notes in this course" : "Notes in this course"), h("ul", { class: "shelf-list" }, notes.map((n) => h("li", {}, h("a", { href: hubHref(n.name), title: n.name }, h("span", { class: "truncate" }, brief(n.name, name))))))) : null,
+    notes.length ? h("section", { class: "course-rest" }, h("h2", {}, units.length ? "Other notes in this course" : "Notes in this course"), h("ul", { class: "shelf-list" }, notes.map((n) => h("li", {}, noteLink(n.name, {}, h("span", { class: "truncate" }, brief(n.name, name))))))) : null,
   ];
 }
 
 // A unit nothing has been made for yet: its lectures, to pick what to make. Once something is, the
 // unit has its own page (viewPlan) and this address leads there.
 async function viewUnit(hub, ui) {
+  const left = leaving();
   const here = location.hash;
   if (shownHash !== here) setMain(loadingView("Opening the unit"));
   let note;
   try { note = await api(`/api/vault/note?name=${encodeURIComponent(hub)}`); }
-  catch (e) { return lost("That unit didn't open", e, () => viewUnit(hub, ui)); }
+  catch (e) { return left() ? undefined : lost("That unit didn't open", e, () => viewUnit(hub, ui)); }
+  if (left()) return;
   if (location.hash !== here) return;
   shownHash = null;
   const u = note.units?.[ui];
@@ -2929,6 +2923,7 @@ async function viewCourse(name, note) {
   const booked = have.flatMap((p) => p.sessions.filter((s) => s.start && ["today", "overdue", "upcoming"].includes(s.status)).map((s) => ({ p, s })))
     .sort((a, b) => new Date(a.s.start) - new Date(b.s.start))[0];
   let next = booked || null;
+  const canStart = () => !!next && startable(next.p, next.s);
   for (const p of next ? [] : have) { const s = p.sessions.find((x) => x.status !== "done" && ready(p, x)); if (s) { next = { p, s }; break; } }
 
   const sessions = have.flatMap((p) => p.sessions), doneN = sessions.filter((s) => s.status === "done").length;
@@ -2949,7 +2944,7 @@ async function viewCourse(name, note) {
     head(title, "", { extra: [
       facts(flat ? null : [`${plans.filter(isDone).length} of ${units.length}`, "units done"], sessions.length ? [`${doneN} of ${sessions.length}`, "sessions done"] : null,
         [`${readyN} of ${all.length}`, "lessons ready"], right == null ? null : [`${Math.round(right * 100)}%`, "right in review"], cardsDue ? [cardsDue, `card${cardsDue === 1 ? "" : "s"} due`] : null),
-      next || tools?.writeTest || tools?.stopBtn ? h("div", { class: "row gap" }, next ? h("a", { class: "btn primary", href: `#/session/${next.p.id}/${next.s.id}` },
+      canStart() || tools?.writeTest || tools?.stopBtn ? h("div", { class: "row gap" }, canStart() ? h("a", { class: "btn primary", href: `#/session/${next.p.id}/${next.s.id}` },
         h("span", { class: "truncate" }, `${doneN ? "Next" : "Start"}: ${next.s.phase === "learn" || flat ? brief(next.s.title, name) : `${next.s.title}, ${units[plans.indexOf(next.p)].title}`}`), icon("arrow-right")) : null, tools?.writeTest, tools?.stopBtn) : null,
       tools?.share?.downloads] }),
     making,
@@ -3066,9 +3061,11 @@ function planTools(plan, redraw) {
 const picks = new Map(); // plan id, or "course:" and its hub -> the lessons ticked to make, kept while the page refreshes itself
 const makings = new Map(); // plan id -> its progress panel's host, kept across those refreshes too
 async function viewPlan(id) {
+  const left = leaving();
   const here = `#/plan/${id}`;
   let plan;
-  try { plan = await api(`/api/plans/${id}`); } catch (e) { return lost("That unit didn't open", e, () => viewPlan(id)); }
+  try { plan = await api(`/api/plans/${id}`); } catch (e) { return left() ? undefined : lost("That unit didn't open", e, () => viewPlan(id)); }
+  if (left()) return;
   if (decodeURIComponent(location.hash) !== here) return;
   if (wholeCourse(plan)) return location.replace(planHref(plan));
   cleanup();
@@ -3128,7 +3125,7 @@ async function viewPlan(id) {
       facts(days == null ? null : days < 0 ? ["Past", "the exam"] : days === 0 ? ["Today", "is the exam", true] : [`${days} day${days === 1 ? "" : "s"}`, "until the exam", days <= 3],
         [`${done} of ${plan.sessions.length}`, "sessions done"], [`${plan.lessons.length - pending.length} of ${plan.lessons.length}`, "lessons ready"],
         c.accuracy == null ? null : [`${Math.round(c.accuracy * 100)}%`, "right in review"], cardsDue ? [cardsDue, `card${cardsDue === 1 ? "" : "s"} due`] : null),
-      h("div", { class: "row gap" }, next ? h("a", { class: "btn primary", href: `#/session/${id}/${next.id}` }, h("span", { class: "truncate" }, `${done ? "Next" : "Start"}: ${brief(next.title, hubOf(plan))}`), icon("arrow-right")) : null, writeTest, stopBtn),
+      h("div", { class: "row gap" }, startable(plan, next) ? h("a", { class: "btn primary", href: `#/session/${id}/${next.id}` }, h("span", { class: "truncate" }, `${done ? "Next" : "Start"}: ${brief(next.title, hubOf(plan))}`), icon("arrow-right")) : null, writeTest, stopBtn),
       share?.downloads] }),
     making,
     routeWrap(sessionStops(plan, next, picker), picker.bar),
@@ -3232,8 +3229,10 @@ function planLessonRow(l, regen = null, planId = "", picker = null) {
 }
 
 async function viewSession(planId, sid) {
+  const left = leaving();
   let plan;
-  try { plan = await api(`/api/plans/${planId}`); } catch (e) { return lost("That session didn't open", e, () => viewSession(planId, sid)); }
+  try { plan = await api(`/api/plans/${planId}`); } catch (e) { return left() ? undefined : lost("That session didn't open", e, () => viewSession(planId, sid)); }
+  if (left()) return;
   const s = plan.sessions.find((x) => x.id === sid);
   if (!s) return setMain(problem("That session isn't in this plan", "It may have been moved or removed.", () => { location.hash = `#/plan/${planId}`; }, "Open the plan"));
   const unit = plan.kind === "unit";
@@ -3247,6 +3246,7 @@ async function viewSession(planId, sid) {
       location.replace(`#/lesson/${l.lesson_id}/${next}${unit ? `/in/${planId}/${sid}` : ""}`);
       return;
     }
+    if (only.length < 2) return location.replace(planHref(plan)); // not made yet: its unit is where it can be
   }
   const info = phaseInfo(s.phase, plan), test = unit ? "unit test" : "practice exam";
   const markDoneBtn = h("button", { class: "btn small", onclick: async () => {
@@ -3356,11 +3356,19 @@ function topicTable(results, lessonIndex) {
 // ---------------------------------------------------------------- practice exam
 
 async function viewExam(id, sub = "", ctx = null) {
+  const left = leaving();
   let exam, attempts;
   try { [exam, attempts] = await Promise.all([api(`/api/exams/${id}`), api(`/api/exams/${id}/attempts`)]); }
-  catch (e) { return lost("That exam didn't open", e, () => viewExam(id, sub, ctx)); }
+  catch (e) { return left() ? undefined : lost("That exam didn't open", e, () => viewExam(id, sub, ctx)); }
+  if (left()) return;
   let root = ctx?.root;
   const plan = state.plans.find((p) => p.id === exam.plan_id);
+  // a unit's test is one page, its session's; this address is for its results and tests of no plan
+  if (!root && plan && !(sub === "results" && attempts.length)) {
+    const s = (await api(`/api/plans/${plan.id}`).catch(() => null))?.sessions.find((x) => x.exam_id === id);
+    if (left()) return;
+    if (s) return location.replace(`#/session/${plan.id}/${s.id}`);
+  }
   if (!root) {
     root = h("div", { class: "phase-body" });
     setMain(h("section", { class: "page exam-view" },

@@ -275,7 +275,7 @@ Home puts the next lesson's words beside its figure (1 to 1.25), then what else 
 
 There is no spacing scale in the CSS. Common gaps are 8, 12 and 14px inside components, 16 to 28px between related blocks, and 36 to 56px between sections.
 
-The rail lists courses and nothing below them. The path is always course, unit, lesson, one page each: a course's page is a route of its units, a unit's page a route of its sessions, built from the same parts (`routeWrap`, `facts`, `lessonTrace`), and a course with no units is its own single unit, so it has one page. Making lessons happens on the route too: on its line a circle is a place, and a square is a lecture (or a unit's lectures) you can pick to have made, with the controls at the head of the line. Never list the same lectures again below it. Search in the rail finds anything by name, and offers to learn what it doesn't find. Learn (`web/ui/learn.js`) is one page that follows a new course through searching, review and writing, then gives way to the course's own page.
+The rail lists courses and nothing below them. The path is always course, unit, lesson, one page each: a course's page is a route of its units, a unit's page a route of its sessions, built from the same parts (`routeWrap`, `facts`, `lessonTrace`), and a course with no units is its own single unit, so it has one page. Making lessons happens on the route too: on its line a circle is a place, and a square is a lecture (or a unit's lectures) you can pick to have made, with the controls at the head of the line. Never list the same lectures again below it. A vault note has no page of its own: its address goes to its lesson, unit or course, and a note no unit lists opens a dialog of what to make from it. A unit's test has one page too, its session's. Search in the rail finds anything by name, and offers to learn what it doesn't find. Learn (`web/ui/learn.js`) is one page that follows a new course through searching, review and writing, then gives way to the course's own page.
 
 Prefer full-width ruled rows to cards. Rows have 8 to 14px of vertical padding and a hairline beneath.
 
@@ -287,7 +287,7 @@ A page's strip is sticky. Once the heading scrolls past, the page title replaces
 
 ## Elevation & Depth
 
-The table is flat. Depth comes from neutral steps (`--paper-2`, `--paper`, `--card`), hairlines, and a shadow under sheets. The page background is a lamp gradient over sparse contour lines (`web/ui/contours.svg`, a seamless tile used as a mask) that thin out down the page. No ruled grid: the owner found it too much.
+The table is flat. Depth comes from neutral steps (`--paper-2`, `--paper`, `--card`), hairlines, and a shadow under sheets. The page background is a lamp gradient over sparse contour lines that thin out down the page and flow slowly, like terrain changing (`web/ui/ground.js`, a few pixels a second at 30 fps). They come to rest while a lesson's video plays, and with reduced motion they're the still `web/ui/contours.svg`. No ruled grid: the owner found it too much.
 
 ### Shadow Vocabulary
 - **Sheet** (`box-shadow: var(--shadow)`): work sheets, the player's cards and toasts. Each theme sets its own. Atlas dark is `0 1px 1px rgb(2 12 14 / 34%), 0 12px 28px -16px rgb(2 12 14 / 80%)`.

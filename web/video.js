@@ -349,6 +349,7 @@ export function runVideo(lesson, root, d) {
 
   // the play button always shows what a press will do (pause while playing, play while not)
   function paintPlay() {
+    playBtn.classList.toggle("is-playing", playing && !finished); // ground.js holds still meanwhile
     if (finished) { playBtn.textContent = "↺"; playBtn.setAttribute("aria-label", "Replay"); return; }
     playBtn.textContent = playing ? "❚❚" : "▶";
     playBtn.setAttribute("aria-label", playing ? "Pause" : "Play");
