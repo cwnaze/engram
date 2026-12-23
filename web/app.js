@@ -1382,7 +1382,7 @@ async function viewSettings(tab) {
           setTimeout(ytReload, 4000);
         } }, "Upload waiting posts now") : null),
       live.length ? postList(live, { onChange: ytReload, manage: true })
-        : h("p", { class: "set-intro" }, "Nothing scheduled. Open a YouTube video and press Publish to YouTube."),
+        : h("p", { class: "set-intro" }, "Nothing scheduled. Open a YouTube video and press Upload to YouTube."),
       done.length ? [h("h3", { class: "yt-sub" }, "Recently live"), postList(done, { onChange: ytReload })] : null);
   }
 
@@ -1774,7 +1774,7 @@ function lessonChat(lesson, phase, body) {
 
 // A video made only for YouTube: preview it exactly as it will publish (quick checks count down,
 // then the narrator reveals the answer), ask for changes, then render the MP4, watch that file
-// here, and download it with its captions and description.
+// here, and upload it or download everything an upload needs.
 async function viewStudio(lesson) {
   const id = lesson.id;
   const isShort = !!lesson.short_of;
@@ -1801,8 +1801,8 @@ async function viewStudio(lesson) {
     el.say = (text) => { state.textContent = text; };
     return el;
   };
-  const doNow = h("div", { class: isShort || !nShorts ? "studio-now" : "studio-makes" });
-  const changeFold = fold("Change it", changes), filesFold = fold("Files and YouTube", render), uploadFold = fold(isShort ? "Thumbnail" : "Thumbnails and upload details", upload), shortsFold = shelf ? fold("Shorts", shelf) : null;
+  const doNow = h("div", { class: "studio-makes" });
+  const changeFold = fold("Change it", changes), filesFold = fold("Rendered file and voice", render), uploadFold = fold(isShort ? "Thumbnail" : "Thumbnails and upload details", upload), shortsFold = shelf ? fold("Shorts", shelf) : null;
   setMain(h("section", { class: `page studio${isShort ? " studio-short" : ""}` },
     strip(isShort ? [parent ? [parent.title, `#/lesson/${parent.id}`] : null, "Short"]
       : [courseCrumb(lesson), "YouTube video"],
@@ -1862,12 +1862,22 @@ async function viewStudio(lesson) {
     try { const r = await api(`/api/lessons/${id}/export/shorts`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", ...musicChoice(), ...exportVoice() } }); toast(`Rendering the shorts with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
     catch (e) { toast(e.message, 5000); shortsBtn.disabled = false; }
   } }, "Render the shorts");
-  // the video, its shorts, thumbnails, captions and descriptions: one ZIP ready to upload
-  const everythingBtn = isShort ? null : h("button", { class: "btn", onclick: async () => {
-    everythingBtn.disabled = true;
-    try { const r = await api(`/api/lessons/${id}/export/everything`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", ...musicChoice(), ...exportVoice() } }); toast(`Making the ZIP. Anything not rendered yet uses the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
-    catch (e) { toast(e.message, 5000); everythingBtn.disabled = false; }
-  } }, "Make the ZIP");
+  // for uploading by hand: the video, its shorts, thumbnails, captions and descriptions in one ZIP.
+  // Whatever isn't rendered yet is rendered first, and the download starts on its own
+  let zipWanted = false;
+  const zipFile = () => (made?.zip ? files.find((f) => f.name.endsWith(".zip")) : null);
+  const save = (f) => { const a = h("a", { href: f.url, download: f.name }); document.body.append(a); a.click(); a.remove(); };
+  const downloadBtn = h("button", { class: "btn", onclick: async () => {
+    const ready = isShort ? files.find((f) => f.name.endsWith(".mp4") && !f.stale) : zipFile();
+    if (ready) return save(ready);
+    downloadBtn.disabled = true;
+    try {
+      const v = await api(`/api/lessons/${id}/export/everything`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", ...musicChoice(), ...exportVoice() } });
+      zipWanted = true;
+      toast(`Getting everything ready. Anything not rendered yet uses the ${VOICE_NAMES[v.voice] || v.voice} voice.`);
+      await watchJobs(); paint();
+    } catch (e) { toast(e.message, 5000); downloadBtn.disabled = false; }
+  } }, isShort ? "Download the short" : "Download everything");
   // publish: render what isn't yet, then upload each to the channel in its slot on the schedule
   const ytInfo = await api("/api/youtube").catch(() => null);
   const postIds = [id, ...(isShort ? [] : lesson.shorts || [])];
@@ -1875,12 +1885,12 @@ async function viewStudio(lesson) {
   const unposted = () => postIds.filter((x) => (x === id || state.lessons.find((l) => l.id === x)) && !posts.some((p) => p.lesson_id === x && p.status !== "error"));
   const publishBtn = h("button", { class: "btn", onclick: async () => {
     publishBtn.disabled = true;
-    try { const r = await api(`/api/lessons/${id}/publish`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", ...musicChoice(), ...exportVoice() } }); toast(`Publishing with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
+    try { const r = await api(`/api/lessons/${id}/publish`, { method: "POST", body: { theme: exportTheme(), sound_effects: safeGet("sfx") !== "0", ...musicChoice(), ...exportVoice() } }); toast(`Uploading to YouTube with the ${VOICE_NAMES[r.voice] || r.voice} voice.`); await watchJobs(); paint(); }
     catch (e) { toast(e.message, 5000); publishBtn.disabled = false; }
-  } }, "Publish to YouTube");
+  } }, "Upload to YouTube");
   let files = await api(`/api/lessons/${id}/exports`).catch(() => []);
-  // which shorts are rendered; null when the server running is older than this page
-  const loadRenders = async () => (isShort || !nShorts ? null : api(`/api/lessons/${id}/renders${musicChoice().music_shorts === null ? "" : `?music_shorts=${musicChoice().music_shorts}`}`).catch(() => null));
+  // which shorts are rendered and whether the ZIP is today's; null when the server running is older than this page
+  const loadRenders = async () => (isShort ? null : api(`/api/lessons/${id}/renders${musicChoice().music_shorts === null ? "" : `?music_shorts=${musicChoice().music_shorts}`}`).catch(() => null));
   let made = await loadRenders();
   let shownMp4 = "";
   const renderJob = h("div", {}), shelfJob = h("div", {}); // what's running, kept between polls
@@ -1893,33 +1903,25 @@ async function viewStudio(lesson) {
     changeFold.say(changing ? "Being changed" : "");
     const mp4 = files.find((f) => f.name.endsWith(".mp4"));
     const kids = [], publishing = j?.kind === "publish", current = mp4 && !mp4.stale;
-    if (rendering || publishing) { paintJob(renderJob, j, publishing ? "Publishing to YouTube" : /^New voice/.test(j.title) ? "Changing the voice" : /^Exporting everything/.test(j.title) ? "Making the ZIP" : /^Rendering the shorts/.test(j.title) ? "Rendering the shorts" : isShort ? "Rendering this short" : "Rendering the video", ""); doNow.replaceChildren(renderJob); }
-    else {
+    if (rendering || publishing) {
+      paintJob(renderJob, j, publishing ? "Uploading to YouTube" : /^New voice/.test(j.title) ? "Changing the voice" : /^Exporting everything/.test(j.title) ? "Getting everything ready" : /^Rendering the shorts/.test(j.title) ? "Rendering the shorts" : isShort ? "Rendering this short" : "Rendering the video", "");
+      if (!makes.contains(renderJob)) makes.replaceChildren(renderJob);
+    } else {
       renderBtn.disabled = changing;
-      renderBtn.className = current ? "btn" : "btn primary";
+      renderBtn.className = "btn";
       renderBtn.textContent = `Render the ${isShort ? "short" : "video"}${mp4 ? " again" : ""}`;
-      if (everythingBtn) everythingBtn.disabled = changing || !!shortsJob();
-      const left = unposted();
-      publishBtn.disabled = changing || !!shortsJob() || !left.length;
-      publishBtn.textContent = !left.length ? "On the YouTube schedule" : posts.some((p) => p.status !== "error") ? "Publish the rest to YouTube" : "Publish to YouTube";
-      const download = current ? h("a", { class: "btn primary", href: mp4.url, download: mp4.name }, `Download the ${isShort ? "short" : "video"}`) : null;
-      if (nShorts && !isShort) paintMakes(mp4, current, download);
-      else doNow.replaceChildren(download || renderBtn,
-        h("span", { class: "muted small" }, current ? "" : mp4 ? `The ${isShort ? "short" : "video"} changed since it was rendered.` : "An MP4 with narration, captions and a description."));
-      const zipHere = everythingBtn && !nShorts;
-      const more = [current && !(nShorts && !isShort) ? renderBtn : null, zipHere ? everythingBtn : null, ytInfo?.connected ? publishBtn : null].filter(Boolean);
-      kids.push(more.length ? h("div", { class: "row gap", style: "margin-top: 0" }, ...more) : null,
-        zipHere ? h("p", { class: "muted small" }, "The ZIP holds the video, thumbnails, captions and descriptions.") : null, publishNote(left));
+      makes.replaceChildren(...makeRows(mp4, current));
     }
-    filesFold.say(rendering ? "Rendering" : publishing ? "Publishing" : current ? "Ready to download" : mp4 ? "Out of date" : "Not rendered yet");
+    paintUploadRow(current, j);
+    filesFold.say(rendering ? "Rendering" : publishing ? "Uploading" : current ? "Up to date" : mp4 ? "Out of date" : "Not rendered yet");
 
     if (mp4) {
       const player = mp4.url === shownMp4 ? render.querySelector("video") : h("video", { class: "studio-mp4", controls: true, preload: "metadata", src: `${mp4.url}?v=${mp4.bytes}` });
       shownMp4 = mp4.url;
       kids.push(player,
-        h("div", { class: "export-files" }, "Download: ", ...files.flatMap((f, i) => [i ? " · " : "", h("a", { href: f.url, download: f.name }, f.label)])),
         revoiceRow(`/api/lessons/${id}`, mp4, paint));
     }
+    else kids.push(h("p", { class: "muted small" }, `Once the ${isShort ? "short" : "video"} is rendered, watch the file here and change its voice.`));
     if (isShort && parent) kids.push(h("p", { class: "muted small" }, "When you upload it, set ", h("strong", {}, parent.title),
       " as the short's Related Video in YouTube Studio. That link, shown on the short itself, is what sends viewers to the full lesson."));
     if (posts.length) kids.push(h("div", { class: "yt-posts" }, h("h3", { class: "yt-sub" }, "On YouTube"), postList(posts, { onChange: refreshPosts })));
@@ -1928,28 +1930,46 @@ async function viewStudio(lesson) {
     paintUpload();
   }
 
-  // a video with shorts: one row for each thing to make, with how it stands and the button that makes
-  // just that. The accent goes to the first one that isn't done.
-  function paintMakes(mp4, current, download) {
+  const makeRow = (name, says, ...actions) => h("div", { class: "studio-make" },
+    h("div", {}, h("h2", {}, name), h("p", { class: "muted small" }, says)),
+    h("div", { class: "row gap" }, ...actions.filter(Boolean)));
+
+  // getting it out, first and always in sight, even while something is being made: engram uploads it,
+  // or everything an upload by hand needs is downloaded. The row is made once and only its words
+  // change, so its buttons never leave the page
+  const uploadSays = h("div", {}), makes = h("div", {});
+  doNow.replaceChildren(h("div", { class: "studio-make" }, h("div", {}, h("h2", {}, "Upload"), uploadSays), h("div", { class: "row gap" },
+    ytInfo && !ytInfo.connected ? h("a", { class: "btn", href: "#/settings/youtube" }, "Connect YouTube to upload") : ytInfo ? publishBtn : null, downloadBtn)), makes);
+  function paintUploadRow(current, job) {
+    const left = unposted(), waiting = !!busy() || !!shortsJob(), online = !!ytInfo?.connected;
+    const states = Object.values(made?.shorts || {}), todo = states.filter((s) => s !== "ready").length;
+    const shorts = (k) => (k === 1 ? "short" : `${k} shorts`);
+    const first = [current ? "" : "the video", todo ? `the ${shorts(todo)}` : ""].filter(Boolean).join(" and ");
+    const holds = `the video, ${nShorts ? `${nShorts === 1 ? "its" : "all"} ${shorts(nShorts)}, ` : ""}thumbnails, captions, titles and descriptions`;
+    publishBtn.disabled = waiting || !left.length;
+    publishBtn.className = online && left.length ? "btn primary" : "btn";
+    publishBtn.textContent = !left.length ? "On the YouTube schedule" : posts.some((p) => p.status !== "error") ? "Upload the rest to YouTube" : "Upload to YouTube";
+    downloadBtn.disabled = isShort ? !current : (waiting && !zipFile()) || !lesson.video;
+    downloadBtn.className = online && left.length ? "btn" : "btn primary";
+    const says = isShort ? (!current ? "Render the short to download it." : parent ? h("p", { class: "muted small" }, "Its title, description and captions come with ", h("a", { href: `#/lesson/${parent.id}` }, "the full video"), "'s download.") : null)
+      : job && zipWanted ? "The download starts by itself when this is done."
+      : downloadBtn.disabled && waiting ? "You can download everything once this is done."
+      : `The download has ${holds}.${made && first && !zipFile() ? ` It renders ${first} first.` : ""}`;
+    uploadSays.replaceChildren(...[typeof says === "string" ? h("p", { class: "muted small" }, says) : says, publishNote(left)].filter(Boolean));
+  }
+
+  // then a row for each thing to make, with how it stands and the button that makes just that
+  function makeRows(mp4, current) {
+    const says = current ? "Rendered and up to date" : mp4 ? "Changed since it was rendered" : "Not rendered yet";
+    const rows = [makeRow(isShort ? "Short" : "Video", says, renderBtn)];
+    if (isShort || !nShorts) return rows;
     const states = made ? Object.values(made.shorts) : [], n = made ? states.length : nShorts;
     const left = states.filter((s) => s !== "ready").length, changed = states.filter((s) => s === "changed").length;
     const count = (k) => (k === 1 ? "short" : `${k} shorts`);
-    const waiting = busy()?.kind === "video" || !!shortsJob();
-    shortsBtn.disabled = waiting;
-    shortsBtn.className = current && left ? "btn primary" : "btn";
+    shortsBtn.disabled = busy()?.kind === "video" || !!shortsJob();
     shortsBtn.textContent = left === n ? `Render the ${count(n)}` : `Render the ${left === 1 ? "last short" : `other ${left} shorts`}`;
-    everythingBtn.className = "btn";
-    const zip = files.find((f) => f.name.endsWith(".zip"));
-    if (download) download.className = !made || left ? "btn" : "btn primary";
-    const row = (name, says, ...actions) => h("div", { class: "studio-make" },
-      h("div", {}, h("h2", {}, name), h("p", { class: "muted small" }, says)), h("div", { class: "row gap" }, ...actions.filter(Boolean)));
-    const first = [current ? "" : "the video", left ? `the ${count(left)}` : ""].filter(Boolean).join(" and ");
-    doNow.replaceChildren(
-      row("Video", current ? "Rendered and up to date" : mp4 ? "Changed since it was rendered" : "Not rendered yet", current ? renderBtn : null, download || renderBtn),
-      row("Shorts", !made ? "Restart engram to render the shorts on their own" : !left ? (n === 1 ? "Rendered and up to date" : `All ${n} rendered and up to date`)
-        : changed === n ? "Changed since they were rendered" : left === n ? (n === 1 ? "Not rendered yet" : `None of the ${n} rendered yet`) : `${n - left} of ${n} rendered`, left ? shortsBtn : null),
-      row("Everything in one ZIP", made?.zip ? "The video, shorts, thumbnails, captions and descriptions" : made && first ? `Renders ${first} first, then adds thumbnails, captions and descriptions` : "The video, shorts, thumbnails, captions and descriptions",
-        made?.zip && zip ? h("a", { class: "btn", href: zip.url, download: zip.name }, "Download the ZIP") : everythingBtn));
+    return [...rows, makeRow("Shorts", !made ? "Restart engram to render the shorts on their own" : !left ? (n === 1 ? "Rendered and up to date" : `All ${n} rendered and up to date`)
+      : changed === n ? "Changed since they were rendered" : left === n ? (n === 1 ? "Not rendered yet" : `None of the ${n} rendered yet`) : `${n - left} of ${n} rendered`, left ? shortsBtn : null)];
   }
 
   // the thumbnails (three for a video, to test against each other) and what YouTube Studio asks that
@@ -1991,13 +2011,13 @@ async function viewStudio(lesson) {
 
   function publishNote(left) {
     if (!ytInfo) return null;
-    if (!ytInfo.connected) return h("p", { class: "muted small" }, h("a", { href: "#/settings/youtube" }, "Connect YouTube"), " to publish from here.");
+    if (!ytInfo.connected) return null; // (the button says so)
     if (!left.length) return null;
     const sched = ytInfo.schedule;
     const n = left.filter((x) => x !== id).length, shorts = n === 1 ? "short" : `${n} shorts`;
     const what = isShort ? "this short" : !left.includes(id) ? `the ${shorts} not yet posted` : n ? `the video and its ${shorts}` : "the video";
-    return h("p", { class: "muted small" }, `Publish renders ${what}, uploads ${left.length === 1 ? "it" : "them"} to `, h("strong", {}, ytInfo.channel || "your channel"),
-      ` and schedules each for the next free slot (videos ${dayList(sched.video)}, shorts ${dayList(sched.short)}). `,
+    return h("p", { class: "muted small" }, `Uploading sends ${what} to `, h("strong", {}, ytInfo.channel || "your channel"),
+      isShort ? `, in the next free slot (${dayList(sched.short)}). ` : `, each in its next free slot (videos ${dayList(sched.video)}, shorts ${dayList(sched.short)}). `,
       h("a", { href: "#/settings/youtube" }, "Change the schedule"), ".");
   }
   async function refreshPosts() {
@@ -2041,6 +2061,8 @@ async function viewStudio(lesson) {
       if (was === "video") return viewLesson(id, "");
       files = await api(`/api/lessons/${id}/exports`).catch(() => files);
       made = await loadRenders();
+      if (zipWanted && zipFile()) save(zipFile());
+      zipWanted = false;
       if (was === "publish") posts = await api(`/api/youtube/posts?lessons=${postIds.join(",")}`).catch(() => posts);
     }
     was = now;

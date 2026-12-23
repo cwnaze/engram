@@ -369,7 +369,7 @@ The signature. `web/ui/trace.js` plots a harmonograph curve seeded by the lesson
 ### Player
 - **Controls:** the scrub bar is full width with one segment per scene. The round play control is ink. The large start button is accent the first time and ink on a revisit. Only play, speed, settings and full screen sit in the bar; captions, voice, sounds, music and reporting a misread word are rows in the settings menu.
 - **Size:** the picture is as wide as leaves its controls in the window. A lesson's goal and its stats sit under the player.
-- **YouTube page:** the player, then a row for each thing to make (video, shorts, ZIP) with how it stands and a button that makes just that, the accent on the first one not done; then rows that open (`.studio-fold`), each with its state at the right.
+- **YouTube page:** the player, then the Upload row (upload to YouTube, download everything), always in sight and holding the page's one accent; a row for each thing to make (video, shorts) with how it stands and a button that makes just that; then rows that open (`.studio-fold`), each with its state at the right.
 - **Overlays:** sheets on a translucent ground. A guess made before a reveal sits low, so the picture stays clear.
 
 ## Do's and Don'ts

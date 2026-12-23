@@ -14,15 +14,15 @@ On a unit page, **Export → YouTube** renders every lecture in order and offers
 
 **YouTube video only** (the "What to make" menu on a note) makes just the video, skipping the guided
 problems and practice. Its page is the video, playing exactly as it will publish (each quick
-check counts down, then the answer is narrated), with **Render the video** under it, or **Download** once
-it's rendered. Three rows below open when you need them: **Change it** (say what should change, in plain words, for the
-whole video or one scene), **Files and YouTube** (the rendered file, captions, its voice, publishing) and **Shorts**.
+check counts down, then the answer is narrated), with **Upload** right under it. Three rows below open when you need them: **Change it** (say what should change, in plain words, for the
+whole video or one scene), **Rendered file and voice** (watch the MP4, change its voice) and **Shorts**.
 **Cancel**, on anything being made here or in the sidebar, stops it right away, even while the model is writing;
 the video and the render you had stay as they were. Publishing can't be cancelled once it has started.
 
-Under the player, the video, its shorts and the ZIP each have their own row, saying whether it's rendered and up to
-date. **Render the video** makes only the video. **Render the shorts** makes only the shorts that aren't rendered or
-have changed. **Make the ZIP** renders whatever is missing, then packs it all with thumbnails, captions and descriptions.
+The **Upload** row is always there, even while something is being made. **Upload to YouTube** sends the video and its
+shorts to your channel (see below). **Download everything** is for uploading them yourself: one ZIP with the video, its shorts,
+thumbnails, captions, descriptions and a checklist with every title. Whatever isn't rendered yet is rendered first, and the download starts by itself.
+Under it, **Render the video** makes only the video, and **Render the shorts** makes only the shorts that aren't rendered or have changed.
 
 ## Thumbnails
 
@@ -48,7 +48,7 @@ each quick check with the time its explanation starts, ready to paste.
 
 ## Publishing
 
-A YouTube video's page has **Publish to YouTube**: it renders the video and its shorts (reusing renders
+A YouTube video's page has **Upload to YouTube**: it renders the video and its shorts (reusing renders
 that are up to date), makes their thumbnails, and uploads each one through the YouTube Data API v3,
 private, with a `publishAt` time. YouTube itself makes it public at that time, so engram doesn't have to be
 running then. Each upload takes the next free slot on the **posting schedule** (Settings › YouTube): days
