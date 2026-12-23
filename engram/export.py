@@ -324,10 +324,38 @@ def _voice(text: str, provider: str, gender: str, voicestudio_voice: str = "", h
     return {"samples": samples, "duration": round(duration, 3), "starts": starts}
 
 
+def _quietest(samples, lo: float, hi: float) -> float:
+    """The quietest moment (seconds) between `lo` and `hi`: where a cut takes no one's word with it."""
+    import numpy as np
+
+    a, b, n = max(0, int(lo * RATE)), min(len(samples), int(hi * RATE)), int(0.03 * RATE)
+    if b - a <= n:
+        return (lo + hi) / 2
+    power = np.concatenate([[0.0], np.cumsum(np.square(samples[a:b], dtype=np.float64))])
+    loud = power[n:] - power[:-n]  # each 30 ms window's energy
+    calm = np.flatnonzero(loud <= max(loud.min() * 2, 1e-9))  # a real pause is a run of these: its middle
+    runs = np.split(calm, np.flatnonzero(np.diff(calm) > 1) + 1)
+    run = max(runs, key=len)
+    return (a + int(run[len(run) // 2]) + n // 2) / RATE
+
+
+def _soft_ends(clip, fade: float = 0.008):
+    """The clip eased in and out over a few milliseconds, so a cut never clicks."""
+    import numpy as np
+
+    n = min(int(fade * RATE), len(clip) // 2)
+    if n < 1:
+        return clip
+    clip, ramp = np.array(clip, dtype=np.float32), np.linspace(0, 1, n, dtype=np.float32)
+    clip[:n] *= ramp
+    clip[-n:] *= ramp[::-1]
+    return clip
+
+
 def _voice_passage(texts: list[str], gender: str, previous: str = "") -> list[dict]:
     """Several lines read by ElevenLabs as one passage, then cut back into one clip per line (each
-    _voice's shape). A cut falls in the middle of the pause between two sentences, so every clip keeps
-    its own breath, and each line's word starts are taken from the passage's character timings. The
+    _voice's shape). A cut falls at the quietest moment around the join (the timings alone can sit inside a
+    word when the voice barely pauses), so every clip keeps its own last sound, and each line's word starts are taken from the passage's character timings. The
     voice reads the passage with its natural pace and intonation; the lines still land on their
     beats, since each clip is placed on the film's clock like a single line."""
     path, info = tts.synthesize_passage(texts, gender, "", previous)
@@ -338,11 +366,11 @@ def _voice_passage(texts: list[str], gender: str, previous: str = "") -> list[di
         raise tts.TTSError("the passage's timing doesn't match its text")
     first = [starts[a] for a, _ in info["spans"]]
     last = [ends[b - 1] for _, b in info["spans"]]
+    cuts = [0.0, *(_quietest(samples, min(z, f) - 0.12, max(z, f) + 0.12) for z, f in zip(last, first[1:])), total]
     out = []
     for i, (a, b) in enumerate(info["spans"]):
-        cut0 = 0.0 if i == 0 else (last[i - 1] + first[i]) / 2
-        cut1 = total if i == len(info["spans"]) - 1 else (last[i] + first[i + 1]) / 2
-        clip = samples[int(cut0 * RATE):int(cut1 * RATE)]
+        cut0, cut1 = cuts[i], cuts[i + 1]
+        clip = _soft_ends(samples[int(cut0 * RATE):int(cut1 * RATE)])
         line = text[a:b]
         offsets = [0] + [k + 1 for k, ch in enumerate(line) if ch == " " and k + 1 < len(line)]
         out.append({"samples": clip, "duration": round(len(clip) / RATE, 3),
@@ -641,7 +669,7 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
             _soundtrack(lines, duration, info.get("events") or [], info["checks"] or {}, sound_effects, lesson.id, exe, wav, speed, music=music, short=short)
             plan = json.dumps({
                 "duration": duration, "speed": speed, "sound_effects": sound_effects, "music": music, "short": short, "mix": _mix(), "events": info.get("events") or [],
-                "checks": info["checks"] or {}, "voice": {"provider": provider, "gender": gender, "id": voicestudio_voice}, "framing": SHORT_FRAMING if short else 0,
+                "checks": info["checks"] or {}, "voice": {"provider": provider, "gender": gender, "id": voicestudio_voice}, "framing": SHORT_FRAMING if short else 0, "cuts": VOICE_CUTS,
                 "lines": [{k: line[k] for k in ("key", "text", "caption", "start", "duration", "delivery") if k in line} for line in lines]})
 
             # 4. frames straight into the encoder, the film's clock sampled `speed` times faster
@@ -726,6 +754,8 @@ def _mix() -> str:
 # How a short's picture sits in its frame (web/direction.js _anchor). Raised when that changes, so the
 # shorts already rendered count as changed. 1: centered (they used to sit up and to the left).
 SHORT_FRAMING = 1
+# How an ElevenLabs passage is cut into lines (_voice_passage). 1: in the pauses (cuts used to clip words).
+VOICE_CUTS = 1
 
 
 def _fresh_render(lesson: Lesson, music: bool = False) -> dict | None:
@@ -745,6 +775,8 @@ def _fresh_render(lesson: Lesson, music: bool = False) -> dict | None:
     if plan.get("mix") != _mix() or bool(plan.get("music")) != music:
         return None
     if lesson.short_of and plan.get("framing", 0) != SHORT_FRAMING:
+        return None
+    if (plan.get("voice") or {}).get("provider") == "elevenlabs" and plan.get("cuts", 0) != VOICE_CUTS:
         return None
     if all(p.is_file() for p in (mp4, srt_, txt)) and mp4.stat().st_mtime >= changed:
         desc = txt.read_text(encoding="utf-8")

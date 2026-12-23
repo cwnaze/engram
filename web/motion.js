@@ -1267,6 +1267,7 @@ export class Motion extends Direction {
     // its own click); a box's value lands with its box; everything else lands in a quick stagger
     const nodes = objs.filter((o) => o.type === "node").length;
     const listed = listOf(objs);
+    const blocks = objs.filter((o) => o.type === "block").length, wave = blocks > 9 ? 0.6 / blocks : 0; // a crowd of blocks lands as one quick wave, however many: the voice waits for the last one
     let next = t;
     for (const o of objs) {
       const value = /^(.*)#(\d+)$/.exec(o.id);
@@ -1274,7 +1275,8 @@ export class Motion extends Direction {
       const at = value ? (this.objs.get(`${value[1]}[${value[2]}]`)?.enterAt ?? next) : next;
       o.enterAt = at;
       if (!value) next = at + (stepped ? STEP : STAGGER);
-      if (o.three) { next = Math.max(next, this._enter3d(tl, o, at, objs)); continue; }
+      if (o.three) { const after = this._enter3d(tl, o, at, objs); next = wave && o.type === "block" ? at + wave : Math.max(next, after); continue; }
+      if (wave && o.type === "row3") { next = at; continue; } // (the row itself draws nothing)
       if (o.type === "counter") { this._enterCounter(tl, o, at); continue; }
       if (o.type === "edge" || o.type === "arrow") {
         // the arrowhead is a marker, which the dash doesn't hide: the path stays invisible until it draws

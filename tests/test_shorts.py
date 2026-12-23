@@ -211,3 +211,23 @@ def test_rendering_the_shorts_leaves_the_video_and_finished_shorts_alone(tmp_pat
     plan = next((export.EXPORTS / "a").glob("*.voice.json"))
     plan.write_text(json.dumps({**json.loads(plan.read_text()), "framing": 0}))
     assert export.renders("vid")["shorts"]["a"] == "changed"
+
+
+def test_a_passage_is_cut_in_its_pause_not_inside_a_word(monkeypatch):
+    """ElevenLabs' timings can put the join inside a word: the cut goes to the silence beside it."""
+    import numpy as np
+
+    from engram import export as X
+    r = X.RATE
+    t = np.arange(2 * r) / r
+    said = (0.3 * np.sin(2 * np.pi * 200 * t)).astype(np.float32)
+    said[int(0.86 * r):int(0.94 * r)] = 0  # the real pause; the timings say 0.98 to 1.02
+    text = "ab cd"
+    info = {"text": text, "spans": [[0, 2], [3, 5]], "starts": [0.0, 0.5, 0.98, 1.02, 1.5], "ends": [0.5, 0.98, 1.02, 1.5, 2.0]}
+    monkeypatch.setattr(X.tts, "synthesize_passage", lambda *a, **k: ("x", info))
+    monkeypatch.setattr(X, "_decode", lambda *a, **k: said)
+    monkeypatch.setattr(X.directing, "master", lambda s, rate: s)
+    one, two = X._voice_passage(["ab", "cd"], "male")
+    assert 0.87 < one["duration"] < 0.93
+    assert abs(one["duration"] + two["duration"] - 2.0) < 0.01  # nothing dropped between them
+    assert abs(one["samples"][-1]) < 1e-6 and abs(two["samples"][0]) < 1e-6

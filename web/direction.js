@@ -110,7 +110,7 @@ export class Direction {
     let d = 0.62, next = at + 3 * FR;
     tl.set(o.inner, { opacity: 1, scale: 1 }, at);
     const go = (from, to, dur, ease, when = at) => tl.fromTo(k, from, { ...to, duration: dur, ease, immediateRender: false }, when);
-    if (type === "block") { next = at + (objs.filter((x) => x.type === "block").length > 9 ? 0.07 : 0.13); go({ lift: 300 }, { lift: 0 }, 0.36, "power2.in"); go({ rise: 1 }, { rise: 0.86 }, 0.06, "none", at + 0.36); go({ rise: 0.86 }, { rise: 1 }, 0.26, "back.out(3)", at + 0.42); }
+    if (type === "block") { next = at + 0.13; go({ lift: 300 }, { lift: 0 }, 0.36, "power2.in"); go({ rise: 1 }, { rise: 0.86 }, 0.06, "none", at + 0.36); go({ rise: 0.86 }, { rise: 1 }, 0.26, "back.out(3)", at + 0.42); }
     else if (type === "bar") { next = at + 0.14; const h = k.tall; go({ tall: 0.02 }, { tall: h }, d = 1.05, "expo.out"); }
     else if (type === "surface" || type === "space") go({ rise: 0.002 }, { rise: 1 }, d = 1.5, "power3.inOut");
     else if (type === "vector3" || type === "curve3") go({ draw: 0 }, { draw: 1 }, d = type === "curve3" ? 1.8 : 0.8, "power2.inOut");
