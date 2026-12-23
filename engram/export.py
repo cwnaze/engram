@@ -339,6 +339,19 @@ def _quietest(samples, lo: float, hi: float) -> float:
     return (a + int(run[len(run) // 2]) + n // 2) / RATE
 
 
+def _join(samples, end: float, start: float) -> float:
+    """Where to cut between a line timed to end at `end` and the next, timed to start at `start`: the
+    pause beside them, looking further out only when there's none that near."""
+    import numpy as np
+
+    level = lambda t: float(np.sqrt(np.mean(np.square(samples[max(0, int((t - 0.015) * RATE)):int((t + 0.015) * RATE)], dtype=np.float64)) or 0))
+    near = _quietest(samples, min(end, start) - 0.12, max(end, start) + 0.12)
+    if level(near) < 0.01:
+        return near
+    far = _quietest(samples, min(end, start) - 0.3, max(end, start) + 0.2)
+    return far if level(far) < level(near) / 2 else near
+
+
 def _soft_ends(clip, fade: float = 0.008):
     """The clip eased in and out over a few milliseconds, so a cut never clicks."""
     import numpy as np
@@ -366,7 +379,7 @@ def _voice_passage(texts: list[str], gender: str, previous: str = "") -> list[di
         raise tts.TTSError("the passage's timing doesn't match its text")
     first = [starts[a] for a, _ in info["spans"]]
     last = [ends[b - 1] for _, b in info["spans"]]
-    cuts = [0.0, *(_quietest(samples, min(z, f) - 0.12, max(z, f) + 0.12) for z, f in zip(last, first[1:])), total]
+    cuts = [0.0, *(_join(samples, z, f) for z, f in zip(last, first[1:])), total]
     out = []
     for i, (a, b) in enumerate(info["spans"]):
         cut0, cut1 = cuts[i], cuts[i + 1]
