@@ -28,7 +28,7 @@ export const VIEWS = {
 // each set's own light: long evening shadows in a field, a spot from overhead on a stage
 const LIGHT = { table: [-38, 52], space: [-70, 34], field: [-64, 25], city: [-48, 36], stage: [-14, 70] };
 // a short: the middle its storyboard is written around, and the clear space its pictures have (engram/shorts.py)
-const TALL = { x: 480, y: 760, top: 130, bottom: 1350 };
+const TALL = { x: 480, y: 760, top: 130, bottom: 1310 };
 const FROM = { left: -90, right: 90, back: 0, front: 180, top: null };
 
 export class Direction {
@@ -97,9 +97,9 @@ export class Direction {
   _stretchBox(tl, o, k, t) {
     o.long ||= o.w;
     const w = Math.max(12, o.long * k), h = o.h;
-    tl.to(o.shape, { attr: { x: -w / 2, width: w, rx: Math.min(18, w / 3, h / 3) }, duration: 0.95, ease: "power2.inOut", onUpdate: () => this._fitGlow(o) }, t);
+    tl.to(o.shape, { attr: { x: -w / 2, width: w, rx: Math.min(18, w / 3, h / 3) }, duration: 0.67, ease: "power4.out", onUpdate: () => this._fitGlow(o) }, t); // (a move's own time and ease: shrinking as it slides, it stays in frame)
     o.w = w;
-    return t + 0.95;
+    return t + 0.67;
   }
 
   // How each arrives says what it is: a thing is put down, a column grows, a surface rises out of the
@@ -313,9 +313,15 @@ export class Direction {
     const low = H > W && !tilted && H / 2 + (b.y1 - f.y) * f.s > TALL.bottom + 12; // down into a short's captions
     if (!out && !low && Math.abs(Math.log(to.s / f.s)) < 0.13 && moved < 130) return;
     this.framed = to; if (tilted) this.aim = to;
-    const at = Math.max(start, this._dove != null ? this._dove + 1.05 : 0);
-    this._dove = null;
-    tl.to(this.cam, { ...to, duration: this.reduced ? 0.01 : 1.25, ease: "power2.inOut", onUpdate: () => this.applyCam() }, at);
+    let at = Math.max(start, this._dove != null ? this._dove + 1.05 : 0), d = 1.25;
+    if (H > W && this._dove == null) { // a short: nothing is behind the captions while the camera catches up
+      const go = (k) => acts.map((a, i) => (k(a) && Number.isFinite(times[i]) ? times[i] : Infinity)).reduce((m, x) => Math.min(m, x), Infinity);
+      const add = go((a) => a.do === "add"), shift = go((a) => a.do === "move");
+      if (low && add < Infinity) { d = 0.9; at = Math.max(this._camEnd || 0, offset - 0.5, offset + add - 0.7); } // it makes room first, then the thing lands
+      else if (shift < add) at = Math.max(at, offset + shift - 0.1); // and goes with what moves, not ahead of it
+    }
+    this._dove = null; this._camEnd = at + d;
+    tl.to(this.cam, { ...to, duration: this.reduced ? 0.01 : d, ease: "power2.inOut", onUpdate: () => this.applyCam() }, at);
   }
 
   // The first look at a scene: what its opening shot asks for, else straight down.

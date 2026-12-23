@@ -766,7 +766,8 @@ def _mix() -> str:
 
 # How a short's picture sits in its frame (web/direction.js _anchor). Raised when that changes, so the
 # shorts already rendered count as changed. 1: centered (they used to sit up and to the left).
-SHORT_FRAMING = 1
+# 2: every word captioned, big, with the picture kept above it (only each line's last words used to show).
+SHORT_FRAMING = 2
 # How an ElevenLabs passage is cut into lines (_voice_passage). 1: in the pauses (cuts used to clip words).
 VOICE_CUTS = 1
 

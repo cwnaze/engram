@@ -1,6 +1,7 @@
 // Build a whole lesson video on one GSAP timeline. Used by the filmstrip renderer (frame-exact
 // seeking for verification) and by the player to fast-forward to a beat.
 /* global gsap */
+import { captionOverlay } from "./captions.js";
 import { Motion, estimateWords, actionTimes, spokenStarts, mathReady, POST_REVEAL, SCENE_GAP } from "./motion.js";
 import { layoutFindings } from "./layout.js";
 import { applyTheme, themeFonts } from "./util.js";
@@ -53,38 +54,6 @@ export function buildFilm(motion, video, timings = {}, { until = null, checks = 
   return { tl, beats, words, duration: t };
 }
 
-// A short's burned-in captions: two or three words at a time, big, low in the frame above YouTube's
-// title, the word being said in the accent color. Most of a feed watches with the sound off.
-// Driven by the film's clock (every frame is a seek), so no CSS animation.
-export function captionOverlay(host, words) {
-  const groups = [];
-  let cur = null;
-  for (const w of words) {
-    const full = cur && (cur.words.length >= 3 || cur.beat !== w.beat || /[.,;:?!]$/.test(cur.words.at(-1).w));
-    if (!cur || full) { cur = { beat: w.beat, words: [] }; groups.push(cur); }
-    cur.words.push(w);
-  }
-  groups.forEach((g, i) => {
-    g.start = g.words[0].t;
-    const next = groups[i + 1];
-    g.end = next && next.beat === g.beat ? next.start : g.words.at(-1).end + 0.15;
-  });
-  const root = document.createElement("div");
-  root.className = "short-captions";
-  host.append(root);
-  let shown = null;
-  return {
-    at(t) {
-      const g = groups.find((x) => t >= x.start && t < x.end) || null;
-      if (g !== shown) {
-        shown = g;
-        root.replaceChildren(...(g ? g.words.map((w) => Object.assign(document.createElement("span"), { textContent: w.w.replace(/\*\*/g, "") })) : []));
-      }
-      if (g) g.words.forEach((w, i) => root.children[i]?.classList.toggle("on", t >= w.t && (i === g.words.length - 1 || t < g.words[i + 1].t)));
-    },
-  };
-}
-
 // film.html entry: render a lesson for frame-by-frame capture.
 export async function mountFilm() {
   const id = decodeURIComponent(location.hash.slice(1));
@@ -106,6 +75,7 @@ export async function mountFilm() {
   const captions = lesson.video?.format === "vertical" ? captionOverlay(host, film.words) : null;
   window.__film = { motion,
     duration: film.duration, beats: film.beats, events: motion.events, checks: ex?.checks || null,
+    captions,
     warnings: motion.warnings, // storyboard actions the engine couldn't show (the export lists them)
     texts: [...motion.objs.values()].filter((o) => o.words).map((o) => ({ id: o.id, text: o.words.map((w) => w.textContent).join(" "), scene: o.scene })),
     seek(time) { motion.stage.clock = time; film.tl.seek(time, false); motion.sync(); card?.at(time); captions?.at(time); },

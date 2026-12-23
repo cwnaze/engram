@@ -465,17 +465,17 @@ body.player-filled { overflow: hidden; }
   --m-font: "Manrope", system-ui, sans-serif; --m-display: "Manrope", system-ui, sans-serif;
 }
 
-/* ---------- a vertical short's burned-in captions (film page; see film.js captionOverlay) ----------
-   Sized to the frame's width (the film fills the viewport): ~70px words on a 1080px frame, centered
-   at y 1500 of 1920, clear of YouTube's title and buttons. */
+/* ---------- a vertical short's burned-in captions (film page; see captions.js) ----------
+   Sized to the frame's width (the film fills the viewport): 100px words on a 1080px frame, one line
+   centered at y 1400 of 1920. TikTok covers the bottom 380px and YouTube 440; both cover the right edge. */
 #film { position: relative; }
 .short-captions {
-  position: absolute; left: 12%; right: 12%; top: 78.1%; translate: 0 -50%;
-  display: flex; flex-wrap: wrap; justify-content: center; gap: 0 1.6vw;
-  font: 800 6.6vw/1.15 var(--m-display); color: var(--m-ink); text-align: center;
-  /* a halo in the ground's color keeps the words readable over whatever the picture puts behind them */
-  text-shadow: 0 0 0.5vw var(--m-bg-b), 0 0 1.1vw var(--m-bg-b), 0 0.3vw 1.6vw rgb(0 0 0 / .35);
+  position: absolute; left: 12%; right: 12%; top: 72.9%; translate: 0 -50%;
+  display: flex; justify-content: center;
+  font: 800 9.26vw/1.1 var(--m-display); color: var(--m-ink); letter-spacing: -.01em; white-space: nowrap;
 }
-.short-captions span { transition: none; }
+.short-captions > div { display: flex; gap: .33em; width: max-content; }
+/* the outline sits behind the letters, so they read over anything in the picture */
+.short-captions span { -webkit-text-stroke: .17em var(--m-bg-b); paint-order: stroke fill; text-shadow: 0 .05em .14em rgb(0 0 0 / .5); }
 .short-captions span.on { color: var(--m-c2); }
 
