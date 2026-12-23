@@ -55,6 +55,18 @@ def lesson_lines(lesson: Lesson) -> list[str]:
     return [t for t in dict.fromkeys(lines) if t.strip()]
 
 
+def directed_lines(lesson: Lesson) -> list[tuple[str, str]]:
+    """lesson_lines with each beat's delivery ("" where none is named), for a voice that follows it."""
+    from .export import spoken
+
+    how = {}
+    for sc in lesson.video.scenes if lesson.video else []:
+        for b in sc.beats:
+            how.setdefault(spoken(b), []).append(getattr(b, "delivery", "") or "")
+    # a line said twice with two deliveries is two clips
+    return [(t, d) for t in lesson_lines(lesson) for d in dict.fromkeys(how.get(t, [""]))]
+
+
 def _path(lesson_id: str):
     return STATE / f"{lesson_id}.json"
 

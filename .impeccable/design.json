@@ -1,0 +1,652 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-22T23:17:32+00:00",
+  "title": "Design System: engram",
+  "extensions": {
+    "colorMeta": {
+      "paper": {
+        "role": "neutral",
+        "displayName": "Table",
+        "canonical": "#0f2a2e",
+        "tonalRamp": [
+          "oklch(15% 0.015 208)",
+          "oklch(27% 0.023 208)",
+          "oklch(38% 0.030 208)",
+          "oklch(50% 0.033 208)",
+          "oklch(61% 0.033 208)",
+          "oklch(73% 0.028 208)",
+          "oklch(84% 0.018 208)",
+          "oklch(95% 0.008 208)"
+        ]
+      },
+      "paper-2": {
+        "role": "neutral",
+        "displayName": "Rail",
+        "canonical": "#0a2024",
+        "tonalRamp": [
+          "oklch(15% 0.013 211)",
+          "oklch(27% 0.020 211)",
+          "oklch(38% 0.026 211)",
+          "oklch(50% 0.029 211)",
+          "oklch(61% 0.029 211)",
+          "oklch(73% 0.024 211)",
+          "oklch(84% 0.016 211)",
+          "oklch(95% 0.007 211)"
+        ]
+      },
+      "card": {
+        "role": "neutral",
+        "displayName": "Sheet",
+        "canonical": "#15363b",
+        "tonalRamp": [
+          "oklch(15% 0.018 209)",
+          "oklch(27% 0.028 209)",
+          "oklch(38% 0.035 209)",
+          "oklch(50% 0.039 209)",
+          "oklch(61% 0.039 209)",
+          "oklch(73% 0.033 209)",
+          "oklch(84% 0.022 209)",
+          "oklch(95% 0.010 209)"
+        ]
+      },
+      "stage": {
+        "role": "neutral",
+        "displayName": "Stage",
+        "canonical": "#12323a",
+        "tonalRamp": [
+          "oklch(15% 0.018 217)",
+          "oklch(27% 0.028 217)",
+          "oklch(38% 0.036 217)",
+          "oklch(50% 0.040 217)",
+          "oklch(61% 0.040 217)",
+          "oklch(73% 0.034 217)",
+          "oklch(84% 0.022 217)",
+          "oklch(95% 0.010 217)"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "#f3ead9",
+        "tonalRamp": [
+          "oklch(15% 0.011 83)",
+          "oklch(27% 0.017 83)",
+          "oklch(38% 0.022 83)",
+          "oklch(50% 0.025 83)",
+          "oklch(61% 0.025 83)",
+          "oklch(73% 0.021 83)",
+          "oklch(84% 0.014 83)",
+          "oklch(95% 0.006 83)"
+        ]
+      },
+      "ink-2": {
+        "role": "neutral",
+        "displayName": "Second Ink",
+        "canonical": "#b9c7c1",
+        "tonalRamp": [
+          "oklch(15% 0.008 168)",
+          "oklch(27% 0.012 168)",
+          "oklch(38% 0.016 168)",
+          "oklch(50% 0.017 168)",
+          "oklch(61% 0.017 168)",
+          "oklch(73% 0.015 168)",
+          "oklch(84% 0.010 168)",
+          "oklch(95% 0.004 168)"
+        ]
+      },
+      "ink-3": {
+        "role": "neutral",
+        "displayName": "Faint Ink",
+        "canonical": "#93a7a2",
+        "tonalRamp": [
+          "oklch(15% 0.011 179)",
+          "oklch(27% 0.016 179)",
+          "oklch(38% 0.021 179)",
+          "oklch(50% 0.024 179)",
+          "oklch(61% 0.024 179)",
+          "oklch(73% 0.020 179)",
+          "oklch(84% 0.013 179)",
+          "oklch(95% 0.006 179)"
+        ]
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "Line",
+        "canonical": "#2a4a4e",
+        "tonalRamp": [
+          "oklch(15% 0.017 206)",
+          "oklch(27% 0.027 206)",
+          "oklch(38% 0.034 206)",
+          "oklch(50% 0.038 206)",
+          "oklch(61% 0.038 206)",
+          "oklch(73% 0.033 206)",
+          "oklch(84% 0.021 206)",
+          "oklch(95% 0.010 206)"
+        ]
+      },
+      "accent": {
+        "role": "primary",
+        "displayName": "Signal Orange",
+        "canonical": "#ff7d45",
+        "tonalRamp": [
+          "oklch(15% 0.078 42)",
+          "oklch(27% 0.121 42)",
+          "oklch(38% 0.156 42)",
+          "oklch(50% 0.173 42)",
+          "oklch(61% 0.173 42)",
+          "oklch(73% 0.147 42)",
+          "oklch(84% 0.095 42)",
+          "oklch(95% 0.043 42)"
+        ]
+      },
+      "accent-ink": {
+        "role": "neutral",
+        "displayName": "Ink on Signal Orange",
+        "canonical": "#1d0f07",
+        "tonalRamp": [
+          "oklch(15% 0.013 51)",
+          "oklch(27% 0.020 51)",
+          "oklch(38% 0.026 51)",
+          "oklch(50% 0.029 51)",
+          "oklch(61% 0.029 51)",
+          "oklch(73% 0.024 51)",
+          "oklch(84% 0.016 51)",
+          "oklch(95% 0.007 51)"
+        ]
+      },
+      "teal": {
+        "role": "secondary",
+        "displayName": "Right Green",
+        "canonical": "#97d8a8",
+        "tonalRamp": [
+          "oklch(15% 0.042 152)",
+          "oklch(27% 0.066 152)",
+          "oklch(38% 0.085 152)",
+          "oklch(50% 0.094 152)",
+          "oklch(61% 0.094 152)",
+          "oklch(73% 0.080 152)",
+          "oklch(84% 0.052 152)",
+          "oklch(95% 0.024 152)"
+        ]
+      },
+      "bad": {
+        "role": "secondary",
+        "displayName": "Wrong Red",
+        "canonical": "#ff929b",
+        "tonalRamp": [
+          "oklch(15% 0.059 15)",
+          "oklch(27% 0.092 15)",
+          "oklch(38% 0.118 15)",
+          "oklch(50% 0.131 15)",
+          "oklch(61% 0.131 15)",
+          "oklch(73% 0.112 15)",
+          "oklch(84% 0.072 15)",
+          "oklch(95% 0.033 15)"
+        ]
+      },
+      "paper-light": {
+        "role": "neutral",
+        "displayName": "Table (Atlas light)",
+        "canonical": "#e4ebe7",
+        "tonalRamp": [
+          "oklch(15% 0.004 161)",
+          "oklch(27% 0.006 161)",
+          "oklch(38% 0.008 161)",
+          "oklch(50% 0.009 161)",
+          "oklch(61% 0.009 161)",
+          "oklch(73% 0.008 161)",
+          "oklch(84% 0.005 161)",
+          "oklch(95% 0.002 161)"
+        ]
+      },
+      "paper-2-light": {
+        "role": "neutral",
+        "displayName": "Rail (Atlas light)",
+        "canonical": "#d6dfda",
+        "tonalRamp": [
+          "oklch(15% 0.005 162)",
+          "oklch(27% 0.008 162)",
+          "oklch(38% 0.011 162)",
+          "oklch(50% 0.012 162)",
+          "oklch(61% 0.012 162)",
+          "oklch(73% 0.010 162)",
+          "oklch(84% 0.006 162)",
+          "oklch(95% 0.003 162)"
+        ]
+      },
+      "card-light": {
+        "role": "neutral",
+        "displayName": "Sheet (Atlas light)",
+        "canonical": "#f7f9f7",
+        "tonalRamp": [
+          "oklch(15% 0.002 146)",
+          "oklch(27% 0.002 146)",
+          "oklch(38% 0.003 146)",
+          "oklch(50% 0.003 146)",
+          "oklch(61% 0.003 146)",
+          "oklch(73% 0.003 146)",
+          "oklch(84% 0.002 146)",
+          "oklch(95% 0.001 146)"
+        ]
+      },
+      "stage-light": {
+        "role": "neutral",
+        "displayName": "Stage (Atlas light)",
+        "canonical": "#f1f5f2",
+        "tonalRamp": [
+          "oklch(15% 0.003 154)",
+          "oklch(27% 0.004 154)",
+          "oklch(38% 0.005 154)",
+          "oklch(50% 0.006 154)",
+          "oklch(61% 0.006 154)",
+          "oklch(73% 0.005 154)",
+          "oklch(84% 0.003 154)",
+          "oklch(95% 0.001 154)"
+        ]
+      },
+      "ink-light": {
+        "role": "neutral",
+        "displayName": "Ink (Atlas light)",
+        "canonical": "#12282b",
+        "tonalRamp": [
+          "oklch(15% 0.013 207)",
+          "oklch(27% 0.020 207)",
+          "oklch(38% 0.026 207)",
+          "oklch(50% 0.028 207)",
+          "oklch(61% 0.028 207)",
+          "oklch(73% 0.024 207)",
+          "oklch(84% 0.016 207)",
+          "oklch(95% 0.007 207)"
+        ]
+      },
+      "ink-2-light": {
+        "role": "neutral",
+        "displayName": "Second Ink (Atlas light)",
+        "canonical": "#3d5457",
+        "tonalRamp": [
+          "oklch(15% 0.013 206)",
+          "oklch(27% 0.020 206)",
+          "oklch(38% 0.026 206)",
+          "oklch(50% 0.028 206)",
+          "oklch(61% 0.028 206)",
+          "oklch(73% 0.024 206)",
+          "oklch(84% 0.016 206)",
+          "oklch(95% 0.007 206)"
+        ]
+      },
+      "ink-3-light": {
+        "role": "neutral",
+        "displayName": "Faint Ink (Atlas light)",
+        "canonical": "#4e6468",
+        "tonalRamp": [
+          "oklch(15% 0.012 210)",
+          "oklch(27% 0.019 210)",
+          "oklch(38% 0.024 210)",
+          "oklch(50% 0.027 210)",
+          "oklch(61% 0.027 210)",
+          "oklch(73% 0.023 210)",
+          "oklch(84% 0.015 210)",
+          "oklch(95% 0.007 210)"
+        ]
+      },
+      "line-light": {
+        "role": "neutral",
+        "displayName": "Line (Atlas light)",
+        "canonical": "#c2cfca",
+        "tonalRamp": [
+          "oklch(15% 0.007 171)",
+          "oklch(27% 0.011 171)",
+          "oklch(38% 0.014 171)",
+          "oklch(50% 0.016 171)",
+          "oklch(61% 0.016 171)",
+          "oklch(73% 0.013 171)",
+          "oklch(84% 0.009 171)",
+          "oklch(95% 0.004 171)"
+        ]
+      },
+      "accent-light": {
+        "role": "primary",
+        "displayName": "Signal Orange (Atlas light)",
+        "canonical": "#c04416",
+        "tonalRamp": [
+          "oklch(15% 0.076 38)",
+          "oklch(27% 0.118 38)",
+          "oklch(38% 0.151 38)",
+          "oklch(50% 0.168 38)",
+          "oklch(61% 0.168 38)",
+          "oklch(73% 0.143 38)",
+          "oklch(84% 0.092 38)",
+          "oklch(95% 0.042 38)"
+        ]
+      },
+      "accent-ink-light": {
+        "role": "neutral",
+        "displayName": "Ink on Signal Orange (Atlas light)",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "oklch(15% 0.000 88)",
+          "oklch(27% 0.000 88)",
+          "oklch(38% 0.000 88)",
+          "oklch(50% 0.000 88)",
+          "oklch(61% 0.000 88)",
+          "oklch(73% 0.000 88)",
+          "oklch(84% 0.000 88)",
+          "oklch(95% 0.000 88)"
+        ]
+      },
+      "teal-light": {
+        "role": "secondary",
+        "displayName": "Right Green (Atlas light)",
+        "canonical": "#1d6e42",
+        "tonalRamp": [
+          "oklch(15% 0.047 155)",
+          "oklch(27% 0.073 155)",
+          "oklch(38% 0.094 155)",
+          "oklch(50% 0.105 155)",
+          "oklch(61% 0.105 155)",
+          "oklch(73% 0.089 155)",
+          "oklch(84% 0.058 155)",
+          "oklch(95% 0.026 155)"
+        ]
+      },
+      "bad-light": {
+        "role": "secondary",
+        "displayName": "Wrong Red (Atlas light)",
+        "canonical": "#b0243f",
+        "tonalRamp": [
+          "oklch(15% 0.078 16)",
+          "oklch(27% 0.122 16)",
+          "oklch(38% 0.157 16)",
+          "oklch(50% 0.174 16)",
+          "oklch(61% 0.174 16)",
+          "oklch(73% 0.148 16)",
+          "oklch(84% 0.096 16)",
+          "oklch(95% 0.044 16)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "The title on Home."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Page titles."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Section headings."
+      },
+      "subtitle": {
+        "displayName": "Subtitle",
+        "purpose": "Units, shelves and other subsections."
+      },
+      "lede": {
+        "displayName": "Lede",
+        "purpose": "One sentence under a title."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Running text."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Field labels, captions and table heads."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Code and paths."
+      }
+    },
+    "shadows": [
+      {
+        "name": "sheet-atlas-dark",
+        "value": "0 1px 1px rgb(2 12 14 / 34%), 0 12px 28px -16px rgb(2 12 14 / 80%)",
+        "purpose": "Work sheets, player cards and toasts (--shadow)."
+      },
+      {
+        "name": "sheet-atlas-light",
+        "value": "0 1px 1px rgb(18 40 43 / 10%), 0 12px 26px -16px rgb(18 40 43 / 34%)",
+        "purpose": "The same role in Atlas light."
+      },
+      {
+        "name": "menu",
+        "value": "0 0 0 1px var(--rule), 0 18px 36px -16px rgb(0 0 0 / 60%)",
+        "purpose": "Menus over the page."
+      },
+      {
+        "name": "dialog",
+        "value": "0 0 0 1px var(--rule), 0 30px 60px -24px rgb(0 0 0 / 70%)",
+        "purpose": "Dialogs and the chat panel."
+      }
+    ],
+    "motion": [
+      {
+        "name": "--out",
+        "value": "cubic-bezier(.16, 1, .3, 1)",
+        "purpose": "Shared easing."
+      },
+      {
+        "name": "--t",
+        "value": "180ms",
+        "purpose": "Hover and state changes."
+      },
+      {
+        "name": "settle",
+        "value": "200ms",
+        "purpose": "Pieces of a new page, moving 6px."
+      },
+      {
+        "name": "first-arrival",
+        "value": "440ms",
+        "purpose": "The first page's pieces, staggered."
+      },
+      {
+        "name": "home-figure-arrival",
+        "value": "1700ms",
+        "purpose": "Home's figure is plotted and turns flat, once per visit."
+      },
+      {
+        "name": "reveal",
+        "value": "240ms",
+        "purpose": "Pieces met on scroll, once."
+      },
+      {
+        "name": "trace-plot",
+        "value": "900ms",
+        "purpose": "A small figure the first time it is met."
+      },
+      {
+        "name": "new-pass",
+        "value": "1100ms",
+        "purpose": "A finished phase inks its pass; 1500ms after practice."
+      },
+      {
+        "name": "trace-travel",
+        "value": "560ms",
+        "purpose": "A figure moves to the page it opens."
+      },
+      {
+        "name": "theme-change",
+        "value": "520ms",
+        "purpose": "The new theme spreads from its control."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "compact",
+        "value": "1180px"
+      },
+      {
+        "name": "drawer",
+        "value": "900px"
+      },
+      {
+        "name": "stacked",
+        "value": "640px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The next action.",
+      "html": "<button class=\"ds-btn-primary\">Work through it <svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M5 12h14M12 5l7 7-7 7\"/></svg></button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; justify-content: center; gap: 9px; min-height: 42px; padding: 8px 18px; border-radius: 6px; font: 600 16px/1.5 var(--sans); cursor: pointer; transition: background 180ms, border-color 180ms, transform .14s var(--out); border: 1px solid transparent; background: var(--accent); color: var(--accent-ink); } .ds-btn-primary svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; } .ds-btn-primary:hover { background: color-mix(in srgb, var(--accent) 88%, var(--ink)); } .ds-btn-primary:active { transform: translateY(1px) scale(.985); } .ds-btn-primary:disabled { opacity: .5; cursor: default; } .ds-btn-primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Any other action.",
+      "html": "<button class=\"ds-btn\">Open its note</button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; justify-content: center; gap: 9px; min-height: 42px; padding: 8px 18px; border-radius: 6px; font: 600 16px/1.5 var(--sans); cursor: pointer; transition: background 180ms, border-color 180ms, transform .14s var(--out); border: 1px solid var(--rule); background: color-mix(in srgb, var(--card) 60%, transparent); color: var(--ink); } .ds-btn:hover { background: var(--card); border-color: color-mix(in srgb, var(--ink) 38%, transparent); } .ds-btn:active { transform: translateY(1px) scale(.985); } .ds-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }"
+    },
+    {
+      "name": "Text Field",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Text entry; the outline replaces the border on focus.",
+      "html": "<input class=\"ds-input\" type=\"search\" placeholder=\"Find a lesson\" aria-label=\"Find a lesson\">",
+      "css": ".ds-input { width: 260px; min-height: 42px; padding: 8px 12px; border: 1px solid var(--rule); border-radius: 6px; background: color-mix(in srgb, var(--card) 70%, var(--paper)); color: var(--ink); font: 16px/1.5 var(--sans); transition: border-color 180ms; } .ds-input::placeholder { color: var(--ink-3); opacity: 1; } .ds-input:hover { border-color: color-mix(in srgb, var(--ink) 34%, transparent); } .ds-input:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }"
+    },
+    {
+      "name": "Rail Navigation",
+      "kind": "nav",
+      "refersTo": "nav-item",
+      "description": "Main navigation; the current page is a neutral wash.",
+      "html": "<nav class=\"ds-nav\" aria-label=\"Main\"><a class=\"ds-nav-item ds-active\" href=\"#\" aria-current=\"page\">Home</a><a class=\"ds-nav-item\" href=\"#\">Review</a></nav>",
+      "css": ".ds-nav { display: flex; flex-direction: column; gap: 2px; width: 268px; padding: 12px; background: var(--paper-2); } .ds-nav-item { display: flex; align-items: center; min-height: 38px; padding: 6px 10px; border-radius: 6px; color: var(--ink-2); font: 550 16px/1.5 var(--sans); text-decoration: none; transition: background 180ms, color 180ms; } .ds-nav-item:hover { background: var(--hover); color: var(--ink); } .ds-nav-item.ds-active { background: var(--sel); color: var(--ink); } .ds-nav-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }"
+    },
+    {
+      "name": "Chip",
+      "kind": "chip",
+      "refersTo": "chip",
+      "description": "A small neutral tag or link.",
+      "html": "<a class=\"ds-chip\" href=\"#\">Vector fields</a>",
+      "css": ".ds-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--rule); border-radius: 6px; color: var(--ink-2); font: 14px/1.5 var(--sans); text-decoration: none; } .ds-chip:hover { background: var(--hover); color: var(--ink); } .ds-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }"
+    },
+    {
+      "name": "Sheet",
+      "kind": "card",
+      "refersTo": "sheet",
+      "description": "A surface for something being worked on.",
+      "html": "<section class=\"ds-sheet\"><h3>Your lesson is ready</h3><p>Start with the video.</p></section>",
+      "css": ".ds-sheet { max-width: 420px; padding: 28px; border-radius: 8px; background: var(--card); color: var(--ink); box-shadow: var(--shadow); font: 16px/1.5 var(--sans); } .ds-sheet h3 { margin: 0; font: 620 19px/1.25 var(--display); } .ds-sheet p { margin: 6px 0 0; color: var(--ink-2); }"
+    },
+    {
+      "name": "Answer Choice",
+      "kind": "custom",
+      "refersTo": "choice",
+      "description": "One answer to a question.",
+      "html": "<button class=\"ds-choice\"><span class=\"ds-key\">A</span><span>The field is conservative</span></button>",
+      "css": ".ds-choice { display: flex; align-items: center; gap: 14px; width: 100%; max-width: 480px; min-height: 48px; padding: 9px 14px; border: 1px solid var(--rule); border-radius: 6px; background: transparent; color: var(--ink); font: 16px/1.5 var(--sans); text-align: left; cursor: pointer; transition: border-color 180ms, background 180ms, transform .14s var(--out); } .ds-key { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border: 1px solid var(--rule); border-radius: 4px; color: var(--ink-2); font: 600 14px var(--mono); } .ds-choice:hover { border-color: var(--ink-3); background: var(--hover); } .ds-choice:active { transform: scale(.993); } .ds-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }"
+    },
+    {
+      "name": "Trace Figure",
+      "kind": "custom",
+      "description": "The large figure with one pass inked, the next in accent and the last faint.",
+      "html": "<svg class=\"ds-trace\" viewBox=\"0 0 200 200\" role=\"img\" aria-label=\"1 of 3 phases done\"><path class=\"ds-open\" d=\"M145.8 100L144 105.2Q142.2 110.4 139.4 115.4Q136.5 120.3 132.7 124.8Q128.9 129.2 124.4 132.9Q119.9 136.5 114.9 139.3Q109.9 142.1 104.7 143.7Q99.4 145.4 94.2 146Q89 146.5 84.1 145.9Q79.2 145.3 74.8 143.6Q70.4 141.8 66.8 139Q63.2 136.2 60.5 132.6Q57.9 128.9 56.3 124.5Q54.7 120.1 54.3 115.2Q53.9 110.3 54.6 105.1Q55.4 100 57.2 94.9Q59.1 89.8 62 84.9Q64.9 80.1 68.7 75.7Q72.6 71.4 77 67.8Q81.5 64.2 86.5 61.5Q91.4 58.8 96.6 57.1Q101.7 55.4 106.8 54.9Q111.9 54.4 116.7 55Q121.5 55.6 125.7 57.3Q129.9 59 133.3 61.7Q136.8 64.5 139.3 68.1Q141.8 71.7 143.2 76Q144.6 80.3 144.9 85.1Q145.2 89.9 144.3 95Q143.5 100 141.5 105Q139.5 110 136.6 114.8Q133.6 119.6 129.8 123.8Q126 128.1 121.5 131.6Q117.1 135.1 112.2 137.8Q107.3 140.4 102.2 142.1Q97.2 143.7 92.2 144.2Q87.2 144.7 82.6 144.1Q78 143.6 73.9 141.9Q69.9 140.2 66.6 137.5Q63.3 134.8 61 131.3Q58.6 127.7 57.4 123.5Q56.1 119.3 55.9 114.6Q55.8 109.9 56.7 104.9Q57.7 100 59.8 95.1Q61.8 90.2 64.8 85.5Q67.8 80.8 71.7 76.7Q75.5 72.5 79.9 69Q84.3 65.6 89.2 63Q94 60.4 98.9 58.8Q103.9 57.2 108.7 56.7Q113.6 56.2 118.1 56.7Q122.5 57.3 126.4 59Q130.3 60.6 133.5 63.3Q136.6 65.9 138.7 69.4Q140.9 72.8 142 77Q143.2 81.1 143.2 85.7Q143.2 90.3 142.1 95.2Q141.1 100 139 104.8Q136.8 109.6 133.8 114.2Q130.7 118.8 126.9 122.8Q123.1 126.9 118.7 130.3Q114.3 133.7 109.6 136.3Q104.8 138.8 100 140.4Q95.1 141.9 90.4 142.4Q85.7 142.9 81.3 142.4Q77 141.8 73.2 140.2Q69.5 138.6 66.6 136Q63.6 133.4 61.6 130Q59.6 126.6 58.6 122.5Q57.6 118.5 57.7 114Q57.8 109.5 59 104.7Q60.1 100 62.3 95.3Q64.5 90.6 67.6 86.1Q70.7 81.6 74.5 77.6Q78.3 73.6 82.7 70.3Q87 67 91.7 64.5Q96.4 62 101.1 60.5Q105.9 59 110.5 58.5Q115 58 119.2 58.5Q123.4 59.1 127 60.7Q130.6 62.3 133.4 64.8Q136.2 67.3 138 70.6Q139.9 74 140.7 77.9Q141.6 81.9 141.4 86.3Q141.2 90.7 139.9 95.4L138.6 100\"/><path class=\"ds-next\" d=\"M170.3 100L168.8 107.8Q167.3 115.7 164.1 123.1Q160.8 130.5 156.1 137.1Q151.3 143.8 145.3 149.3Q139.2 154.8 132.2 158.9Q125.1 163.1 117.5 165.6Q109.8 168.2 102 169Q94.1 169.8 86.4 168.9Q78.6 168 71.5 165.4Q64.4 162.7 58.1 158.5Q51.9 154.4 46.9 148.8Q42 143.3 38.5 136.7Q35 130.1 33.2 122.7Q31.3 115.4 31.3 107.7Q31.2 100 32.9 92.3Q34.5 84.6 37.9 77.4Q41.2 70.1 46.1 63.6Q50.9 57.1 56.9 51.7Q63 46.2 70 42.2Q77 38.1 84.5 35.6Q92.1 33.2 99.8 32.3Q107.6 31.5 115.1 32.4Q122.6 33.3 129.5 35.9Q136.4 38.5 142.4 42.6Q148.4 46.7 153.1 52.1Q157.8 57.6 161.1 64Q164.3 70.5 165.9 77.7Q167.5 84.9 167.4 92.4Q167.3 100 165.4 107.5Q163.6 115.1 160.1 122.2Q156.7 129.3 151.8 135.7Q146.9 142.1 140.9 147.4Q134.8 152.7 127.9 156.7Q120.9 160.6 113.5 163.1Q106 165.5 98.5 166.3Q90.9 167.1 83.6 166.2Q76.2 165.3 69.5 162.8Q62.9 160.3 57.1 156.3Q51.4 152.2 46.9 146.9Q42.4 141.6 39.4 135.3Q36.4 128.9 35 121.9Q33.7 114.8 34 107.4Q34.3 100 36.3 92.6Q38.3 85.2 41.8 78.3Q45.4 71.3 50.3 65Q55.2 58.8 61.3 53.6Q67.4 48.4 74.2 44.5Q81.1 40.6 88.4 38.2Q95.8 35.8 103.2 35Q110.6 34.3 117.7 35.1Q124.8 36 131.3 38.5Q137.8 40.9 143.3 44.9Q148.8 48.8 153 54Q157.2 59.2 160 65.5Q162.8 71.7 163.9 78.6Q165.1 85.5 164.6 92.7Q164.1 100 162 107.2Q159.8 114.5 156.2 121.3Q152.5 128.1 147.6 134.3Q142.6 140.4 136.6 145.5Q130.5 150.6 123.7 154.4Q116.9 158.2 109.7 160.5Q102.5 162.9 95.3 163.6Q88 164.4 81.1 163.5Q74.2 162.7 67.9 160.3Q61.7 157.8 56.4 154Q51.2 150.1 47.2 145Q43.2 139.9 40.7 133.8Q38.1 127.7 37.2 121Q36.2 114.2 36.9 107.1Q37.6 100 39.8 92.9Q42.1 85.8 45.8 79.1Q49.5 72.4 54.5 66.4Q59.5 60.5 65.5 55.5Q71.6 50.5 78.3 46.8Q85 43 92.1 40.7Q99.2 38.5 106.2 37.7Q113.3 37 120 37.8Q126.8 38.6 132.8 41Q138.8 43.4 143.8 47.2Q148.8 50.9 152.6 55.9Q156.3 60.9 158.6 66.9Q160.9 72.9 161.7 79.5Q162.5 86.1 161.6 93.1L160.8 100\"/><path class=\"ds-inked\" d=\"M193.7 100L193.3 110.4Q192.9 120.9 190.1 130.8Q187.3 140.7 182.4 149.5Q177.4 158.4 170.4 165.7Q163.5 173.1 155 178.6Q146.4 184.1 136.7 187.5Q127.1 190.9 116.7 192Q106.3 193.1 95.9 191.9Q85.4 190.6 75.3 187.1Q65.2 183.6 56 178.1Q46.9 172.5 39.1 165.1Q31.3 157.7 25.2 148.9Q19.2 140.1 15.3 130.3Q11.3 120.5 9.6 110.3Q8 100 8.6 89.8Q9.3 79.5 12.2 69.8Q15.2 60.1 20.3 51.4Q25.5 42.8 32.5 35.5Q39.5 28.3 48 22.9Q56.5 17.5 66.1 14.2Q75.7 10.9 85.9 9.8Q96.1 8.7 106.4 9.9Q116.6 11.1 126.5 14.6Q136.3 18 145.1 23.5Q154 28.9 161.5 36.2Q168.9 43.4 174.6 52Q180.3 60.7 183.9 70.3Q187.6 79.9 188.9 89.9Q190.3 100 189.4 110Q188.5 120.1 185.4 129.6Q182.2 139.1 177 147.6Q171.7 156.1 164.7 163.2Q157.6 170.3 149.1 175.6Q140.6 180.8 131.1 184.1Q121.6 187.4 111.6 188.4Q101.5 189.5 91.5 188.3Q81.5 187.1 71.9 183.7Q62.4 180.4 53.8 175Q45.3 169.7 38.1 162.6Q31 155.5 25.6 147Q20.3 138.5 17 129.1Q13.6 119.7 12.5 109.9Q11.4 100 12.6 90.2Q13.7 80.3 17.1 71Q20.4 61.7 25.8 53.4Q31.1 45 38.2 38.1Q45.3 31.2 53.8 26Q62.2 20.8 71.6 17.6Q81 14.4 90.9 13.4Q100.7 12.3 110.5 13.5Q120.4 14.7 129.6 18Q138.9 21.2 147.1 26.5Q155.4 31.8 162.2 38.7Q169 45.7 174 54Q179.1 62.2 182.1 71.5Q185.1 80.7 185.9 90.3Q186.7 100 185.4 109.6Q184 119.3 180.5 128.4Q177 137.5 171.5 145.7Q166.1 153.9 158.9 160.6Q151.8 167.4 143.4 172.5Q135 177.6 125.7 180.7Q116.4 183.8 106.8 184.8Q97.1 185.9 87.5 184.7Q77.9 183.6 69 180.3Q60 177.1 52.1 172Q44.1 166.8 37.6 160Q31.1 153.2 26.4 145.1Q21.7 137 19 128Q16.3 118.9 15.7 109.5Q15.1 100 16.7 90.6Q18.3 81.1 22 72.2Q25.6 63.3 31.2 55.3Q36.7 47.3 43.9 40.6Q51 34 59.4 29Q67.7 24 76.9 21Q86 17.9 95.5 16.9Q105 16 114.3 17.1Q123.7 18.2 132.3 21.3Q141 24.5 148.7 29.6Q156.3 34.6 162.5 41.3Q168.6 47.9 173 55.9Q177.4 63.8 179.9 72.6Q182.3 81.5 182.6 90.7L182.9 100\"/></svg>",
+      "css": ".ds-trace { width: 260px; height: 260px; overflow: visible; fill: none; stroke-linecap: round; stroke-linejoin: round; } .ds-inked { stroke: var(--ink); stroke-width: 1.15; } .ds-next { stroke: color-mix(in srgb, var(--accent) 80%, transparent); stroke-width: .62; } .ds-open { stroke: color-mix(in srgb, var(--ink) 20%, transparent); stroke-width: .71; }"
+    },
+    {
+      "name": "Waiting Row",
+      "kind": "custom",
+      "description": "A ruled row that leads somewhere.",
+      "html": "<a class=\"ds-row\" href=\"#\"><span><strong>Review cards</strong><small>Due from lessons you've started</small></span><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M5 12h14M12 5l7 7-7 7\"/></svg></a>",
+      "css": ".ds-row { display: flex; align-items: center; gap: 18px; max-width: 560px; padding: 12px 8px; border-bottom: 1px solid var(--rule); color: var(--ink); font: 16px/1.5 var(--sans); text-decoration: none; transition: background 180ms; } .ds-row span { flex: 1; display: flex; flex-direction: column; } .ds-row strong { font-weight: 600; } .ds-row small { color: var(--ink-2); font-size: 14px; } .ds-row svg { width: 18px; height: 18px; color: var(--ink-3); fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .2s var(--out); } .ds-row:hover { background: var(--hover); } .ds-row:hover svg { color: var(--ink); transform: translateX(4px); } .ds-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Lit Drafting Table",
+    "overview": "engram is a course atlas on a drafting table. The ground is petrol with a few faint contour lines and one lamp's falloff, the ink is bone, and signal orange marks the next thing to do. Each lesson is a plotted figure whose passes are inked as its phases are finished.\n\nThe interface is flat and quiet. Lists are ruled rows, not grids of cards. Sheets are used for things picked up and worked on: a step, a question, a dialog. Surfaces are neutral steps of the theme's own ground. When a lesson plays, the interface steps back.\n\nThe frontmatter holds the default theme, Atlas: dark values under their CSS names, light values with a `-light` suffix. The CSS is the source for all eight themes.",
+    "keyCharacteristics": [
+      "One accent, spent on the next action.",
+      "Hairlines and spacing before boxes.",
+      "Icons, marks and figures are drawn strokes.",
+      "Progress pictures come from real progress.",
+      "The same layout and typefaces in every theme."
+    ],
+    "rules": [
+      {
+        "name": "The Engine Boundary Rule",
+        "body": "`web/film.css`, `web/video.js`, `web/motion.js` and every `--m-*` token belong to the video engine. Don't change them to restyle the interface. `film.html` renders exports with `app.css` and `film.css` only, so a change to `app.css` can change exported videos. Interface-only styles go in `web/ui/`. Tokens defined there, such as `--rule`, don't exist in the renderer.",
+        "section": "overview"
+      },
+      {
+        "name": "The One Arrival Rule",
+        "body": "The long arrival plays once per visit. A live refresh or a theme change redraws the page in place and keeps the scroll position.",
+        "section": "overview"
+      },
+      {
+        "name": "The Visible By Default Rule",
+        "body": "Content is on the page and visible before anything animates. Animate from an offset with `settle()`; don't hide content in CSS and wait for a script to show it. Home's callouts do wait for the figure to lie flat, with a 2.6s timer that shows them regardless.",
+        "section": "overview"
+      },
+      {
+        "name": "The Finished Drawing Rule",
+        "body": "Under reduced motion, show the end state. CSS animations collapse to one instant run globally in `app.css`, but script animations don't: check `reduced()` from `web/ui/moves.js` before `element.animate` or GSAP.",
+        "section": "overview"
+      },
+      {
+        "name": "The Next Action Rule",
+        "body": "Accent means \"do this next\" or \"you are here\". It is not for headings, decoration, selected tabs, ordinary links or finished progress. Those use ink.",
+        "section": "colors"
+      },
+      {
+        "name": "The Neutral Surface Rule",
+        "body": "Interface surfaces come from `--paper`, `--paper-2`, `--card` and the ink mixes. The `-soft` colors and `--gold` belong to the lesson pictures. No accent-tinted panels, colored borders or glows.",
+        "section": "colors"
+      },
+      {
+        "name": "The Second Signal Rule",
+        "body": "Color never carries meaning alone. Right and wrong get a drawn check or strike, a status gets words, and a missed card in the run line is broken as well as red.",
+        "section": "colors"
+      },
+      {
+        "name": "The Sentence Case Rule",
+        "body": "Interface labels are sentence case with normal tracking. No uppercase eyebrows.",
+        "section": "typography"
+      },
+      {
+        "name": "The Fourteen Pixel Rule",
+        "body": "Use 14px as the floor for new interface text. Settings and the player still have older text between 11.5px and 13.5px; don't copy it.",
+        "section": "typography"
+      },
+      {
+        "name": "The Sheet Rule",
+        "body": "Use a sheet for something being worked on or floating over the page. Lists and page sections stay on the table, separated by hairlines.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Real Progress Rule",
+        "body": "Finished phases and due cards are the only things that change a trace. Don't draw one with invented state, and give it a text label unless the text beside it already says the same thing. The first-run screen's figure is the one example, labeled as a trace and not as a lesson.",
+        "section": "components"
+      }
+    ],
+    "dos": [
+      "Do keep `--accent` for the next action, the current position and focus.",
+      "Do use role variables, never a theme's hex value, in interface CSS.",
+      "Do separate lists with `--rule` and `--rule-2` hairlines.",
+      "Do draw progress from finished phases and due cards.",
+      "Do pair every color signal with a mark or words.",
+      "Do put interface styles in `web/ui/` and check a video export after changing shared styles in `app.css`.",
+      "Do guard script animation with `reduced()` and leave the finished state on the page.",
+      "Do check new work in light and dark, and run `tests/test_themes.py` after changing a palette."
+    ],
+    "donts": [
+      "Don't tint surfaces with the accent or add colored borders and glows.",
+      "Don't use accent for link hovers or other small text.",
+      "Don't turn lists into grids of equal cards.",
+      "Don't set uppercase, letterspaced labels above headings.",
+      "Don't give a theme its own interface font, radius or layout.",
+      "Don't restyle the interface through `--m-*`, `web/film.css`, `web/video.js` or `web/motion.js`.",
+      "Don't replay the long arrival on navigation or refresh.",
+      "Don't use bouncing or overshooting easing for new interface motion.",
+      "Don't mix icon sets or stroke weights, or use emoji and text glyphs as icons."
+    ]
+  }
+}

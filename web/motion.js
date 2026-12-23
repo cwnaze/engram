@@ -13,6 +13,8 @@
 import { placeLabels } from "./label-layout.js";
 import { centerText } from "./textcenter.js";
 import { ICONS } from "./icons.js";
+import { Stage3D, TYPES_3D, SETS, modelOf } from "./stage3d.js";
+import { Direction } from "./direction.js";
 
 /* global gsap */
 // The frame: 1920x1080 for a lesson video, 1080x1920 for a vertical short. One Motion is live at a
@@ -69,7 +71,7 @@ function plainTex(tex) {
     .replace(/[{}]/g, "").replace(/\\[,;:!]/g, " ");
 }
 const plainOf = (text) => String(text ?? "").replace(/\*\*([^*]+)\*\*/g, "$1");
-const color = (c) => `var(--m-${COLOR_KEYS.includes(c) ? c : "ink"})`;
+export const colorVar = (c) => `var(--m-${COLOR_KEYS.includes(c) ? c : "ink"})`;
 const tint = (c) => (c && c !== "ink" && COLOR_KEYS.includes(c) ? `var(--m-${c}-soft)` : "var(--m-card)");
 // GSAP can't interpolate var(--x) strings (it passes through black), so tweens get real colors.
 const real = (v) => {
@@ -83,6 +85,8 @@ const realAttr = (attrs) => Object.fromEntries(Object.entries(attrs).map(([k, v]
 // is moved, or the scene ends). Build-time positions stay the storyboard's, since every other action
 // reads them; only the timeline shows the detour.
 const STAGED = new Set(["node", "box", "math", "array", "code", "axes", "plot", "icon"]);
+// the camera looking straight down at the flat frame
+export const FLAT = { tilt: 0, az: 0, roll: 0, h: 0, dist: 1, lamp: 1 };
 const RIDES = new Set(["node", "box", "icon", "text", "math", "term", "array", "code", "line", "axes", "plot", "arrow"]); // offset with a staged group
 const LABEL_GAP = 20; // canvas px of clear space the label solver keeps between labels
 const STAGE_GAP = 36; // how close a staged group may come to the caption band
@@ -139,6 +143,7 @@ function texSvg(tex, size) {
 export function mathReady() {
   const wait = (p) => Promise.race([p, new Promise((r) => setTimeout(r, 4000))]);
   const fonts = document.fonts?.load ? Promise.all(["500 44px Manrope", "600 44px Manrope", "650 44px Manrope", "700 44px Manrope", "750 44px Manrope",
+    "700 44px 'National Park'", "600 44px 'Atkinson Hyperlegible Next'", "750 44px 'Atkinson Hyperlegible Next'", "600 44px 'Atkinson Hyperlegible Mono'",
     "500 44px 'JetBrains Mono'", "600 44px 'JetBrains Mono'", "400 44px KaTeX_Main", "italic 400 44px KaTeX_Main"].map((f) => document.fonts.load(f).catch(() => null))) : Promise.resolve();
   return wait(Promise.all([window.MathJax?.startup?.promise, fonts]));
 }
@@ -149,25 +154,41 @@ export function region(si) {
 
 // ---------------------------------------------------------------- expression for plots
 
-const FN_OK = /^[\d\s.+\-*/^(),a-z_]*$/i;
-const FN_NAMES = new Set(["x", "sin", "cos", "tan", "exp", "log", "sqrt", "abs", "pi", "e", "pow", "min", "max", "floor", "ceil"]);
-function compileFn(src, params) {
-  const s = String(src || "x");
-  if (!FN_OK.test(s)) return () => NaN;
-  for (const id of s.match(/[a-z_][a-z_0-9]*/gi) || []) if (!FN_NAMES.has(id) && !(id in params)) return () => NaN;
-  const body = s.replace(/\^/g, "**").replace(/\bpi\b/g, "Math.PI").replace(/\be\b/g, "Math.E")
-    .replace(/\b(sin|cos|tan|exp|log|sqrt|abs|pow|min|max|floor|ceil)\(/g, "Math.$1(");
-  try {
-    // eslint-disable-next-line no-new-func
-    const f = new Function("x", "p", `with (p) { return (${body}); }`);
-    return (x, p) => { try { return f(x, p); } catch { return NaN; } };
-  } catch { return () => NaN; }
+
+// A formula written the way a person writes it ("-x^2 + 2x", "a sin(x)"), as a function (x, params).
+// Read by hand, not handed to the browser as code: JavaScript refuses -x**2, so every downward parabola
+// used to draw nothing at all. Anything it can't read is NaN everywhere, as before.
+const FNS = { sin: Math.sin, cos: Math.cos, tan: Math.tan, asin: Math.asin, acos: Math.acos, atan: Math.atan, sinh: Math.sinh, cosh: Math.cosh, tanh: Math.tanh,
+  exp: Math.exp, ln: Math.log, log: Math.log, log2: Math.log2, log10: Math.log10, sqrt: Math.sqrt, abs: Math.abs, sign: Math.sign, pow: Math.pow, min: Math.min, max: Math.max, floor: Math.floor, ceil: Math.ceil };
+export function compileFn(src, params = {}) {
+  const text = String(src || "x").replace(/\*\*/g, "^").replace(/[−–]/g, "-").replace(/[·×]/g, "*"), bad = () => NaN;
+  const toks = text.match(/\d+\.?\d*(?:e[+-]?\d+(?![a-z]))?|\.\d+|[a-z_][a-z_0-9]*|[-+*/^(),]|\S/gi) || [];
+  let i = 0;
+  const eat = (t) => { if (toks[i] !== t) throw new Error(`expected ${t}`); i++; };
+  const sum = () => { let a = term(); while (toks[i] === "+" || toks[i] === "-") { const op = toks[i++], l = a, r = term(); a = op === "+" ? (x, p) => l(x, p) + r(x, p) : (x, p) => l(x, p) - r(x, p); } return a; };
+  const starts = () => toks[i] != null && /^[\w.(]/.test(toks[i]);
+  const term = () => { let a = unary(); for (;;) { const l = a; if (toks[i] === "*") { i++; const r = unary(); a = (x, p) => l(x, p) * r(x, p); } else if (toks[i] === "/") { i++; const r = unary(); a = (x, p) => l(x, p) / r(x, p); } else if (starts()) { const r = power(); a = (x, p) => l(x, p) * r(x, p); } else return a; } };
+  const unary = () => { if (toks[i] === "-") { i++; const a = unary(); return (x, p) => -a(x, p); } if (toks[i] === "+") { i++; return unary(); } return power(); };
+  const power = () => { const b = atom(); if (toks[i] !== "^") return b; i++; const e = unary(); return (x, p) => b(x, p) ** e(x, p); }; // right to left, and tighter than a minus in front
+  const atom = () => {
+    const t = toks[i++];
+    if (t === "(") { const a = sum(); eat(")"); return a; }
+    if (/^[\d.]/.test(t || "")) { const v = Number(t); return () => v; }
+    if (t in params) return (x, p) => p[t];
+    if (t === "x") return (x) => x;
+    if (t === "pi") return () => Math.PI;
+    if (t === "e") return () => Math.E;
+    if (Object.hasOwn(FNS, t)) { eat("("); const args = [sum()]; while (toks[i] === ",") { i++; args.push(sum()); } eat(")"); return (x, p) => FNS[t](...args.map((a) => a(x, p))); }
+    throw new Error(`can't read ${t}`);
+  };
+  try { const f = sum(); if (i < toks.length) return bad; return (x, p = {}) => f(x, p); } catch { return bad; }
 }
 
 // ---------------------------------------------------------------- the engine
 
-export class Motion {
+export class Motion extends Direction {
   constructor(host, video) {
+    super();
     this.video = video;
     this.host = host;
     ({ w: W, h: H } = frameOf(video));
@@ -220,8 +241,18 @@ export class Motion {
     this.edgesLayer = el("g", {}, this.world);
     this.objLayer = el("g", {}, this.world);
     this.fxLayer = el("g", {}, this.world);
-    this.overlay = el("g", { class: "m-overlay" }, this.svg);
-    this.cam = { x: W / 2, y: H / 2, s: 1 };
+    // titles, names and lower thirds live in their own layer, in screen space: the drawing under them can
+    // lie down in perspective (stage3d.js) without taking the words with it
+    this.hud = el("svg", { class: "motion-hud", viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "xMidYMid meet" });
+    host.append(this.hud);
+    this.scrim = el("rect", { x: -W, y: -H, width: W * 3, height: H * 3, fill: "var(--m-bg-b)", opacity: 0 }, this.hud);
+    this.names = el("g", { class: "m-names" }, this.hud);
+    this.overlay = el("g", { class: "m-overlay" }, this.hud);
+    // tilt, az(imuth), roll in degrees; h: how far above the ground it looks (px); dist: a multiplier.
+    // All zero is the flat frame, looking straight down.
+    this.cam = { x: W / 2, y: H / 2, s: 1, ...FLAT };
+    this.stage = new Stage3D(this, host);
+    if (this.stage.ok) { this.bg.style.display = "none"; this.ground.style.display = "none"; } // the 3D ground takes over
     // how far unfocused objects fade: on a dark ground 30% of a color turns to mud, so dark mode fades less
     this.dim = parseFloat(real("var(--m-dim)")) || 0.3;
     // a serif look sets its type in regular weight (the bold weights are for the sans look)
@@ -246,6 +277,8 @@ export class Motion {
   destroy() {
     gsap.ticker.remove(this._tick);
     this.measure.remove();
+    this.stage.destroy();
+    this.hud.remove();
     this.svg.remove();
   }
 
@@ -257,7 +290,8 @@ export class Motion {
   }
 
   reset() {
-    for (const layer of [this.edgesLayer, this.objLayer, this.fxLayer, this.overlay]) layer.replaceChildren();
+    for (const layer of [this.edgesLayer, this.objLayer, this.fxLayer, this.overlay, this.names]) layer.replaceChildren();
+    this.stage.reset(); this.scrim.setAttribute("opacity", 0); this.framed = null; this.set = "table";
     this.objs.clear();
     this.labels.length = 0;
     this.focused.clear(); this.focusIds = [];
@@ -267,7 +301,7 @@ export class Motion {
     this.camAimed = false;
     this.warnings = [];
     this.scene = 0;
-    Object.assign(this.cam, { x: W / 2, y: H / 2, s: 1 });
+    Object.assign(this.cam, { x: W / 2, y: H / 2, s: 1, ...FLAT });
     this.applyCam();
   }
 
@@ -286,6 +320,10 @@ export class Motion {
     return this.pos(id) || { x: gsap.getProperty(o.g, "x"), y: gsap.getProperty(o.g, "y") };
   }
 
+  home(si) { return region(si); }
+  // a formula as a function of x (and y): what a surface or a crowd's curve is drawn from
+  fnOf(src, params = {}) { const f = compileFn(src, { ...params, y: 0 }); return (x, y = 0) => f(x, { ...params, y }); }
+
   toWorld(x, y) {
     const r = region(this.scene);
     return { x: r.x + Number(x ?? W / 2), y: r.y + Number(y ?? H / 2) };
@@ -293,6 +331,10 @@ export class Motion {
 
   // Keep edges and pointers attached to whatever they connect.
   sync() {
+    this.applyCam(); // wherever a jump left the camera: its moves overlap, and the last to run isn't always the one that draws
+    this.stage.unface();
+    // text is measured flat: labels are laid out on the drawing, not on how it looks lying down
+    this.svg.style.transform = "";
     for (const o of this.objs.values()) {
       if (o.type === "edge") this._syncEdge(o);
       else if (o.type === "pointer") this._syncPointer(o);
@@ -303,6 +345,7 @@ export class Motion {
     if (view && view.a > 0) placeLabels(this.labels, {
       left: view.e, top: view.f, right: view.e + W * view.a, bottom: view.f + H * view.d,
     }, LABEL_GAP * view.a);
+    this.stage.render();
   }
 
   // A node's or box's tag goes on the side no line touches. Below is the default; when an edge or
@@ -478,6 +521,9 @@ export class Motion {
     this.labels.push({ content, layer, priority, key, dx: 0, dy: 0 });
   }
 
+  // A size (px) at which words fit in a shape this wide.
+  _fit(text, size, wide) { const w = this._textWidth(String(text ?? ""), size); return w > wide ? Math.max(24, Math.floor((size * wide) / w)) : size; }
+
   _weight(w) { return this.lightType ? (w >= 750 ? 500 : 400) : w; }
 
   _label(parent, text, size, fill = "var(--m-ink)", weight = 650, font = "var(--m-font)") {
@@ -493,7 +539,7 @@ export class Motion {
     t.replaceChildren();
     for (const p of parts) {
       const key = /^\*\*[^*]+\*\*$/.test(p);
-      el("tspan", key ? { fill: color(t.dataset.accent || "c2") } : {}, t).textContent = key ? p.slice(2, -2) : p;
+      el("tspan", key ? { fill: colorVar(t.dataset.accent || "c2") } : {}, t).textContent = key ? p.slice(2, -2) : p;
     }
   }
 
@@ -640,7 +686,7 @@ export class Motion {
     // inside it is placed and scaled onto the 24-unit grid
     const art = el("g", { class: "m-icon" }, o.inner);
     const grid = el("g", { transform: `translate(${-o.size / 2},${-o.size / 2}) scale(${k})`, fill: "none",
-      stroke: color(o.c || "ink"), "stroke-width": ICON_STROKE / k, "stroke-linecap": "round", "stroke-linejoin": "round" }, art);
+      stroke: colorVar(o.c || "ink"), "stroke-width": ICON_STROKE / k, "stroke-linecap": "round", "stroke-linejoin": "round" }, art);
     const inner = el("g", {}, grid); // what a gesture turns as a whole
     o.icon = name; o.art = art; o.artGrid = grid; o.artInner = inner;
     o.parts = ICONS[name].map(([tag, attrs]) => el(tag, { ...attrs, pathLength: 1 }, inner));
@@ -686,7 +732,7 @@ export class Motion {
     if (!this.markers.has(key)) {
       const id = `${this.arrowId}-${key}`;
       const marker = el("marker", { id, viewBox: "0 0 10 10", refX: "5", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" }, this.defs);
-      el("path", { d: "M0,0 L10,5 L0,10 z", fill: color(key) }, marker);
+      el("path", { d: "M0,0 L10,5 L0,10 z", fill: colorVar(key) }, marker);
       this.markers.set(key, id);
     }
     return this.markers.get(key);
@@ -757,6 +803,11 @@ export class Motion {
     const w = this.pos(ax.id), r = region(this.scene);
     const ox = w.x - r.x, oy = w.y - r.y, u = ax.unit;
     const out = { ...spec };
+    if (spec.type === "plot") { // a curve on these axes is drawn in their coordinates: its box is the part of them it covers
+      const [xa, xb] = ax.spec.x_range || [-4, 4], [ya, yb] = ax.spec.y_range || [-3, 3], [a, b] = spec.x_range || [xa, xb];
+      const x0 = Math.max(Number(a), xa), x1 = Math.min(Number(b), xb);
+      return { ...out, bare: true, x_range: [x0, x1], y_range: [ya, yb], w: (x1 - x0) * u, h: (yb - ya) * u, x: ox + ((x0 + x1) / 2) * u, y: oy - ((ya + yb) / 2) * u };
+    }
     for (const [kx, ky] of [["x", "y"], ["x1", "y1"], ["x2", "y2"]]) {
       if (spec[kx] != null) out[kx] = ox + Number(spec[kx]) * u;
       if (spec[ky] != null) out[ky] = oy - Number(spec[ky]) * u;
@@ -778,7 +829,9 @@ export class Motion {
     if (existing) this.objs.set(`${spec.id}~${Math.random().toString(36).slice(2, 7)}`, existing); // keep syncing the ghost
     const p = this.toWorld(spec.x, spec.y);
     const c = spec.color;
+    if (TYPES_3D.has(spec.type)) return this._create3d(spec, p);
     switch (spec.type) {
+      case "counter": return this._createCounter(spec, p);
       case "node": {
         const o = this._base(spec, p);
         o.r = spec.r || 58;
@@ -786,9 +839,9 @@ export class Motion {
         if (spec.on != null) o.r = Math.max(o.r, 14);
         // a point-sized node is a solid dot in its color; a ring that small reads as a hole
         const dot = o.dot = o.r <= 18 && !spec.label;
-        o.shape = el("circle", { r: o.r, fill: dot ? color(c || "ink") : tint(c), stroke: color(c || "ink"), "stroke-width": dot ? 0 : 5, pathLength: 1 }, o.inner);
+        o.shape = el("circle", { r: o.r, fill: dot ? colorVar(c || "ink") : tint(c), stroke: colorVar(c || "ink"), "stroke-width": dot ? 0 : 5, pathLength: 1 }, o.inner);
         this._halo(o, "circle");
-        o.text = this._label(o.inner, spec.label, Math.round(o.r * 0.8));
+        o.text = this._label(o.inner, spec.label, this._fit(spec.label, Math.round(o.r * 0.8), o.r * 1.72));
         this._trackLabel(o.text, 0);
         this._tag(o, spec.tag);
         return [o];
@@ -796,9 +849,9 @@ export class Motion {
       case "box": {
         const o = this._base(spec, p);
         o.w = spec.w || 170; o.h = spec.h || 120;
-        o.shape = el("rect", { x: -o.w / 2, y: -o.h / 2, width: o.w, height: o.h, rx: 18, fill: tint(c), stroke: color(c || "ink"), "stroke-width": 5, pathLength: 1 }, o.inner);
+        o.shape = el("rect", { x: -o.w / 2, y: -o.h / 2, width: o.w, height: o.h, rx: 18, fill: tint(c), stroke: colorVar(c || "ink"), "stroke-width": 5, pathLength: 1 }, o.inner);
         this._halo(o, "rect");
-        o.text = this._label(o.inner, spec.label, Math.min(TEXT.M, o.h * 0.5));
+        o.text = this._label(o.inner, spec.label, this._fit(spec.label, Math.min(TEXT.M, o.h * 0.5), o.w - 26));
         this._trackLabel(o.text, 0);
         this._tag(o, spec.tag);
         return [o];
@@ -837,14 +890,14 @@ export class Motion {
         const widths = words.map((w) => this._textWidth(w, size, spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)"));
         const space = size * 0.3, total = widths.reduce((a, b) => a + b, 0) + space * (words.length - 1);
         words.forEach((w, i) => {
-          const t = this._free(this._label(group, w, size, color(marked[i].key ? spec.accent || "c2" : c || "ink"), spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)"));
+          const t = this._free(this._label(group, w, size, colorVar(marked[i].key ? spec.accent || "c2" : c || "ink"), spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)"));
           if (spec.accent) t.dataset.accent = spec.accent;
           t.setAttribute("x", -total / 2 + cursor + widths[i] / 2);
           cursor += widths[i] + space;
           o.words.push(t);
         });
         // an empty text (an array's empty slot) still has its element, for the value written into it later
-        if (!o.words.length) o.words.push(this._free(this._label(group, "", size, color(c || "ink"), spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)")));
+        if (!o.words.length) o.words.push(this._free(this._label(group, "", size, colorVar(c || "ink"), spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)")));
         this._trackLabel(group, 1);
         o.w = total + 30; o.h = size * 1.3;
         o.font = [size, spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)"];
@@ -857,7 +910,7 @@ export class Motion {
         const o = this._base(spec, p);
         const size = TEXT[spec.size] || TEXT.S;
         const plain = plainOf(spec.text);
-        const t = this._free(centerText(el("text", { "text-anchor": "middle", fill: color(c || "muted"),
+        const t = this._free(centerText(el("text", { "text-anchor": "middle", fill: colorVar(c || "muted"),
           style: `font: italic ${this._weight(500)} ${size}px var(--m-font)` }, o.inner), size));
         t.dataset.accent = spec.accent || "c2";
         this._rich(t, spec.text);
@@ -917,7 +970,7 @@ export class Motion {
       }
       case "edge": {
         const g = el("g", { class: "m-edge", "data-id": spec.id }, this.edgesLayer);
-        const path = el("path", { fill: "none", stroke: color(c || "muted"), "stroke-width": 5, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0, "marker-end": spec.directed ? `url(#${this._marker(c || "muted")})` : null }, g);
+        const path = el("path", { fill: "none", stroke: colorVar(c || "muted"), "stroke-width": 5, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0, "marker-end": spec.directed ? `url(#${this._marker(c || "muted")})` : null }, g);
         const o = { id: spec.id, type: "edge", spec, g, inner: g, path, from: spec.from, to: spec.to, directed: spec.directed, bend: spec.bend || 0, scene: this.scene };
         if (spec.label != null && spec.label !== "") o.label = this._free(this._label(g, spec.label, TEXT.S * 0.85, "var(--m-muted)", 700));
         if (o.label) { this._trackLabel(o.label, 2); gsap.set(o.label, { opacity: 0 }); }
@@ -927,12 +980,26 @@ export class Motion {
       }
       case "arrow": {
         const a = this.toWorld(spec.x1, spec.y1), b = this.toWorld(spec.x2, spec.y2);
+        if (this.stage.ok && spec.on == null && (this._tilt() > 20 || this.stage.groundAt(a.x, a.y) != null)) return this._create3d({ ...spec, type: "vector3", on: undefined, along: [b.x - a.x, b.y - a.y] }, a); // on a hill, or lying on the ground in front of us
         const g = el("g", { class: "m-edge", "data-id": spec.id }, this.edgesLayer);
-        const len = Math.hypot(b.x - a.x, b.y - a.y) || 1, cut = Math.min(HALF_HEAD * 6, len / 2);
-        const stem = { x: b.x - ((b.x - a.x) / len) * cut, y: b.y - ((b.y - a.y) / len) * cut };
-        const path = el("path", { d: `M${a.x},${a.y} L${stem.x},${stem.y}`, fill: "none", stroke: color(c || "ink"), "stroke-width": 6, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0, "marker-end": `url(#${this._marker(c || "ink")})` }, g);
-        const o = { id: spec.id, type: "arrow", spec, g, inner: g, path, scene: this.scene, a, b };
+        const line = (dx, dy) => { const len = Math.hypot(dx, dy) || 1, cut = Math.min(HALF_HEAD * 6, len / 2); return `M${a.x},${a.y} L${a.x + dx - (dx / len) * cut},${a.y + dy - (dy / len) * cut}`; };
+        const path = el("path", { d: line(b.x - a.x, b.y - a.y), fill: "none", stroke: colorVar(c || "ink"), "stroke-width": 6, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0, "marker-end": `url(#${this._marker(c || "ink")})` }, g);
+        const o = { id: spec.id, type: "arrow", spec, g, inner: g, path, scene: this.scene, a, b, tail: a };
+        o.draw = (dx, dy) => { path.setAttribute("d", line(dx, dy)); o.lay?.(dx, dy); }; // its tip somewhere else (aim)
         if (Math.hypot(b.x - a.x, b.y - a.y) > Math.hypot(W, H)) g.style.visibility = "hidden"; // same rule as edges
+        if (spec.label) { // its name beside its middle: under a flat one, outside a rising one
+          const started = [...this.objs.values()].some((q) => q.type === "arrow" && !q.removed && q.scene === this.scene && Math.hypot(q.b.x - a.x, q.b.y - a.y) < 20); // the second leg of a path: outside the corner
+          const half = this._textWidth(String(spec.label), TEXT.S, 650) / 2, l = this._free(this._label(g, String(spec.label), TEXT.S, colorVar(c || "ink"), 650));
+          o.lay = (dx, dy) => {
+          const flat = Math.abs(dy) < Math.abs(dx) * 0.25, up = Math.abs(dx) < Math.abs(dy) * 0.25, n = Math.hypot(dx, dy) || 1;
+          let nx = dy / n, ny = -dx / n; // square to it: below a flat one, above a slanted one, left of an upright one (right for a second leg)
+          if (flat ? ny < 0 : up ? (nx > 0) !== started : ny > 0) { nx = -nx; ny = -ny; }
+          const off = Math.abs(nx) * half + Math.abs(ny) * TEXT.S * 0.5 + (flat ? 40 : 24);
+          l.setAttribute("x", a.x + dx / 2 + nx * off); l.setAttribute("y", a.y + dy / 2 + ny * off);
+          };
+          o.lay(b.x - a.x, b.y - a.y);
+          l.setAttribute("opacity", 0); o.text = l; this._trackLabel(l, 2);
+        }
         this.objs.set(spec.id, o);
         return [o];
       }
@@ -940,8 +1007,8 @@ export class Motion {
         const g = el("g", { class: "m-obj m-pointer", "data-id": spec.id }, this.objLayer);
         const inner = el("g", { class: "m-inner" }, g);
         const up = spec.side !== "bottom";
-        const arrow = el("path", { d: up ? "M-16,-6 L16,-6 L0,14 z" : "M-16,6 L16,6 L0,-14 z", fill: color(c || "c2") }, inner);
-        const t = this._free(this._label(inner, spec.label || spec.id, TEXT.S * 0.85, color(c || "c2"), 750));
+        const arrow = el("path", { d: up ? "M-16,-6 L16,-6 L0,14 z" : "M-16,6 L16,6 L0,-14 z", fill: colorVar(c || "c2") }, inner);
+        const t = this._free(this._label(inner, spec.label || spec.id, TEXT.S * 0.85, colorVar(c || "c2"), 750));
         this._trackLabel(t, 2);
         t.setAttribute("y", up ? -34 : 34);
         gsap.set(inner, { scale: 0, opacity: 0, transformOrigin: "50% 50%" });
@@ -956,7 +1023,8 @@ export class Motion {
         const o = this._base(spec, p);
         const u = o.unit = Number(spec.unit) || 90;
         const [xa, xb] = spec.x_range || [-4, 4], [ya, yb] = spec.y_range || [-3, 3];
-        const step = Number(spec.step) || 1, g = o.inner, muted = color("muted");
+        const nice = (v) => { const p = 10 ** Math.floor(Math.log10(v)); return [1, 2, 5, 10].map((k) => k * p).find((k) => k >= v - 1e-9); };
+        const step = Number(spec.step) || (u < 60 ? nice(74 / u) : 1), g = o.inner, muted = colorVar("muted");
         const ticks = (a, b) => { const out = []; for (let t = Math.ceil(a / step) * step; t <= b + 1e-9; t += step) if (Math.abs(t) > 1e-9) out.push(+t.toFixed(6)); return out; };
         const every = (n) => (n > 10 ? 2 : 1);
         if (spec.grid !== false) {
@@ -965,7 +1033,7 @@ export class Motion {
         }
         el("line", { x1: xa * u, y1: 0, x2: xb * u + 27 - HALF_HEAD * 4, y2: 0, stroke: muted, "stroke-width": 4, "marker-end": `url(#${this._marker("muted")})` }, g);
         el("line", { x1: 0, y1: -ya * u, x2: 0, y2: -yb * u - 27 + HALF_HEAD * 4, stroke: muted, "stroke-width": 4, "marker-end": `url(#${this._marker("muted")})` }, g);
-        const tx = ticks(xa, xb), ty = ticks(ya, yb), size = Math.round(TEXT.S * 0.72);
+        const tx = ticks(xa, xb), ty = ticks(ya, yb), size = Math.round(TEXT.S * 0.84);
         tx.forEach((t, k) => {
           el("line", { x1: t * u, y1: -8, x2: t * u, y2: 8, stroke: muted, "stroke-width": 3 }, g);
           if (k % every(tx.length) === 0) { const l = this._free(this._label(g, String(t), size, muted, 600)); l.setAttribute("x", t * u); l.setAttribute("y", 34); }
@@ -975,8 +1043,8 @@ export class Motion {
           if (k % every(ty.length) === 0) { const l = this._free(this._label(g, String(t), size, muted, 600)); l.setAttribute("x", -30); l.setAttribute("y", -t * u); l.setAttribute("text-anchor", "end"); }
         });
         const [lx, ly] = spec.labels || ["x₁", "x₂"];
-        const xl = this._free(this._label(g, lx, TEXT.S, color("ink"), 700)); xl.setAttribute("x", xb * u + 62); xl.setAttribute("y", 0);
-        const yl = this._free(this._label(g, ly, TEXT.S, color("ink"), 700)); yl.setAttribute("x", 0); yl.setAttribute("y", -yb * u - 58);
+        const xl = this._free(this._label(g, lx, TEXT.S, colorVar("ink"), 700)); xl.setAttribute("x", xb * u + 62); xl.setAttribute("y", 0);
+        const yl = this._free(this._label(g, ly, TEXT.S, colorVar("ink"), 700)); yl.setAttribute("x", 0); yl.setAttribute("y", -yb * u - 58);
         for (const label of g.querySelectorAll("text")) this._trackLabel(label, 2);
         // where its own axis names sit (storyboard coordinates), so a storyboard label that names the
         // same axis beside it ("x: across") can take its place (see _dedupeAxisLabels)
@@ -996,12 +1064,14 @@ export class Motion {
         o.map = (x, y) => [(-o.w / 2) + ((x - x0) / (x1 - x0)) * o.w, (o.h / 2) - ((y - y0) / (y1 - y0)) * o.h];
         const [ax0, ay] = o.map(x0, Math.min(Math.max(0, y0), y1)), [ax1] = o.map(x1, 0);
         const [axx, ay0] = o.map(Math.min(Math.max(0, x0), x1), y0), [, ay1] = o.map(0, y1);
-        el("line", { x1: ax0, y1: ay, x2: ax1, y2: ay, stroke: "var(--m-muted)", "stroke-width": 4 }, o.inner);
-        el("line", { x1: axx, y1: ay0, x2: axx, y2: ay1, stroke: "var(--m-muted)", "stroke-width": 4 }, o.inner);
+        if (!spec.bare) { // (on axes, it has theirs)
+          el("line", { x1: ax0, y1: ay, x2: ax1, y2: ay, stroke: "var(--m-muted)", "stroke-width": 4 }, o.inner);
+          el("line", { x1: axx, y1: ay0, x2: axx, y2: ay1, stroke: "var(--m-muted)", "stroke-width": 4 }, o.inner);
+        }
         // past the top or bottom of the chart the curve runs on along the edge, dashed, thin, and
         // gray: drawn solid in the curve's color it read as part of the curve (n² seemed to go flat)
         o.over = el("path", { fill: "none", stroke: "var(--m-muted)", "stroke-width": 4, "stroke-dasharray": "14 12", "stroke-linecap": "round", opacity: 0.6 }, o.inner);
-        o.curve = el("path", { fill: "none", stroke: color(c || "c1"), "stroke-width": 7, "stroke-linecap": "round", "stroke-linejoin": "round" }, o.inner);
+        o.curve = el("path", { fill: "none", stroke: colorVar(c || "c1"), "stroke-width": 7, "stroke-linecap": "round", "stroke-linejoin": "round" }, o.inner);
         this._halo(o, "rect");
         this._drawPlot(o);
         return [o];
@@ -1094,7 +1164,7 @@ export class Motion {
         const m = texSvg(t.tex, o.size);
         if (m) {
           term.svg = m.svg;
-          m.svg.style.color = color(t.color || "ink");
+          m.svg.style.color = colorVar(t.color || "ink");
           term.inner.append(m.svg);
           this._trackLabel(term.inner, 1, o);
           term.size = o.size;
@@ -1107,7 +1177,7 @@ export class Motion {
         const fo = el("foreignObject", { x: -sizes[i].w / 2 - 10, y: -sizes[i].h / 2 - 6, width: sizes[i].w + 20, height: sizes[i].h + 12 }, term.inner);
         const div = document.createElement("div");
         div.className = "m-math";
-        div.style.cssText = `font-size:${o.size}px; color:${color(t.color || "ink")}; text-align:center; line-height:${sizes[i].h + 12}px`;
+        div.style.cssText = `font-size:${o.size}px; color:${colorVar(t.color || "ink")}; text-align:center; line-height:${sizes[i].h + 12}px`;
         if (window.katex) { try { window.katex.render(t.tex, div, { throwOnError: false }); } catch { div.textContent = t.tex; } }
         else div.textContent = t.tex;
         fo.append(div);
@@ -1190,10 +1260,13 @@ export class Motion {
       const at = value ? (this.objs.get(`${value[1]}[${value[2]}]`)?.enterAt ?? next) : next;
       o.enterAt = at;
       if (!value) next = at + (stepped ? STEP : STAGGER);
+      if (o.three) { next = Math.max(next, this._enter3d(tl, o, at, objs)); continue; }
+      if (o.type === "counter") { this._enterCounter(tl, o, at); continue; }
       if (o.type === "edge" || o.type === "arrow") {
         // the arrowhead is a marker, which the dash doesn't hide: the path stays invisible until it draws
         tl.fromTo(o.path, { opacity: 0 }, { opacity: 1, duration: FR, immediateRender: false }, at + STAGGER);
         tl.fromTo(o.path, { attr: { "stroke-dashoffset": 1 } }, { attr: { "stroke-dashoffset": 0 }, duration: DUR.standard, ease: "power2.out", immediateRender: false }, at + STAGGER);
+        if (o.type === "arrow" && o.text) tl.fromTo(o.text, { opacity: 0 }, { opacity: 1, duration: DUR.small, immediateRender: false }, at + DUR.standard * 0.6);
         if (o.label) tl.fromTo(o.label, { opacity: 0 }, { opacity: 1, duration: DUR.small, immediateRender: false }, at + DUR.standard * 0.6);
       } else if (o.type === "icon") {
         // drawn, not popped: the lines trace themselves on as it settles, then it does what it is
@@ -1343,7 +1416,7 @@ export class Motion {
     }
     const group = o.words[0].parentNode, words = [];
     marked.forEach((m, j) => {
-      const fill = color(m.key ? o.spec?.accent || "c2" : o.spec?.color || "ink");
+      const fill = colorVar(m.key ? o.spec?.accent || "c2" : o.spec?.color || "ink");
       let w = keep.get(j);
       if (w) {
         tl.to(w, { attr: { x: xs[j] }, duration: d, ease: EASE.move }, t);
@@ -1375,6 +1448,7 @@ export class Motion {
       parts: live(o.members), c: o.c,
       set: (x, y, lx, ly) => { o.c = { x, y }; o.spec = { ...o.spec, x: lx, y: ly }; },
     };
+    if (o.type === "row3") return { parts: [o, ...live(o.slots)], c: o.c, set: (x, y) => { o.c = { x, y }; } };
     if (o.type === "array") return { parts: [o, ...live(o.slots), ...live(o.vals)], c: o.c, set: (x, y) => { o.c = { x, y }; } };
     if (o.type === "math") return { parts: [o, ...o.terms.values()], c: o.c, set: (x, y) => { o.c = { x, y }; } };
     if (o.type === "code") return { parts: [o, ...live(o.lines || [])], c: o.c, set: (x, y) => { o.c = { x, y }; } };
@@ -1396,6 +1470,7 @@ export class Motion {
     const glowing = new Set(); // quiet but glowing: an equation glows in its terms' shapes (its own group is empty)
     for (const id of ids || []) for (const o of this._resolve(id)) {
       targets.add(o);
+      if (o.type === "row3") o.slots.forEach((s) => targets.add(this.objs.get(s)));
       if (o.type === "array") o.slots.concat(o.vals).forEach((s) => targets.add(this.objs.get(s)));
       if (o.type === "math") { quiet.add(o); o.terms.forEach((m) => { targets.add(m); quiet.add(m); glowing.add(m); }); }
       if (o.type === "edge") { targets.add(this.objs.get(o.from)); targets.add(this.objs.get(o.to)); }
@@ -1408,7 +1483,7 @@ export class Motion {
       if (m) { const arr = this.objs.get(m[1]); const v = arr?.vals?.[Number(m[2])]; if (v) targets.add(this.objs.get(v)); }
     }
     for (const o of this.objs.values()) {
-      if (!o.g || o.type === "treeref" || o.type === "array" || o.removed) continue;
+      if (!o.g || o.type === "treeref" || o.type === "array" || o.type === "row3" || o.removed) continue;
       // the caption is the words on screen for what's being said: never dimmed, or the viewer
       // loses it for as long as something else is in focus
       if (o.type === "caption") { tl.to(o.g, { opacity: 1, duration: 9 * FR, ease: "power2.out" }, t); continue; }
@@ -1496,7 +1571,7 @@ export class Motion {
   }
 
   _traceLine(tl, o, c, t) {
-    const mark = el("path", { fill: "none", stroke: real(color(c)), "stroke-width": 11, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0 }, this.fxLayer);
+    const mark = el("path", { fill: "none", stroke: real(colorVar(c)), "stroke-width": 11, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0 }, this.fxLayer);
     tl.call(() => { // read the line where it stands now (an edge follows its nodes, an arrow may have moved)
       mark.setAttribute("d", o.path.getAttribute("d") || "");
       const dx = gsap.getProperty(o.g, "x") || 0, dy = gsap.getProperty(o.g, "y") || 0;
@@ -1510,7 +1585,7 @@ export class Motion {
     const mark = o.type === "node"
       ? el("circle", { r: o.r + pad })
       : el("rect", { x: -o.w / 2 - pad, y: -o.h / 2 - pad, width: o.w + 2 * pad, height: o.h + 2 * pad, rx: 18 + pad });
-    for (const [k, v] of Object.entries({ fill: "none", stroke: real(color(c)), "stroke-width": o.dot ? 4 : 6, pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0 })) mark.setAttribute(k, v);
+    for (const [k, v] of Object.entries({ fill: "none", stroke: real(colorVar(c)), "stroke-width": o.dot ? 4 : 6, pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0 })) mark.setAttribute(k, v);
     this.fxLayer.appendChild(mark);
     tl.call(() => {
       const p = this.pos(o.id);
@@ -1548,7 +1623,7 @@ export class Motion {
   _underline(tl, o, c, t) {
     // a round-capped stroke drawn on like a pen (stretching a rounded bar from nothing squashed its
     // ends while it grew, and read as a jitter)
-    const bar = el("line", { stroke: real(color(c)), "stroke-width": 7, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0 }, this.fxLayer);
+    const bar = el("line", { stroke: real(colorVar(c)), "stroke-width": 7, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0 }, this.fxLayer);
     tl.call(() => {
       // measured at rest: the payoff's lift is under way when this runs (and at another point of it
       // on a seek back), so the bar came out a few percent too wide, and in a new place every time
@@ -1683,6 +1758,9 @@ export class Motion {
   // A new add: things that take up space clear the stage and enter at its center; small additions
   // (a label, an arrow, something placed on staged axes) ride along with the staged group they sit by.
   _stageAdd(tl, made, t) {
+    // the camera frames what's there (direction.js), so things stay where the storyboard put them:
+    // centering a group by moving it, then moving it back as the next piece came, was a jump each time
+    if (this.stage.ok) return t;
     const own = made.filter((o) => o.g && RIDES.has(o.type));
     // text is a new element of its own unless it sits by something already on screen (then it's
     // that thing's label, and stays with it)
@@ -1825,11 +1903,11 @@ export class Motion {
   // color, lines and arrows their stroke and arrowhead, text and math their ink. Composites recolor
   // every part. Returns false when there's nothing on it to color.
   _recolor(tl, o, c, t) {
-    const stroke = real(color(c));
+    const stroke = real(colorVar(c));
     if (o.type === "array") { let any = false; for (const id of [...o.slots, ...o.vals]) { const m = this.objs.get(id); if (m && !m.removed) any = this._recolor(tl, m, c, t) || any; } return any; }
     if (o.type === "math") { let any = false; for (const m of o.terms.values()) any = this._recolor(tl, m, c, t) || any; return any; }
     if (o.type === "term") {
-      tl.call(() => { if (o.svg) o.svg.style.color = color(c); if (o.div) o.div.style.color = color(c); }, null, t);
+      tl.call(() => { if (o.svg) o.svg.style.color = colorVar(c); if (o.div) o.div.style.color = colorVar(c); }, null, t);
       this._pulse(tl, o, t, 1.06);
       return true;
     }
@@ -1846,8 +1924,8 @@ export class Motion {
       return true;
     }
     if (o.shape) {
-      const fill = o.dot ? color(c) : tint(c); // a dot is its color; a card gets the soft tint
-      tl.fromTo(o.shape, { attr: realAttr({ fill: o.shape.getAttribute("fill"), stroke: o.shape.getAttribute("stroke") }) }, { attr: realAttr({ fill, stroke: color(c) }), duration: DUR.standard, ease: "power2.out", immediateRender: false }, t);
+      const fill = o.dot ? colorVar(c) : tint(c); // a dot is its color; a card gets the soft tint
+      tl.fromTo(o.shape, { attr: realAttr({ fill: o.shape.getAttribute("fill"), stroke: o.shape.getAttribute("stroke") }) }, { attr: realAttr({ fill, stroke: colorVar(c) }), duration: DUR.standard, ease: "power2.out", immediateRender: false }, t);
       o.shape.dataset.fill = fill;
       return true;
     }
@@ -1879,6 +1957,13 @@ export class Motion {
       this._into.set(add, e.id); intoFrom.add(e);
     }
     this._intoExits = intoFrom;
+    // a scene opens on its picture: what the first cue brings is there as the camera lands, not a
+    // second later on empty ground
+    if (![...this.objs.values()].some((o) => o.scene === this.scene && !o.removed)) {
+      const acts = beat.actions || [], k = acts.findIndex((a) => a.do === "add");
+      const first = k >= 0 ? times[k] : NaN;
+      if (Number.isFinite(first) && first > 0.1 && first < 6) { times = [...times]; for (let i = 0; i < times.length; i++) if (times[i] <= first + 0.01) times[i] = 0.05; }
+    }
     (beat.actions || []).forEach((a, i) => {
       t = Number.isFinite(times[i]) ? offset + times[i] : t;
       this._beat.at = a.at ? atIndex(this._beat.words, a.at) : -1;
@@ -1898,7 +1983,8 @@ export class Motion {
         this._quiet.add(a);
       }
       // what it acts on (an added arrow draws, a shape lands, a label appears), so its sound can differ
-      const kind = this._kind || a.obj?.type || a.objs?.[0]?.type || this.objs.get(a.id)?.type || "";
+      const made = a.obj || a.objs?.[0]; // (a solid thing sounds like what it is, as its picture does)
+      const kind = this._kind || (a.do === "add" && made?.type === "prop" && made.model ? `icon:${made.model}` : "") || a.obj?.type || a.objs?.[0]?.type || this.objs.get(a.id)?.type || "";
       // an add whose text appears as it's spoken makes its own sounds, one per phrase (_revealSpoken)
       const quiet = this._quiet.has(a);
       // a sound on the action's moment (live playback sets this.sfx; seeking and the filmstrip don't)
@@ -1909,18 +1995,22 @@ export class Motion {
       end = Math.max(end, done);
       t = Math.max(t, done - (done - t) * 0.3); // the next unanchored move starts before this one finishes
     });
+    this._frameUp(tl, beat, times, offset);
     return { payoff, end };
   }
 
   act(tl, a, t) {
     const size = DUR[a.size] || DUR.standard;
+    const directed = this.direct(tl, a, t); // shots, light and the 3D things' own actions (direction.js)
+    if (directed != null) return directed;
     switch (a.do) {
       case "add": {
         const specs = (a.objs || (a.obj ? [a.obj] : [])).map((s) => ({ ...s }));
         const t0 = t;
-        t = this._extendRow(tl, specs, t);
+        if (!this.stage.ok) t = this._extendRow(tl, specs, t); // (the camera keeps a growing row balanced)
         const extended = t !== t0;
         const made = specs.flatMap((s) => this.create(s));
+        this._standUp(tl, made, t);
         // a picture brings its own sound (a clock ticks, a coin drops): "icon:<name>" (sfx.py ICON_SOUNDS)
         const pic = made.find((o) => o.type === "icon");
         if (pic) this._kind = `icon:${pic.icon}`;
@@ -1947,6 +2037,11 @@ export class Motion {
         const group = this._group(a.id);
         const p = this.toWorld(a.x, a.y);
         const from = group?.c || this.pos(this._resolve(a.id)[0]?.id);
+        for (const s of this.objs.values()) { // put into a slot: what the slot showed (its number) makes way
+          const m = !s.removed && s.type === "box" && s.scene === this.scene && /^(.*)\[(\d+)\]$/.exec(s.id), at = m && this._home(s);
+          if (!at || Math.hypot((at.x0 + at.x1) / 2 - p.x, (at.y0 + at.y1 - (s.tagEl ? 56 : 0)) / 2 - p.y) > 24 || String(a.id).startsWith(m[1])) continue;
+          const v = this.objs.get(`${m[1]}#${m[2]}`); if (v && !v.removed) tl.to(v.inner, { opacity: 0, duration: DUR.small }, t + DUR.standard * 0.5);
+        }
         if (from) this._glide = this._direction(p.y - from.y, p.x - from.x);
         // brought over from another scene's part of the canvas: it appears where it's going (flying
         // across the whole world swept it in from the edge of the frame)
@@ -1975,6 +2070,11 @@ export class Motion {
         }
         const o = this._resolve(a.id)[0];
         if (!o) { this._warn(a, "nothing by that id is on screen"); return t; }
+        if (o.type === "arrow") { // drawn where it is, so it's slid by how far its tail goes
+          const dx = p.x - o.a.x, dy = p.y - o.a.y; o.a = { x: p.x, y: p.y }; o.b = { x: o.b.x + dx, y: o.b.y + dy };
+          tl.to(o.g, { x: p.x - o.tail.x, y: p.y - o.tail.y, duration: size, ease: EASE.move }, t);
+          return t + size;
+        }
         o.home = { x: p.x, y: p.y }; // where it stands after the move, for layout checks
         return this._arcMove(tl, o, p.x, p.y, t, size, a.arc ?? 0.22);
       }
@@ -2032,6 +2132,10 @@ export class Motion {
         const wn = Number(was), nn = Number(now);
         if (Number.isFinite(wn) && Number.isFinite(nn) && was !== "" && wn !== nn) this._glide = nn > wn ? PITCH.up : PITCH.down;
         v.value = a.value;
+        { // a longer word than the row was made for ("deleted") is set smaller, not across its neighbors
+          const px = this._fit(plainOf(a.value), arr.valuePx || TEXT.M, (arr.cell || 124) - 24), texts = [...v.g.querySelectorAll("text")];
+          tl.call(() => texts.forEach((n) => { n.style.fontSize = `${px}px`; }), null, t + (was === "" ? 0 : 0.12));
+        }
         if (was === "") return this._dropValue(tl, v, String(a.value), t) + DUR.standard; // written into an empty slot: it drops in
         this._squashLabel(tl, v.words[0], String(a.value), t, Number.isFinite(wn) && Number.isFinite(nn) && nn < wn ? -1 : 1);
         this._pulse(tl, this.objs.get(arr.slots[i]), t, 1.12);
@@ -2136,7 +2240,7 @@ export class Motion {
           if (!o.band) { o.band = el("rect", { x: -o.w / 2, y: -o.h / 2, width: o.w, height: o.h, rx: 8, opacity: 0 }, o.inner); o.inner.prepend(o.band); }
           if (a.color === "ink" || a.color === "muted") tl.to(o.band, { opacity: 0, duration: DUR.small }, t);
           else {
-            tl.set(o.band, { attr: { fill: real(color(a.color)) } }, t);
+            tl.set(o.band, { attr: { fill: real(colorVar(a.color)) } }, t);
             tl.fromTo(o.band, { attr: { width: 0 }, opacity: 0.38 }, { attr: { width: o.w }, opacity: 0.38, duration: DUR.standard, ease: "power3.out", immediateRender: false }, t);
           }
         }
@@ -2185,6 +2289,7 @@ export class Motion {
         if (a.reset || a.scene != null) {
           // "scene" is the 1-based scene number, as storyboards count them
           const r = region(a.scene != null ? Math.max(0, Number(a.scene) - 1) : this.scene);
+          this.framed = null;
           return this._camTo(tl, r.x + W / 2, r.y + H / 2, 1, t, a.scene != null ? DUR.big : DUR.big * 0.8);
         }
         const ids = a.focus || a.ids || [];
@@ -2223,12 +2328,12 @@ export class Motion {
           tl.call(() => {
             if (term.svg) {
               const m = texSvg(tex, term.size);
-              if (m) { m.svg.style.color = r.color ? color(r.color) : term.svg.style.color; term.svg.replaceWith(m.svg); term.svg = m.svg; }
+              if (m) { m.svg.style.color = r.color ? colorVar(r.color) : term.svg.style.color; term.svg.replaceWith(m.svg); term.svg = m.svg; }
               return;
             }
             if (window.katex) { try { window.katex.render(tex, term.div, { throwOnError: false }); } catch { term.div.textContent = tex; } }
             else term.div.textContent = tex;
-            if (r.color) term.div.style.color = color(r.color);
+            if (r.color) term.div.style.color = colorVar(r.color);
             term.fo.setAttribute("x", -size.w / 2 - 10); term.fo.setAttribute("y", -size.h / 2 - 6);
             term.fo.setAttribute("width", size.w + 20); term.fo.setAttribute("height", size.h + 12);
             term.div.style.lineHeight = `${size.h + 12}px`;
@@ -2241,7 +2346,14 @@ export class Motion {
       case "param": {
         const o = this.objs.get(a.id);
         if (!o || o.type !== "plot") { this._warn(a, o ? `a ${o.type} isn't a plot` : "nothing by that id is on screen"); return t; }
-        tl.to(o.params, { ...a.params, duration: a.duration || DUR.big * 1.4, ease: "power2.inOut", onUpdate: () => this._drawPlot(o) }, t);
+        const { fn: next, ...params } = a.params || {}, dur = a.duration || DUR.big * 1.4;
+        if (next) { // another formula: every point of the curve slides to where the new one puts it
+          const from = o.fnLast || o.fn, to = o.fnLast = compileFn(next, o.params), b = { k: 0 };
+          const mix = (x, p) => { const u = from(x, p), v = to(x, p); return b.k <= 0 || !Number.isFinite(v) ? u : b.k >= 1 || !Number.isFinite(u) ? v : u + (v - u) * b.k; };
+          tl.to(b, { k: 1, duration: dur, ease: "power2.inOut", onUpdate: () => { o.fn = mix; this._drawPlot(o); } }, t);
+          if (!Object.keys(params).length) return t + dur;
+        }
+        tl.to(o.params, { ...params, duration: a.duration || DUR.big * 1.4, ease: "power2.inOut", onUpdate: () => this._drawPlot(o) }, t);
         return t + (a.duration || DUR.big * 1.4);
       }
       case "relayout": {
@@ -2311,8 +2423,8 @@ export class Motion {
         t = Math.max(t, landed - 9 * FR); // an entrance eases out: by here it has visibly settled
         tl.to(o.inner, { scale: 1.06, duration: 0.28, ease: "sine.out", transformOrigin: "50% 50%" }, t);
         tl.to(o.inner, { scale: 1, duration: 0.5, ease: "sine.inOut" }, t + 0.28);
-        if (o.shape) tl.to(o.shape, { attr: { fill: real(o.dot ? color(pc) : `var(--m-${pc}-soft)`) }, duration: 0.35, ease: "power2.out" }, t);
-        if (o.type === "icon") { o.c = pc; tl.to(o.artGrid, { attr: { stroke: real(color(pc)) }, duration: 0.35, ease: "power2.out" }, t); this._gesture(tl, o, t); }
+        if (o.shape) tl.to(o.shape, { attr: { fill: real(o.dot ? colorVar(pc) : `var(--m-${pc}-soft)`) }, duration: 0.35, ease: "power2.out" }, t);
+        if (o.type === "icon") { o.c = pc; tl.to(o.artGrid, { attr: { stroke: real(colorVar(pc)) }, duration: 0.35, ease: "power2.out" }, t); this._gesture(tl, o, t); }
         for (const m of o.type === "math" ? [...o.terms.values()] : [o]) if (m.halo) this._glowTo(tl, m, GLOW, t, 0.3);
         this._mark(tl, o, pc, t + 0.08);
         return t + 0.65; // the narration may go on once the mark is drawn (it holds and fades over what follows)
@@ -2330,14 +2442,14 @@ export class Motion {
         const drawn = this._intoExits?.has(a); // the add on this word turns it into the new thing (_grow)
         for (const o of new Set(os)) {
           if (o.type !== "treeref" && !drawn) this._exit(tl, o, t); // its g is its first node's, exited with the members
-          o.removed = true;
+          o.removed = true; o.goneAt = t;
         }
         // what was attached to them goes too: a pointer at a removed box, a line to a removed node
         // (left behind, it pointed at empty space)
         for (const x of this.objs.values()) {
           if (x.removed) continue;
           const gone = (id) => this.objs.get(id)?.removed;
-          if ((x.type === "pointer" && gone(x.target)) || (x.type === "edge" && (gone(x.from) || gone(x.to)))) { this._exit(tl, x, t); x.removed = true; }
+          if ((x.type === "pointer" && gone(x.at ?? x.target)) || (x.type === "edge" && (gone(x.from) || gone(x.to)))) { this._exit(tl, x, t); x.removed = true; }
         }
         return t + DUR.standard;
       }
@@ -2398,43 +2510,22 @@ export class Motion {
     for (const o of this.objs.values()) if (o.halo && !o.stowed) this._glowTo(tl, o, 0, t, 0);
     this.focused.clear(); this.focusIds = [];
     if (instant || si === 0 && prev === 0) {
-      tl.set(this.cam, { x: r.x + W / 2, y: r.y + H / 2, s: 1, onComplete: () => this.applyCam() }, t);
+      const { seat, view } = this._opening(si);
+      this.aim = seat; this.shotView = view; this.shotIds = []; this.framed = null; this.camAimed = view !== "top"; this.dove = null; this.sunAt = null;
+      this._dress(tl, si, t, 0);
+      tl.set(this.cam, { ...seat, onComplete: () => this.applyCam() }, t);
       tl.call(() => this.applyCam(), null, t);
       this._stowBehind(tl, si, t);
       return t;
     }
     const heading = this.video?.scenes?.[si]?.heading || "";
-    // The camera glides to the new region (one smooth ease, a slight pull-back at the middle so the
-    // move reads as travel), and the heading lands as a title on the still-empty scene: the words
-    // rise in, an accent rule draws out from the center under them, it holds a beat, then clears
-    // upward before the first beat builds. No band sweeping over a moving camera.
-    const card = el("g", { opacity: 0 }, this.overlay);
-    const size = Math.min(TEXT.L, TEXT.L * (W * 0.78) / Math.max(1, this._textWidth(heading, TEXT.L, 750, "var(--m-display)")));
-    const label = this._label(card, heading, size, "var(--m-ink)", 750, "var(--m-display)");
-    label.setAttribute("x", W / 2); label.setAttribute("y", H / 2 - 12);
-    const ruleW = Math.min(W * 0.5, Math.max(160, this._textWidth(heading, size, 750, "var(--m-display)") * 0.35));
-    // the rule is one pen stroke growing out from its middle, hidden until it draws (a bar stretched
-    // from nothing showed at full width for a few frames first, then snapped to nothing and grew
-    // again: it played twice; two half-strokes left a darker seam where they overlapped as it faded)
-    const ry = H / 2 + size * 0.55 + 14, half = ruleW / 2 - 4;
-    const rule = el("line", { x1: W / 2 - half, y1: ry, x2: W / 2 + half, y2: ry, stroke: "var(--m-c1)", "stroke-width": 8, "stroke-linecap": "round",
-      pathLength: 1, "stroke-dasharray": "0 1", "stroke-dashoffset": -0.5, opacity: 0 }, card);
-    const grow = { k: 0 }; // the dash's share of the line, kept centered
-    const drawRule = () => { rule.setAttribute("stroke-dasharray", `${grow.k} 1`); rule.setAttribute("stroke-dashoffset", grow.k / 2 - 0.5); };
-    const travel = 30 * FR, land = t + 20 * FR;
-    tl.to(this.cam, { keyframes: [{ s: 0.9, duration: travel / 2, ease: "sine.in" }, { s: 1, duration: travel / 2, ease: "sine.out" }], onUpdate: () => this.applyCam() }, t);
-    tl.to(this.cam, { x: r.x + W / 2, y: r.y + H / 2, duration: travel, ease: "power3.inOut", onUpdate: () => this.applyCam() }, t);
-    this._stowBehind(tl, si, t + travel);
-    tl.set(card, { opacity: 1 }, land);
-    tl.fromTo(label, { y: 36, opacity: 0 }, { y: 0, opacity: 1, duration: 16 * FR, ease: EASE.enter, immediateRender: false }, land);
-    tl.set(rule, { opacity: 1 }, land + 5 * FR);
-    tl.fromTo(grow, { k: 0 }, { k: 1, duration: 14 * FR, ease: EASE.enter, immediateRender: false, onUpdate: drawRule }, land + 5 * FR);
-    tl.to([label, rule], { y: -24, opacity: 0, duration: 10 * FR, ease: EASE.exit }, land + 34 * FR); // they leave as one
-    tl.set(card, { opacity: 0 }, land + 47 * FR);
-    tl.call(() => card.remove(), null, land + 48 * FR);
     this.events.push({ at: t, beat: -1, do: "section", ids: [], word: heading });
     if (this.sfx) tl.call(this.sfx, ["section"], t);
-    return land + 48 * FR;
+    if (this.lower) this._dropLower(tl, t);
+    this.dove = null; this.sunAt = null;
+    const land = this._flight(tl, si, t, heading);
+    this._stowBehind(tl, si, land - 0.35); // the last drawing is in sight, lying on the ground, until we land
+    return land;
   }
 }
 

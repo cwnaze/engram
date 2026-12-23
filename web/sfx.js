@@ -91,7 +91,7 @@ async function decodeAll() {
 // ducks it under the narration (full level in a pause, a subtle pointer while the voice speaks).
 // `glide` [from, to] bends its pitch over the sound to match the motion: rising for something going
 // up or arriving, falling for something going down or leaving (the engine works it out).
-export function playSound(name, rate = 1, talking = false, glide = null) {
+export function playSound(name, rate = 1, talking = false, glide = null, voice = "") {
   if (!sfx.enabled || !manifest) return;
   // a bell shows direction with its notes (a rising or falling pair), never by sliding in pitch
   if ((manifest.bells || []).includes(name)) {
@@ -117,7 +117,7 @@ export function playSound(name, rate = 1, talking = false, glide = null) {
   }
   lastAny = { at: now, name };
   last.set(name, now);
-  const level = (manifest.gain[name] ?? 0.15) * (talking ? (manifest.duck ?? 0.65) : 1);
+  const level = (manifest.gain[name] ?? 0.15) * (talking ? (manifest.duck ?? 0.65) : 1) * lift(voice);
   // a pitched sound on a note of the key stays on it: no random detune, and it doesn't follow the
   // player's speed (1.15x would pull it sharp, off the key the other sounds are in)
   const steady = (manifest.steady || []).includes(name);
@@ -141,6 +141,10 @@ export function playSound(name, rate = 1, talking = false, glide = null) {
   src.start();
   lastAny.stop = () => src.stop();
 }
+
+// Some voices' clips are levelled louder than the rest (engram/delivery.py): with those, sounds and
+// music go up as much, so the balance the mix was set for holds.
+export function lift(voice) { return manifest?.levelled?.includes(voice) ? manifest.lift || 1 : 1; }
 
 // The sound an engine action makes on a kind of object ("add" an arrow -> "draw"), or none.
 // An empty name in the map is deliberate silence (not every change is worth a sound).

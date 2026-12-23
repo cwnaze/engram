@@ -21,11 +21,10 @@ from __future__ import annotations
 import json
 import re
 
-from . import llm
-from .lessons import _ask_json, slug, store
-from .schema import Lesson, MotionScene, Video
-from .video import ENGINE_SPEC, MINOR, make_video
-from .writing import WRITING
+from . import direct, llm, script
+from .lessons import Stopped, _ask_json, record_error, slug, store
+from .schema import Lesson, Video
+from .video import MINOR, _ask_script, make_video
 
 COUNT = 6
 # where the picture lives in the 1080x1920 frame: YouTube's buttons cover the right edge and its
@@ -74,107 +73,58 @@ Reply with one JSON object and nothing else:
              "loop": str, "scene": int, "description": str, "thumbnail": str}]}
 Use American English."""
 
-CANVAS = f"""\
-THE CANVAS. One vertical 1080x1920 frame (a phone held upright), one scene, no scene changes.
-Coordinates: x 0-1080, y 0-1920, origin top-left; the center is (540, 960). YouTube's buttons cover
-the right edge and its title the bottom, and the engine burns captions in at y {CAPTION_Y}: keep
-everything inside x {SAFE_X[0]}-{SAFE_X[1]}, y {SAFE_Y[0]}-{SAFE_Y[1]}, composed around (480, 760).
-Stack things vertically (top to bottom), not side by side: the frame is narrow. The background is a
-plain dot grid drawn by the engine; don't add backdrop shapes. The engine reference below was
-written for the 1920x1080 lesson frame: its object sizes and actions are the same here, only the
-frame changed. There is one scene, so camera {{scene: n}} isn't used; camera focus pushes in on a
-detail and camera reset pulls back."""
+FRAME = f"""\
+THE PICTURE
+One vertical 1080x1920 frame (a phone held upright), one scene, one ground seen by one camera. Looking
+straight down (shot top) it's a flat drawing board; tilt the camera and solid things stand on it. Going from
+the thing to its diagram is one move the viewer can follow (become, cut, dive, trace, flatten).
+Keep everything inside x {SAFE_X[0]}-{SAFE_X[1]}, y {SAFE_Y[0]}-{SAFE_Y[1]}, around (480, 760): buttons cover the right edge and
+captions burn in at y {CAPTION_Y}. The frame is narrow, so stack top to bottom. The engine list below was
+written for a 1920x1080 frame; sizes and actions are the same.
+- Big and bold: text and equations L or XL, nothing under M; props 300-560. One thing to look at at a time.
+- At most three things in view; exit what's done. What the words say happens, happens on that word.
+- Something changes every 1-2 seconds: an action every 3-6 words, on the word that names it.
+- Labels are 1-4 words, never the narration (it's already captioned)."""
 
-SHORT_ENGINE = CANVAS + "\n\n" + ENGINE_SPEC[ENGINE_SPEC.index("OBJECTS ("):]
+SHORT = """\
+A SHORT, 30-45 seconds: 85-120 spoken words in 8-14 lines of 4-14 words. Exactly the plan's one idea,
+carried by one picture that changes.
+- Line 1 is the plan's hook (at most 10 words), and the picture moves on its first word. No greeting, no
+  "in this video". It opens a question; hold the answer until the payoff.
+- One payoff, 60-85% of the way through. After it, at most two lines: what it means, then the loop line,
+  which flows straight back into the hook when the short replays.
+- mistake and puzzle: show the tempting wrong answer working before you break it.
+- The last line also adds one caption pointing at the full lesson ("full lesson linked below"), at most 6
+  words, low in the frame. The voice never mentions it. No "subscribe", "like" or "follow".
+- Easy on one watch: one idea per line, plain words, name each picture as it appears, one comparison at most.
+- It stands alone: never mention a course, school, teacher, exam or grade."""
 
-RULES = f"""\
-SHORT-FORM RULES (a vertical short in a feed where the next video is one swipe away; requirements):
-Length and pace
-- 30-45 seconds, never over 55: about 85-120 spoken words in 8-14 beats. Sentences of 4-14 words,
-  plain and quick. Every word earns its place.
-- Every line sounds like a person talking, not text read aloud: natural English, contractions, and
-  lists said the way people say them ("three, eight, and five"), never a bare string of items.
-- Something visibly changes every 1-2 seconds: an action every 3-5 spoken words, on the word that
-  names it. Vary it: builds, moves, a push in, a pull back, a morph. No beat holds still.
-The first two seconds (most viewers who leave, leave here)
-- Beat 1 is the hook line from the plan (at most 10 words), and the picture moves on its first
-  word: something already on screen and changing in the first second. No intro, greeting, title
-  card, logo, or "in this video", and never "let's learn".
-- The hook opens a question the viewer wants closed; hold the answer until the payoff.
-One idea
-- Exactly the plan's one idea, carried by one picture that transforms; not a summary of a lesson.
-- Exactly ONE payoff action, around 60-85% of the way through the words. After it at most two
-  short beats: what it means, then the loop line.
-- The mistake and puzzle angles show the tempting wrong answer plausibly before breaking it; a
-  puzzle leaves one quiet beat to guess before the reveal.
-The loop
-- The last beat's narration is the plan's loop line, flowing straight back into the hook on
-  replay. No goodbye, no "subscribe", no "like", no "follow".
-- The last beat also adds one caption pointing at the full lesson, at most 6 words, for example
-  "full lesson linked below ↓", placed low in the safe area. The narration never mentions it.
-The frame
-- Big and bold for a phone: key terms and equations size L or XL, nothing smaller than M (no S).
-  One focal object at a time, filling the width; exit what's done before the next thing comes.
-- At most four things on screen at once. Color only the object that is the concept.
-- On-screen text is key terms and short equations (at most 5 words), never the narration: the
-  engine burns the spoken words in as captions already.
-- Every motion the narration describes happens on screen as that motion, at that moment: things
-  that shift slide (an array uses insert / remove), a value that changes in place flips, a walk
-  moves a pointer hop by hop. Never a different motion in its place.
-- Easy to follow on one watch: one idea per beat in plain words, say what each new picture is the
-  first time it appears, at most one analogy and only one that maps exactly onto the picture.
-- Show the thing, not its name: a concrete thing the narration names (a clock, money, a lock, a
-  server, a person) is an icon, size 260 or more, not a box or a word. Its motion and sound (hands
-  sweeping as it ticks, a coin dropping) carry the idea at a glance. Change its state with morph icon.
-Stand-alone
-- Never name or hint at a course, course code, school, instructor, exam, or grading.
-Use American English.""" + "\n\n" + WRITING
+_TEACH = direct.TEACH[: direct.TEACH.index("STORY (")].strip()
 
-PROCESS = """\
-PROCESS: write the narration first as beats (one short sentence each), then for every beat "teach"
-(at most six words) and the actions that carry it, each anchored to its word with "at". No check,
-no predict.
-OUTPUT: one JSON object and nothing else:
-{"palette": {"c1": "<concept>", ...},
- "scenes": [{"heading": "<the short's title>", "kind": "short",
-             "beats": [{"narration": str, "teach": str, "actions": [...]}]}]}"""
+WRITER = f"""\
+You write and direct a vertical short that stops the scroll and teaches one idea so it sticks, on a live
+animation engine. American English.
 
-STORYBOARD_SYSTEM = f"""\
-You make a vertical YouTube Short: a 30-45 second educational motion-graphics video on a live
-animation engine, built to stop the scroll and teach one idea so it sticks.
+{_TEACH}
 
-{RULES}
+{SHORT}
 
-{SHORT_ENGINE}
+{FRAME}
 
-{PROCESS}"""
+{direct.ENGINE}
 
-REPAIR_SYSTEM = f"""\
-You fix the storyboard of a vertical YouTube Short. You get the storyboard and the failures from
-rendering and verifying it. Change what the failures require and keep everything that works.
+WRITE IT AS A SCRIPT, exactly in this form and nothing else:
+palette: c1=what it stands for
+== short | set=stage | The short's title
+(hook) A spoken line, with [1]cues before the [2]words they fire on.
+1 shot low
+1 add prop box 480 760 model=box size=420 color=c1
+2 cut box 0.5
+- Every line has a cue on its first or second word. Actions go right under their line, starting with their
+  cue's number. Text with spaces or symbols goes in "quotes".
+- set: table, space, field, city or stage. delivery: hook, calm, curious, warm, reveal, wry, grave."""
 
-{RULES}
-
-{SHORT_ENGINE}
-
-{PROCESS}
-
-OUTPUT FOR A FIX: return the one scene whole (every beat, as it should now be) with "index": 1.
-Include "palette" only if it changes. One JSON object and nothing else:
-{{"palette"?: {{...}}, "scenes": [{{"index": 1, "heading": str, "kind": "short", "beats": [...]}}]}}"""
-
-BEAT_REPAIR_SYSTEM = f"""\
-You fix broken frames in a vertical YouTube Short. You get its scene, the objects on the canvas,
-and the failures measured on the rendered frames. Change as little as you can: fix each failure in
-the beat where it happens and keep everything else exactly as it is, narration included.
-
-{RULES}
-
-{SHORT_ENGINE}
-
-OUTPUT FOR A FIX: return ONLY the beats you change, each whole (narration, say, teach, plan and every
-action), with "scene": 1 and its 1-based beat number. One JSON object and nothing else:
-{{"beats": [{{"scene": 1, "beat": int, "narration": str, "say": str, "teach": str, "plan": str, "actions": [...]}}]}}"""
+FIXER = direct.FIXER.replace(_TEACH, _TEACH + "\n\n" + SHORT + "\n\n" + FRAME)
 
 
 def _words(text: str) -> list[str]:
@@ -265,27 +215,43 @@ def storyboard(spec: dict, video_lesson: Lesson, body: str) -> Video:
     covers = f"\n\nHow the long video explains it (scene {scene}, {sc.heading}):\n" + " ".join(b.narration for b in sc.beats) if sc else ""
     prompt = (f"The short's plan:\n{json.dumps(spec, ensure_ascii=False)}\n\nThe angle: {ANGLES.get(spec.get('angle'), spec.get('angle', ''))}"
               f"{covers}\n\n<note>\n{body[:5000]}\n</note>\n\nWrite the short.")
-    def one_scene(data):
-        if isinstance(data, dict) and "scenes" not in data and "beats" in data:
-            data = {"scenes": [data]}  # the scene on its own
-        scenes = data.get("scenes") if isinstance(data, dict) else None
-        if not isinstance(scenes, list) or not scenes or not isinstance(scenes[0], dict):
-            raise ValueError("the short needs {\"scenes\": [one scene]} with its beats")
-        MotionScene.model_validate({**scenes[0], "kind": "short", "check": None})
-        return data
+    def read(text: str) -> Video:
+        video = script.parse(text, "vertical")
+        if len(video.scenes) != 1:
+            raise ValueError(f"a short is one scene, not {len(video.scenes)}")
+        sc = video.scenes[0]
+        sc.kind, sc.check, sc.part = "short", None, 0
+        return video
 
-    data = _ask_json(STORYBOARD_SYSTEM, prompt, effort="low", tier="bulk", step="storyboard", check=one_scene)
-    scenes = [MotionScene.model_validate({**data["scenes"][0], "kind": "short", "check": None})]
-    return Video(palette=data.get("palette") or {}, scenes=scenes, format="vertical")
+    return _ask_script(WRITER, prompt, read, step="script")
 
 
 def make(video_lesson: Lesson, body: str, note_name: str, log=lambda m: None) -> list[Lesson]:
     """Plan the shorts, then make each one (storyboard, render, verify, repair). A short that fails
-    is skipped and logged; the rest still ship."""
-    log(f"Planning {COUNT} shorts")
-    specs = plan(video_lesson, body)
+    is skipped and logged; the rest still ship. The plan and each finished short are noted beside the
+    video's storyboards as they come, so a run cut off (a usage limit, a stop, a restart) goes on with
+    the shorts not made yet. Raises LLMError when not one could be made."""
+    from .video import FILM
+
+    keep = FILM / video_lesson.id / "shorts.json"
+    try:
+        saved = json.loads(keep.read_text(encoding="utf-8"))
+        specs, ids = saved["specs"], dict(saved["made"])
+    except (OSError, ValueError, KeyError, TypeError):
+        log(f"Planning {COUNT} shorts")
+        specs, ids = plan(video_lesson, body), {}
+
+    def note() -> None:
+        keep.parent.mkdir(parents=True, exist_ok=True)
+        keep.write_text(json.dumps({"specs": specs, "made": ids}, ensure_ascii=False), encoding="utf-8")
+
+    note()
     made: list[Lesson] = []
+    last: Exception | None = None
     for n, spec in enumerate(specs, 1):
+        if done := store.get(ids[str(n)]) if str(n) in ids else None:
+            made.append(done)
+            continue
         short = Lesson(title=str(spec["title"])[:70], summary=str(spec.get("description") or spec.get("idea") or ""),
                        source_note=video_lesson.source_note, source_section=video_lesson.source_section,
                        youtube=True, short_of=video_lesson.id, angle=str(spec.get("angle") or ""),
@@ -295,13 +261,20 @@ def make(video_lesson: Lesson, body: str, note_name: str, log=lambda m: None) ->
         try:
             short.video, report = make_video(short, note_name, body, log=say, visual_review=False,
                                              board=lambda spec=spec: storyboard(spec, video_lesson, body), audit=False)
-        except llm.LimitError:
+        except (llm.LimitError, Stopped):
             raise
-        except (llm.LLMError, ValueError) as e:
+        except Exception as e:  # one bad short never costs the others
+            last = e
+            record_error(e, f"Short {n} of {len(specs)}", lesson=video_lesson.id, title=short.title)
             log(f"Short {n} of {len(specs)} failed ({str(e)[:160]}); skipping it")
             continue
         left = [f for f in report.get("failures", []) if not f.startswith(MINOR)]
         if left:
             log(f"Short {n} of {len(specs)} still has {len(left)} problem{'s' if len(left) != 1 else ''} to look at")
         made.append(store.save(short))
+        ids[str(n)] = short.id
+        note()
+    keep.unlink(missing_ok=True)  # this set is done: asking for shorts again plans new ones
+    if last is not None and not made:
+        raise llm.LLMError(f"none of the {len(specs)} shorts could be made: {str(last)[:300] or last.__class__.__name__}") from last
     return made

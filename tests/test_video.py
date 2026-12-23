@@ -41,7 +41,7 @@ def test_static_check_catches_rule_breaks():
     beat["actions"].append({"do": "focus", "at": "heap", "ids": ["ghost"]})
     bad["scenes"][1]["beats"][1]["actions"] = [a for a in beat["actions"] if a["do"] != "payoff"]
     fails = "\n".join(static_check(Video.model_validate(bad)))
-    for expect in ["'teach' is empty", "isn't in the narration", "is a sentence", "outside the safe area", "'ghost'", "0 payoffs"]:
+    for expect in ["'teach' is empty", "isn't in the narration", "is a sentence", "'ghost'", "0 payoffs"]:
         assert expect in fails, expect
 
 
@@ -61,14 +61,19 @@ def test_static_check_wants_a_prediction_before_the_payoff():
 
 def test_verify_finds_dead_air_and_static_frames():
     video = Video.model_validate(GOOD)
-    beats = [{"n": 0, "scene": 1, "beat": 0, "start": 0, "speech_end": 9, "end": 9, "payoff": False, "teach": "x",
-              "narration": "long", "moves": [{"do": "add", "at": "a", "t": 0}]}]
-    events = [{"at": 0.0, "do": "add"}, {"at": 8.0, "do": "focus"}]
-    frames = [{"t": i * 5 / 30, "diff": 0.0 if i else 5.0} for i in range(54)]
-    fails, table = verify(video, {"beats": beats, "events": events, "frames": frames, "texts": []})
-    assert any("Nothing new happens from 0.0s to 8.0s" in f for f in fails)
-    assert any("doesn't change" in f for f in fails)
-    assert table.startswith("| Time | What is being taught | What moves | Synced word |")
+    def fails(quiet):
+        beats = [{"n": 0, "scene": 1, "beat": 0, "start": 0, "speech_end": quiet + 1, "end": quiet + 1, "payoff": False, "teach": "x",
+                  "narration": "long", "moves": [{"do": "add", "at": "a", "t": 0}]}]
+        events = [{"at": 0.0, "do": "add"}, {"at": quiet, "do": "focus"}]
+        frames = [{"t": 0.5, "diff": 5.0}, {"t": quiet / 2, "diff": 0.0}, {"t": quiet, "diff": 0.0}]
+        got, table = verify(video, {"beats": beats, "events": events, "frames": frames, "texts": []})
+        assert table.startswith("| Time | What is being taught | What moves | Synced word |")
+        return got
+    long = fails(15.0)
+    assert any(f.startswith("Nothing new happens from 0.0s to 15.0s") for f in long)
+    assert any(f.startswith("The picture doesn't change") for f in long)
+    assert all(f.startswith(MINOR) for f in fails(11.0) if "Nothing new" in f or "doesn't change" in f)  # a little long is polish
+    assert not any("Nothing new" in f for f in fails(8.0))  # a held picture is part of explaining
 
 
 def test_static_check_places_objects_on_axes_from_the_same_add():
@@ -77,14 +82,16 @@ def test_static_check_places_objects_on_axes_from_the_same_add():
     beat["actions"].append({"do": "add", "at": "Here is", "objs": [
         {"type": "axes", "id": "ax", "x": 960, "y": 540, "unit": 90},
         {"type": "node", "id": "p", "on": "ax", "x": -3, "y": -2, "label": "P"},  # plane coords: pixel (690, 720)
-        {"type": "node", "id": "far", "on": "ax", "x": 12, "y": 0, "label": "F"},  # pixel 2040: off screen
+        {"type": "node", "id": "far", "on": "ax", "x": 12, "y": 0, "label": "F"},  # pixel 2040: past a short's frame
         {"type": "node", "id": "early", "on": "ax2", "x": 0, "y": 0, "label": "E"},  # ax2 comes after it
         {"type": "axes", "id": "ax2", "x": 960, "y": 540},
     ]})
     fails = "\n".join(static_check(Video.model_validate(sb)))
     assert "'p' is placed on" not in fails and "p x=-3" not in fails and "p y=-2" not in fails
-    assert "far x=12 (pixel 2040) is outside the safe area" in fails
-    assert "'early' is placed on 'ax2', which isn't an axes object added before it" in fails
+    assert "outside the safe area" not in fails  # a wide video's camera frames whatever is there
+    tall = "\n".join(static_check(Video.model_validate({**sb, "format": "vertical"})))
+    assert "far x=12 (pixel 2040) is outside the safe area" in tall  # a short's frame is fixed
+    assert "'early' is placed on 'ax2', which isn't an axes or space added before it" in fails
 
 
 def test_static_check_flags_color_on_everything():
@@ -172,7 +179,6 @@ def test_clarify_keeps_animation_anchors(monkeypatch):
     assert r == {"edited": 2, "narration": 1}
 
 
-
 def test_clarify_reverts_narration_that_outruns_the_animation(monkeypatch):
     from engram import lessons
     from engram import video as V
@@ -192,34 +198,104 @@ def test_clarify_reverts_narration_that_outruns_the_animation(monkeypatch):
     assert lesson.video.scenes[0].beats[0].narration == "The mirror reverses it."
 
 
-def test_storyboard_outlines_then_writes_in_batches(monkeypatch):
-    from engram import video as V
+SCRIPT = """
+palette: c1=the new key
+part: Heaps | "Why is the smallest on top?" | Every parent is smaller than its children.
+
+== hook | set=stage | The smallest first
+(hook) You need the [1]smallest number, right now.
+1 add prop pile 960 540 model=crate size=300 color=c1 label=numbers
+== concept | set=table | part=1 | A pile with a rule
+wrong: The newest number sits on top.
+(calm) Here's a [1]row of three.
+1 add array row 960 540 values=[3,5,8]
+(curious) Which one do you [1]take?
+1 focus row[0]
+ask: Which comes out? / *3 / 8
+(reveal) The [1]three, every time.
+1 payoff row[0]
+check: Which is smallest? / *3 / 5 / why: It's three.
+again: Which is largest? / 3 / *8 / why: It's eight.
+== recap | set=table | Back to the pile
+(warm) So take the [1]top one.
+1 add array row 960 540 values=[3,5,8]
+"""
+
+
+def _lesson():
     from engram.schema import Lesson
 
-    plan = [{"heading": f"S{k}", "kind": "hook" if k == 1 else "recap" if k == 6 else "concept"} for k in range(1, 7)]
-    calls = []
+    return Lesson(title="T", summary="s", youtube=True)
 
-    def fake(system, prompt, model_cls=None, **kw):
-        calls.append(prompt)
-        if system is V.OUTLINE_SYSTEM:
-            return {"palette": {"c1": "x"}, "scenes": plan}
-        import re
-        a, b = map(int, re.search(r"Write scenes (\d+)-(\d+)", prompt).groups())
-        return {"scenes": [{"heading": f"S{k}", "kind": plan[k - 1]["kind"],
-                            "beats": [{"narration": f"Scene {k}.", "actions": [{"do": "add", "obj": {"type": "node", "id": f"n{k}", "x": 100, "y": 100}}]}]}
-                           for k in range(a, b + 1)]}
 
-    monkeypatch.setattr(V, "_ask_json", fake)
-    lesson = Lesson.model_validate({"title": "T", "summary": "s", "guided": [{"title": "g", "setup": "s", "steps": [
-        {"instruction": "i", "question": "q", "answer_type": "short", "answer": "a", "explanation": "e"}]}],
-        "practice": [{"type": "short", "prompt": "p", "answer": "a"}]})
+def test_a_whole_video_is_one_reply(monkeypatch):
+    from engram import video as V
+
+    sent = []
+    monkeypatch.setattr(V.llm, "complete", lambda system, prompt, **kw: sent.append((system, prompt, kw)) or SCRIPT)
     stages = []
-    v = V.storyboard("N", "body", lesson, log=stages.append)
-    assert [s.heading for s in v.scenes] == [f"S{k}" for k in range(1, 7)] and v.palette == {"c1": "x"}
-    assert [re for re in stages] == ["Storyboarding the video (scenes 1-3 of 6)", "Storyboarding the video (scenes 4-5 of 6)", "Storyboarding the video (scenes 6-6 of 6)"]
-    assert "n1: node in scene 1" in calls[2] and "Scene 1 (S1): Scene 1." in calls[2]  # later batches see earlier objects and narration
-    from engram.lessons import stage_progress
-    assert stage_progress(stages[0]) < stage_progress(stages[1]) < stage_progress(stages[2]) <= 40
+    v = V.storyboard("Secret Course 101", "body text", _lesson(), log=stages.append)
+    assert len(sent) == 1 and sent[0][2]["effort"] == "low"
+    assert "body text" in sent[0][1] and "Secret Course" not in sent[0][1]  # the note's name never reaches the writer
+    assert [s.kind for s in v.scenes] == ["hook", "concept", "recap"] and v.scenes[0].set == "stage"
+    assert v.scenes[1].check.variant.answer == "8" and v.scenes[1].beats[1].predict.answer == "3"
+    assert [b.delivery for b in v.scenes[1].beats] == ["calm", "curious", "reveal"]
+    # both scenes call their row "row": on the one canvas the second gets its own name
+    assert v.scenes[2].beats[0].actions[0]["objs"][0]["id"] == "row_3"
+    assert static_check(v) == []
+
+
+def test_an_unreadable_reply_is_asked_for_once_more(monkeypatch):
+    from engram import llm
+    from engram import video as V
+
+    replies, sent = ["Sorry, I can't.", SCRIPT], []
+    monkeypatch.setattr(V, "_keep_bad_reply", lambda *a: None)
+    monkeypatch.setattr(V.llm, "complete", lambda system, prompt, **kw: sent.append(prompt) or replies.pop(0))
+    assert len(V.storyboard("N", "b", _lesson()).scenes) == 3
+    assert "no scenes" in sent[1]
+    monkeypatch.setattr(V.llm, "complete", lambda *a, **k: "nope")
+    import pytest
+    with pytest.raises(llm.LLMError):
+        V.storyboard("N", "b", _lesson())
+
+
+def test_one_bad_action_doesnt_cost_the_script(monkeypatch):
+    from engram import video as V
+
+    calls, said = [], []
+    broken = SCRIPT.replace("1 payoff row[0]", "1 payoff row[0]\n1 wobble row[0] [oops")
+    monkeypatch.setattr(V.llm, "complete", lambda *a, **k: calls.append(1) or broken.replace("[oops", "values=[1,2"))
+    broken = broken.replace("wobble", "focus")
+    V.storyboard("N", "b", _lesson(), log=said.append)
+    assert len(calls) == 1 and any("left out an action" in m for m in said)
+
+
+def test_the_answer_lands_once_and_after_the_question():
+    from engram import script
+    from engram import video as V
+
+    early = SCRIPT.replace("1 add array row 960 540 values=[3,5,8]\n(curious)", "1 add array row 960 540 values=[3,5,8]\n1 payoff row\n(curious)")
+    v = V.one_payoff(V.scope_ids(script.parse(early)))
+    dos = [[a["do"] for a in b.actions] for b in v.scenes[1].beats]
+    assert dos == [["add", "focus"], ["focus"], ["payoff"]]
+    only_early = early.replace("(reveal) The [1]three, every time.\n1 payoff row[0]", "(reveal) The [1]three, every time.\n1 focus row[0]")
+    v = V.one_payoff(V.scope_ids(script.parse(only_early)))
+    assert v.scenes[1].beats[2].actions[-1] == {"do": "payoff", "id": "row[0]", "at": "three,"}
+
+
+def test_a_number_on_top_of_a_graph_goes_beside_it():
+    from engram import script
+    from engram import video as V
+
+    v = script.parse("""== concept | set=table | G
+See the [1]graph and the [2]number.
+1 add axes ax 960 540 x_range=[0,4] y_range=[0,3]
+2 add counter n 1100 500 to=40 label=cm
+2 add text far 200 200 text=aside size=M""")
+    V.clear_diagrams(v)
+    ax, (n, far) = v.scenes[0].beats[0].actions[0]["objs"][0], v.scenes[0].beats[0].actions[1]["objs"]
+    assert n["x"] - 100 > ax["x"] + 4 * ax["unit"] and far["x"] == 200
 
 
 def test_auto_fix_exits_lines_stretched_across_scenes():
@@ -243,55 +319,42 @@ def test_auto_fix_exits_lines_stretched_across_scenes():
 def test_explain_audit_turns_gaps_into_failures(monkeypatch):
     from engram import video as V
 
-    v = Video.model_validate({"scenes": [{"heading": "Mirror", "beats": [{"narration": "A reflects every point across the line where x two equals negative x one.", "actions": []}]}]})
+    v = Video.model_validate({"scenes": [{"heading": "Mirror", "beats": [{"narration": "A reflects every point across the line.", "actions": []}]}]})
     seen = {}
 
     def fake(system, prompt, **kw):
-        seen["prompt"] = prompt
-        return {"gaps": [{"scene": 1, "beat": 1, "term": "reflection", "problem": "Never says what reflecting a point means.",
-                          "fix": "Say a reflection flips each point across the line like a mirror, and show one point jumping across."}]}
+        seen.update(kw, prompt=prompt)
+        return {"gaps": [{"scene": 1, "beat": 1, "kind": "lost", "problem": "Never says what reflecting means.", "fix": "Say it flips like a mirror."},
+                         {"scene": 1, "beat": 1, "kind": "stiff", "problem": "Nobody talks like this.", "fix": "Shorten it."}]}
 
     monkeypatch.setattr(V, "_ask_json", fake)
     fails = V.explain_audit(v, "MAS3114 L19")
-    assert "beat 1: A reflects every point" in seen["prompt"]  # narration only goes in
-    assert fails == ['Scene 1 beat 1: a new student is lost at "reflection": Never says what reflecting a point means. '
-                     "Explain it before it's used: Say a reflection flips each point across the line like a mirror, and show one point jumping across."]
+    assert "1: A reflects every point" in seen["prompt"] and "MAS3114" not in seen["prompt"]  # narration only goes in
+    assert seen["tier"] == "light"
+    assert fails == ["Scene 1 beat 1: this line loses a new student: Never says what reflecting means. Say it flips like a mirror.",
+                     "Scene 1 beat 1: this line sounds wrong out loud: Nobody talks like this. Shorten it."]
 
 
-def test_storyboard_resumes_from_saved_batches(monkeypatch, tmp_path):
-    """A usage limit mid-storyboard: the outline and finished batches are kept, and the resumed
-    run asks only for the rest (paying for nothing twice)."""
-    import pytest
-
-    from engram import llm
+def test_the_first_draft_is_read_by_a_new_student(monkeypatch, tmp_path):
     from engram import video as V
-    from engram.schema import Lesson
 
-    plan = [{"heading": f"S{k}", "kind": "hook" if k == 1 else "recap" if k == 6 else "concept"} for k in range(1, 7)]
-    asked, limit = [], {"hit": True}
+    read, sent = [], []
+    video = Video.model_validate(GOOD)
+    film = {"duration": 60.0, "frames": [], "sheets": [], "beats": [], "events": [], "layout": [], "texts": []}
+    monkeypatch.setattr(V, "FILM", tmp_path)
+    drawn = []
+    monkeypatch.setattr(V, "render", lambda v, title, out, only=None: drawn.append(only) or film)
+    monkeypatch.setattr(V, "explain_audit", lambda v, note="": read.append(1) or ["Scene 2 beat 1: this line loses a new student: what's a heap?"])
 
-    def fake(system, prompt, model_cls=None, **kw):
-        if system is V.OUTLINE_SYSTEM:
-            asked.append("outline"); return {"palette": {}, "scenes": plan}
-        import re
-        a, b = map(int, re.search(r"Write scenes (\d+)-(\d+)", prompt).groups())
-        asked.append(f"{a}-{b}")
-        if a == 4 and limit["hit"]:
-            limit["hit"] = False
-            raise llm.LimitError("limit")
-        return {"scenes": [{"heading": f"S{k}", "kind": plan[k - 1]["kind"], "beats": [{"narration": f"Scene {k}.", "actions": []}]} for k in range(a, b + 1)]}
-
-    monkeypatch.setattr(V, "_ask_json", fake)
-    lesson = Lesson.model_validate({"title": "T", "summary": "s", "guided": [{"title": "g", "setup": "s", "steps": [
-        {"instruction": "i", "question": "q", "answer_type": "short", "answer": "a", "explanation": "e"}]}],
-        "practice": [{"type": "short", "prompt": "p", "answer": "a"}]})
-    keep = tmp_path / "storyboard-partial.json"
-    with pytest.raises(llm.LimitError):
-        V.storyboard("N", "body", lesson, keep=keep)
-    assert keep.exists() and asked == ["outline", "1-3", "4-5"]
-    v = V.storyboard("N", "body", lesson, keep=keep)
-    assert asked == ["outline", "1-3", "4-5", "4-5", "6-6"]  # no second outline, no redo of 1-3
-    assert [s.heading for s in v.scenes] == [f"S{k}" for k in range(1, 7)] and not keep.exists()
+    def fix(v, fails, *a, **k):
+        sent.append(fails)
+        v = v.model_copy(deep=True); v.scenes[1].beats[0].narration = "Which number sits at the very top?"
+        return v
+    monkeypatch.setattr(V, "repair", fix)
+    out, report = V.make_video(_lesson(), "N", "b", board=lambda: video)
+    assert read == [1] and "what's a heap?" in sent[0][0]
+    assert drawn == [None, {1}]  # after the fix only the scene that changed is drawn again
+    assert out.scenes[1].beats[0].narration.endswith("very top?") and report["attempt"] == 2
 
 
 def test_repair_sends_only_broken_scenes_and_patches_beats(monkeypatch):
@@ -307,24 +370,21 @@ def test_repair_sends_only_broken_scenes_and_patches_beats(monkeypatch):
 
     def ask(system, prompt, **k):
         sent.append(prompt)
-        beat = video.scenes[1].beats[1].model_dump()
-        beat["actions"] = beat["actions"] + [{"do": "move", "id": "n5", "at": "heap", "x": 1200, "y": 700}]
-        return {"beats": [{"scene": 2, "beat": 2, **beat}]}
+        return "@ 2.2\nHere is a [1]heap with three at the [2]top.\n1 add tree h 960 500 w=700 h=300 root={id:n3,label:\"3\",children:[{id:n5,label:\"5\"}]}\n2 payoff n3"
 
-    monkeypatch.setattr(V, "_ask_json", ask)
+    monkeypatch.setattr(V.llm, "complete", ask)
     fixed = V.repair(video, fails, broken_only=True)
-    assert len(sent) == 1 and "Scene 2:" in sent[0] and "Scene 1:" not in sent[0] and "words with nothing new" not in sent[0]
-    assert fixed.scenes[1].beats[1].actions[-1]["do"] == "move"
+    assert len(sent) == 1 and "@ 2.2" in sent[0] and "@ 1.1" not in sent[0] and "words with nothing new" not in sent[0]
+    assert [a["do"] for a in fixed.scenes[1].beats[1].actions] == ["add", "payoff"]
     assert fixed.scenes[0] == video.scenes[0] and fixed.scenes[2] == video.scenes[2]
+    assert fixed.scenes[1].beats[0].predict == video.scenes[1].beats[0].predict
 
 
 def test_repair_drops_a_patch_that_breaks_references(monkeypatch):
     from engram import video as V
 
     video = Video.model_validate(GOOD)
-    beat = video.scenes[1].beats[0].model_dump()
-    beat["actions"] = [{"do": "focus", "at": "heap", "ids": ["gone"]}]
-    monkeypatch.setattr(V, "_ask_json", lambda *a, **k: {"beats": [{"scene": 2, "beat": 1, **beat}]})
+    monkeypatch.setattr(V.llm, "complete", lambda *a, **k: "@ 2.1\nWhich number sits at the [1]top?\n1 focus gone")
     fails = ["Scene 2 beat 1 (4.0s): n5 \"5\" runs off the frame; keep it inside x 96-1824, y 54-1026 (or move the camera)."]
     assert V.repair(video, fails) == video
 

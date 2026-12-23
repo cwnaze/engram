@@ -1,0 +1,30 @@
+/* The video engine's layers and the Atlas video look. Loaded after app.css by the app (index.html) and
+   by the renderer (film.html), so it holds everything a frame needs beyond the shared palettes. */
+
+/* back to front: the 3D ground, the drawing, the 3D things, then titles and names. No z-index: they
+   stack in document order, and the player's own overlays come after them. */
+.video-stage, #film { position: relative; overflow: hidden; }
+.m-gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+.video-stage svg.motion, #film svg.motion { position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: visible; transform-origin: 0 0; }
+.motion-hud { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+.video-stage .motion-hud text.m-free, #film .motion-hud text.m-free { paint-order: stroke fill; stroke: var(--m-halo); stroke-width: 0.2em; stroke-linejoin: round; }
+.part-board .still { position: relative; }
+.part-board .still-frame { position: absolute; left: 0; top: 0; transform-origin: 0 0; overflow: hidden; }
+.still-frame > * { position: absolute; inset: 0; width: 100%; height: 100%; }
+.part-board .still-frame > svg { width: 100%; height: 100%; overflow: visible; transform-origin: 0 0; }
+.still-frame text.m-free { paint-order: stroke fill; stroke: var(--m-halo); stroke-width: 0.3em; stroke-linejoin: round; }
+
+/* Atlas: a drafting table under a warm lamp. Bone ink on deep petrol, survey-map accents. */
+:root[data-vtheme="atlas"][data-theme="dark"] {
+  --m-bg-a: #12323a; --m-bg-b: #071519; --m-card: #143a42; --m-ink: #f3ead9; --m-muted: #a3b6b1; --m-dot: transparent; --m-dim: 0.34; --m-glow: #ffc843; --m-halo: #0c2329;
+  --m-c1: #ff7d45; --m-c1-soft: #4a2a1e; --m-c2: #ffc843; --m-c2-soft: #45391a; --m-c3: #86cdf2; --m-c3-soft: #1b4356; --m-c4: #f59ab5; --m-c4-soft: #472c3b;
+  --m-ink-soft: #24474e; --m-muted-soft: #1c3f46; --m-focus: #f3ead9; --m-band: #f3ead9; --m-band-ink: #0f2a2e; --m-code-bg: #061215; --m-code-ink: #e9e3d3;
+  --m-font: "Atkinson Hyperlegible Next", "Manrope", system-ui, sans-serif; --m-display: "National Park", "Manrope", system-ui, sans-serif; --m-mono: "Atkinson Hyperlegible Mono", "JetBrains Mono", ui-monospace, monospace;
+}
+:root[data-vtheme="atlas"][data-theme="light"] {
+  --m-bg-a: #eff3f0; --m-bg-b: #cfdad5; --m-card: #fbfcfa; --m-ink: #12282b; --m-muted: #4c6163; --m-dot: transparent; --m-dim: 0.3; --m-glow: #d99a1c; --m-halo: #e6ece9;
+  --m-c1: #c9481a; --m-c1-soft: #f7dccf; --m-c2: #8f6400; --m-c2-soft: #f6e6bd; --m-c3: #12689b; --m-c3-soft: #d2e6f2; --m-c4: #ab3563; --m-c4-soft: #f5d9e3;
+  --m-ink-soft: #dbe4e0; --m-muted-soft: #d5dfda; --m-focus: #12282b; --m-band: #12282b; --m-band-ink: #eff3f0; --m-code-bg: #12282b; --m-code-ink: #eef3ef;
+  --m-font: "Atkinson Hyperlegible Next", "Manrope", system-ui, sans-serif; --m-display: "National Park", "Manrope", system-ui, sans-serif; --m-mono: "Atkinson Hyperlegible Mono", "JetBrains Mono", ui-monospace, monospace;
+}
+text.m-tabular { font-variant-numeric: tabular-nums !important; }

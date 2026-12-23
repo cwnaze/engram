@@ -37,11 +37,34 @@ export const h = (tag, attrs = {}, ...kids) => {
   return el;
 };
 
+// Short notices, stacked at the foot of the page; each leaves on its own, or when it's clicked.
+let toasts = null;
 export function toast(msg, ms = 4200) {
-  const el = h("div", { class: "toast", role: "status" }, msg);
-  document.body.append(el);
+  if (!toasts?.isConnected) document.body.append(toasts = h("div", { class: "toasts", role: "status", "aria-live": "polite" }));
+  const el = h("div", { class: "toast", onclick: () => leave() }, msg);
+  toasts.append(el);
+  while (toasts.children.length > 4) toasts.firstChild.remove();
   requestAnimationFrame(() => el.classList.add("in"));
-  setTimeout(() => { el.classList.remove("in"); setTimeout(() => el.remove(), 300); }, ms);
+  const timer = setTimeout(() => leave(), ms);
+  function leave() { clearTimeout(timer); el.classList.remove("in"); setTimeout(() => el.remove(), 260); }
+}
+
+// A question before something that can't be undone or takes long. Resolves true or false.
+export function ask({ title, body = "", yes = "Continue", no = "Cancel", danger = false }) {
+  return new Promise((resolve) => {
+    const back = document.activeElement;
+    const box = h("dialog", { class: "ask", "aria-labelledby": "ask-title" },
+      h("h2", { id: "ask-title" }, title),
+      body ? h("p", {}, body) : null,
+      h("div", { class: "ask-actions" },
+        h("button", { class: "btn", type: "button", onclick: () => box.close("no") }, no),
+        h("button", { class: `btn ${danger ? "danger" : "primary"}`, type: "button", onclick: () => box.close("yes") }, yes)));
+    box.addEventListener("click", (e) => { if (e.target === box) box.close("no"); });
+    box.addEventListener("close", () => { box.remove(); back?.isConnected && back.focus({ preventScroll: true }); resolve(box.returnValue === "yes"); });
+    document.body.append(box);
+    box.showModal();
+    box.querySelector(".ask-actions .btn:last-child").focus();
+  });
 }
 
 export const norm = (s) => String(s ?? "").toLowerCase().replace(/[\s.,;:!?'"`()]+/g, " ").trim();
@@ -103,6 +126,7 @@ export function rich(text) {
 // The themes: each styles the whole app and the videos (and the exported MP4) together, in a light
 // and a dark mode. `mode` is the one it comes in; the other is a switch away.
 export const THEMES = {
+  atlas: { name: "Atlas", mode: "dark" },
   night: { name: "Night", mode: "dark" },
   paper: { name: "Paper", mode: "light" },
   chalkboard: { name: "Chalkboard", mode: "dark" },
@@ -116,7 +140,7 @@ export const THEMES = {
 // ("notebook") in its own mode, or key-mode ("notebook-dark"), the form an export carries.
 export function applyTheme(t, mode) {
   const [name, suffix] = String(t || "").split("-");
-  const key = THEMES[name] ? name : "night";
+  const key = THEMES[name] ? name : "atlas";
   const m = ["light", "dark"].includes(mode) ? mode : ["light", "dark"].includes(suffix) ? suffix : THEMES[key].mode;
   document.documentElement.dataset.vtheme = key;
   document.documentElement.dataset.theme = m;

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import threading
 import time
-import traceback
 import uuid
 from pathlib import Path
 from typing import Literal
@@ -21,11 +21,14 @@ from pydantic import BaseModel, ValidationError
 from . import export as exporter
 from . import llm, narration, plans, secretary, tts, watch, youtube
 from .config import ROOT, settings
-from .lessons import add_video, generate, generate_youtube, grade, more_practice, revise_video, slug, stage_progress, store, wake_paused
+from .lessons import add_video, generate, generate_youtube, grade, more_practice, record_error, revise_video, slug, stage_progress, store, wake_paused
 from .schema import Exam, Lesson, Plan
 from .srs import GRADES, srs
 from . import profile as vault_profile
 from .vault import Vault, hub_units
+
+# failures (lessons.record_error) go to stderr with their time, which is data/server.log for the background server
+logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 app = FastAPI(title="engram")
 
@@ -79,8 +82,9 @@ def _run_job(fn, *args, meta: dict | None = None, with_status: bool = False) -> 
             result = fn(status, *args) if with_status else fn(*args)
             status.update(status="done", result=result, ended=time.time())
         except Exception as e:  # surfaced to the UI as the job's error
-            traceback.print_exc()
-            status.update(status="error", error=str(e) or e.__class__.__name__, ended=time.time())
+            m = meta or {}
+            why = record_error(e, status["stage"], job=m.get("kind", ""), plan=m.get("plan", ""), lesson=m.get("lesson", ""), title=m.get("title", ""))
+            status.update(status="error", error=why, ended=time.time())
 
     threading.Thread(target=work, daemon=True).start()
     return job_id
@@ -143,7 +147,7 @@ def status():
         # per voice: ElevenLabs paces itself (1x), the others play a little faster
         "video_speeds": {p: exporter.speed_for(p) for p in tts.available()},
         # every voice to choose from, for a provider with more than a female and a male one
-        "voice_options": {p: tts.voice_options(p) for p in ("voicestudio", "qwen") if p in tts.available()},
+        "voice_options": {p: tts.voice_options(p) for p in ("voicestudio", "phonon", "qwen") if p in tts.available()},
         "secretary": secretary.status(),
         "warm_voice": tts.warm_voice(),  # logged with each viewing, so the video stats can compare reads
     }
@@ -325,36 +329,38 @@ def active_jobs():
         # a finished job for a plan that was deleted since has nothing left to show
         if j["status"] != "running" and j["meta"].get("plan") and j["meta"]["plan"] not in live_plans:
             continue
-        unit = _unit_counts(j)
         out.append({"id": jid, **j["meta"], "status": j["status"], "stage": j.get("stage", ""),
-                    "progress": _job_progress(j), "elapsed": round(time.time() - j["started"]), "result": j.get("result"), "error": j.get("error"), **unit})
+                    "progress": _job_progress(j), "elapsed": round(time.time() - j["started"]), "result": j.get("result"), "error": j.get("error"), **_making(j)})
     return out
 
 
-def _unit_counts(j: dict) -> dict:
-    """For a unit build: how many lessons are ready, and whether any is paused for the limit."""
-    if not j["meta"].get("plan") or j["status"] != "running" or j["meta"].get("kind") in ("regen", "unit-export", "plan-lesson"):
+def _making(j: dict) -> dict:
+    """For a job making a plan's lessons (its `keys`): the one lesson's step, or how many of them are
+    ready, and whether any is paused for the usage limit."""
+    keys = j["meta"].get("keys")
+    p = plans.get(j["meta"]["plan"]) if keys and j["status"] == "running" else None
+    if p is None:
         return {}
-    try:
-        ls = plans.resolve(plans.get(j["meta"]["plan"]))["lessons"]
-    except Exception:
-        return {}
-    paused = any("paused" in (l.get("stage") or "") for l in ls)
-    return {"lessons_ready": sum(l["status"] == "ready" for l in ls), "lessons_total": len(ls),
-            "stage": "paused" if paused else ""}
+    stages = plans.lesson_stages(p.id)
+    mine = [l for l in p.lessons if l.key in keys]
+    if len(mine) == 1:
+        return {"stage": stages.get(mine[0].key) or ("Writing the unit test" if mine[0].status == "ready" else "")}
+    return {"lessons_ready": sum(l.status == "ready" for l in mine), "lessons_total": len(mine),
+            "stage": next((m for l in mine if "paused" in (m := stages.get(l.key, ""))), "")}
 
 
 def _job_progress(j: dict) -> int:
+    """The one percentage of a job. The plan page shows this number too (plans.build_progress and
+    regen_progress), so the sidebar and the page always agree."""
     if j["status"] != "running":
         return 100
+    if j["meta"].get("kind") == "regen":
+        return plans.regen_progress(j["meta"]["plan"])
+    if j["meta"].get("keys"):
+        p = plans.get(j["meta"]["plan"])
+        return plans.build_progress(p, j["meta"]["keys"]) if p else 0
     if j.get("pct") is not None:
         return j["pct"]
-    if j["meta"].get("plan"):  # a unit: its lessons' average
-        try:
-            ls = plans.resolve(plans.get(j["meta"]["plan"]))["lessons"]
-        except Exception:
-            return 0
-        return round(sum(100 if l["status"] == "ready" else l.get("progress", 0) for l in ls) / max(1, len(ls)))
     return stage_progress(j.get("stage", ""))
 
 
@@ -387,7 +393,8 @@ def create_unit(req: NewUnit):
     if not req.generate:
         return {"plan": plan.id}
     plans.BUILDING.add(plan.id)  # before the thread starts, so the plan page opens already polling
-    _run_job(plans.build, plan.id, settings.jobs, lambda m: None, meta={"kind": "unit", "title": plan.title, "note": req.note, "plan": plan.id})
+    _run_job(plans.build, plan.id, settings.jobs, lambda m: None, meta={"kind": "unit", "title": plan.title, "note": req.note, "plan": plan.id,
+                                                                               "keys": [l.key for l in plan.lessons]})
     return {"plan": plan.id}
 
 
@@ -430,7 +437,7 @@ def make_plan_lessons(plan_id: str, req: MakeLessons):
     title = p.title if everything else (names[0] if len(names) == 1 else f"{len(names)} lessons · {p.title}")
     run = (lambda: plans.build(plan_id, jobs=settings.jobs, log=lambda m: None, keys=todo)) if everything else \
         (lambda: plans.generate_pending(plan_id, jobs=settings.jobs, log=lambda m: None, keys=todo))
-    job_id = _run_job(run, meta={"kind": "plan-lesson", "title": title, "note": p.lessons[0].note if p.lessons else "", "plan": plan_id})
+    job_id = _run_job(run, meta={"kind": "plan-lesson", "title": title, "note": p.lessons[0].note if p.lessons else "", "plan": plan_id, "keys": todo})
     return {"job": job_id, "making": todo}
 
 
@@ -511,7 +518,7 @@ def export_unit(plan_id: str):
         session.calendar_uid = ""
     for entry in plan.lessons:
         entry.status = "ready" if entry.lesson_id else "pending"
-        entry.error = ""
+        entry.error = entry.last_error = ""
     bundle = UnitExport(format="engram-unit-v1", plan=plan,
                         lessons=[_lesson(key) for key in lesson_ids], exams=[_exam(key) for key in exam_ids])
     return Response(bundle.model_dump_json(), media_type="application/json",
@@ -939,7 +946,7 @@ class ExportReq(BaseModel):
     voice: str = ""  # a narration provider; default: VoiceStudio while it's running, else the default voice
     gender: str = "female"
     voicestudio_voice: str = ""  # a voice id for a provider with a menu of voices (VoiceStudio, Qwen); else by gender
-    theme: str = "night"  # the theme to render in (export.THEMES), optionally with its mode: "notebook-dark"
+    theme: str = "atlas"  # the theme to render in (export.THEMES), optionally with its mode: "notebook-dark"
     sound_effects: bool = True  # whooshes, ticks and chimes on the video's events
     music: bool | None = None  # music in videos (music.py): only where no one speaks; off unless asked for
     music_shorts: bool | None = None  # a quiet music bed under shorts: on unless turned off
@@ -1263,6 +1270,7 @@ class Speak(BaseModel):
     gender: str = "female"
     voice: str = ""  # a voice id, for a provider with a menu of voices (VoiceStudio, Qwen); else by gender
     preview: bool = False  # the sidebar's voice preview: VoiceStudio makes it live (slow) instead of only playing rendered lines
+    delivery: str = ""  # how its beat is said (calm, curious, reveal ...), for the voices that follow it
     at: float = 0  # the line's place in the video: Qwen makes live lines in this order
     now: bool = True  # the player is waiting on it (false: a look-ahead, dropped if the player skips away)
     run: int = 0  # the player's position run (a new one on each skip): the latest run's lines go first
@@ -1276,6 +1284,7 @@ def speak(req: Speak):
     try:
         # VoiceStudio is far too slow to speak live: only lines rendered ahead (narration.py) play
         path, timing = tts.synthesize(req.text, provider, "male" if req.gender == "male" else "female", req.voice,
+                                      delivery=req.delivery or None,
                                       cached_only=provider == "voicestudio" and not req.preview, at=req.at, now=req.now, run=req.run)
     except tts.NotRendered as e:
         raise HTTPException(409, str(e))
@@ -1291,6 +1300,7 @@ class Redo(BaseModel):
     provider: str
     gender: str = "female"
     voice: str = ""
+    delivery: str = ""
     caption: str = ""  # the line as shown
     words: list[str] = []  # the words that came out wrong, if they were pointed out
     lesson: str = ""
@@ -1303,7 +1313,7 @@ def redo_line(req: Redo):
         raise HTTPException(400, "That voice can't record lines again")
     try:
         path, timing = tts.redo(req.text, req.provider, "male" if req.gender == "male" else "female", req.voice,
-                                caption=req.caption, words=req.words, lesson=req.lesson)
+                                delivery=req.delivery or None, caption=req.caption, words=req.words, lesson=req.lesson)
     except tts.TTSError as e:
         raise HTTPException(503, str(e))
     # a new file name each time, so the browser doesn't play the old take from its cache
@@ -1384,8 +1394,9 @@ def delete_plan(plan_id: str):
 @app.post("/api/plans/{plan_id}/generate")
 def generate_plan(plan_id: str):
     p = _plan(plan_id)
+    keys = [l.key for l in p.lessons if l.status != "ready" and (plan_id, l.key) not in plans.ACTIVE]
     return {"job": _run_job(lambda: plans.build(plan_id, jobs=settings.jobs, log=lambda m: None),
-                            meta={"kind": "unit" if p.kind == "unit" else "plan", "title": p.title, "plan": plan_id})}
+                            meta={"kind": "unit" if p.kind == "unit" else "plan", "title": p.title, "plan": plan_id, "keys": keys})}
 
 
 class Regen(BaseModel):
@@ -1400,18 +1411,11 @@ def regen_plan_videos(plan_id: str, req: Regen | None = None):
         raise HTTPException(409, "New videos are already being made for this plan")
     keys = (req.keys if req else []) or None
     job_id = ""
-    n = sum(1 for l in p.lessons if l.lesson_id and l.status == "ready")
 
     def step(m: str) -> None:
-        j = jobs[job_id]
-        j["stage"] = m
-        mm = re.match(r"Lecture (\d+) of (\d+): (.*)", m)
-        if mm:  # overall percent: finished lectures plus how far the current one is
-            k, total, rest = int(mm.group(1)), int(mm.group(2)), mm.group(3)
-            here = 100 if rest == "ready" else stage_progress(rest)
-            j["pct"] = round(((k - 1) + here / 100) / total * 100)
+        jobs[job_id]["stage"] = m
 
-    plans.REGEN[plan_id] = {"order": [], "current": None, "stage": "Starting", "done": []}  # visible before the thread runs
+    plans.REGEN[plan_id] = plans.new_regen(stage="Starting")  # visible before the thread runs
     job_id = _run_job(lambda: plans.regen_videos(plan_id, log=step, keys=keys), meta={"kind": "regen", "title": f"New videos · {p.title}", "plan": plan_id})
     return {"job": job_id}
 

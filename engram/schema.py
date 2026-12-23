@@ -112,6 +112,8 @@ class MotionBeat(BaseModel):
     teach: str = ""  # what is being taught during this beat (the verification table's column)
     plan: str = ""  # the motion plan: what builds, transforms, highlights, and on which word
     actions: list[dict] = []
+    # how the line is read aloud (script.DELIVERY); voices that can't act on it ignore it
+    delivery: str = ""
     # set on the beat that asks the scene's key question out loud, before its payoff
     predict: Optional[Predict] = None
 
@@ -126,6 +128,8 @@ class MotionScene(BaseModel):
     part: int = 0
     # a concept scene's natural wrong idea, stated so it sounds right: the scene shows it, then breaks it
     misconception: str = ""
+    # where it's staged when the camera tilts (web/stage3d.js SETS): table, space, field, city, stage
+    set: str = ""
 
 
 class Part(BaseModel):
@@ -188,6 +192,9 @@ class PlanLesson(BaseModel):
     lesson_id: str = ""
     status: Literal["pending", "generating", "ready", "error"] = "pending"
     error: str = ""
+    # the last failure, kept while a retry runs (`error` is cleared then) and gone once it's made. On a
+    # ready YouTube video: why its shorts weren't made
+    last_error: str = ""
     # what to make: "full" (lesson + video), "questions" (no video), "youtube" (only the video);
     # empty means the plan's choice (Plan.make)
     make: str = ""

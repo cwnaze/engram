@@ -1,17 +1,19 @@
 """Every theme keeps its video readable: text on the ground, and the four concept colors (which
-carry meaning across a lesson) readable and clearly different from each other."""
+carry meaning across a lesson) readable and clearly different from each other. And every theme keeps
+the app around it readable: its text, its buttons, and the marks for right and wrong."""
 import itertools
 import re
 from pathlib import Path
 
 import pytest
 
-CSS = (Path(__file__).resolve().parent.parent / "web" / "app.css").read_text(encoding="utf-8")
-THEMES = ("night", "paper", "chalkboard", "blueprint", "notebook", "studio", "warm")
+WEB = Path(__file__).resolve().parent.parent / "web"
+CSS = "\n".join((WEB / f).read_text(encoding="utf-8") for f in ("app.css", "film.css"))  # Atlas's video palette is in film.css
+THEMES = ("atlas", "night", "paper", "chalkboard", "blueprint", "notebook", "studio", "warm")
 
 
 def _vars(block: str) -> dict[str, str]:
-    return dict(re.findall(r"(--m-[\w-]+):\s*([^;]+);", block))
+    return dict(re.findall(r"(--[\w-]+):\s*([^;]+);", block))
 
 
 MODES = ("light", "dark")
@@ -26,9 +28,9 @@ def _blocks(selector: str) -> dict[str, str]:
 
 
 def palette(theme: str, mode: str) -> dict[str, str]:
-    """A theme's video colors in a mode: the base palette (Paper light), the base dark palette for
+    """A theme's colors in a mode, the app's and the videos': the base palette (Paper light), the base dark palette for
     dark mode, then the theme's own block for that mode. Paper has no block of its own."""
-    base = _vars(re.search(r":root \{[^}]*--m-bg-a[^}]*\}", CSS).group(0))
+    base = _blocks(":root")
     if mode == "dark":
         base = {**base, **_blocks(':root[data-theme="dark"]')}
     if theme == "paper":
@@ -80,3 +82,21 @@ def test_concept_colors_are_distinct(theme, mode):
     p = palette(theme, mode)
     for a, b in itertools.combinations(("--m-c1", "--m-c2", "--m-c3", "--m-c4"), 2):
         assert distance(p[a], p[b]) >= 30, f"{theme} {mode}: {a} and {b} look alike ({distance(p[a], p[b]):.0f})"
+
+
+@pytest.mark.parametrize("theme,mode", CASES)
+def test_app_is_readable(theme, mode):
+    p = palette(theme, mode)
+    for ground in (p["--paper"], p["--paper-2"], p["--card"]):
+        for text in ("--ink", "--ink-2"):
+            assert contrast(p[text], ground) >= 4.5, f"{theme} {mode}: {text} on {ground} is {contrast(p[text], ground):.2f}"
+        # faint text (counts, crumbs, placeholders), and the words that say right or wrong
+        for text in ("--ink-3", "--teal", "--bad"):
+            assert contrast(p[text], ground) >= 4.5, f"{theme} {mode}: {text} on {ground} is {contrast(p[text], ground):.2f}"
+        assert contrast(p["--accent"], ground) >= 3, f"{theme} {mode}: the accent on {ground}"
+    assert contrast(p["--accent-ink"], p["--accent"]) >= 4.5, f"{theme} {mode}: a primary button's label"
+
+
+def test_every_theme_in_the_menu_is_checked():
+    menu = re.search(r"export const THEMES = \{(.*?)\n\};", (WEB / "util.js").read_text(encoding="utf-8"), re.S).group(1)
+    assert tuple(re.findall(r"^  (\w+):", menu, re.M)) and set(re.findall(r"^  (\w+):", menu, re.M)) == set(THEMES)

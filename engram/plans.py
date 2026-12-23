@@ -27,7 +27,7 @@ from . import lessons as lessons_mod
 from . import narration
 from . import secretary
 from .config import settings
-from .schema import Exam, Plan, PlanLesson
+from .schema import Exam, Lesson, Plan, PlanLesson
 from .srs import srs
 from .vault import Vault
 from .writing import MATH_TEXT, WRITING
@@ -217,13 +217,15 @@ def resolve(plan: Plan) -> dict:
     sessions.sort(key=lambda x: (x["start"] is None, x["start"] or ""))
     lessons = []
     elsewhere = _live_elsewhere(plan.id)  # stages of a generation running in another process (the CLI)
+    stages = lesson_stages(plan.id)
+    building = plan.id in BUILDING or bool(elsewhere) or any(p == plan.id for p, _ in ACTIVE)
     for l in plan.lessons:
-        stage = STAGES.get((plan.id, l.key)) or elsewhere.get(l.key, "")
+        stage = stages.get(l.key, "")
         lessons.append({**l.model_dump(), "done": progress.get(l.lesson_id, []) if l.lesson_id else [],
                         "has_video": _has_video(l.lesson_id) if l.lesson_id else make_of(plan, l) != "questions",
                         "make": make_of(plan, l),
                         "stage": stage,
-                        "progress": lessons_mod.stage_progress(stage) if l.status == "generating" else 0})
+                        "progress": lesson_progress(plan, l, stage) if l.status == "generating" else 0})
     exam_date = parse_time(plan.exam.date) if plan.exam and plan.exam.date else None
     return {
         **plan.model_dump(),
@@ -232,8 +234,11 @@ def resolve(plan: Plan) -> dict:
         "exam_days": (exam_date.date() - today).days if exam_date else None,
         "cards": srs.plan_card_stats(plan.id),
         "secretary": bool(events) or secretary.status().get("connected", False),
-        "building": plan.id in BUILDING or bool(elsewhere) or any(p == plan.id for p, _ in ACTIVE),
-        "regen": ({**REGEN[plan.id], "progress": lessons_mod.stage_progress(REGEN[plan.id]["stage"])} if plan.id in REGEN else None),
+        "building": building,
+        # percent of the lessons being made now (the same number as the job's in /api/jobs)
+        "progress": build_progress(plan) if building else None,
+        # its `progress` is the current lesson's; `overall` is the whole run's, as in /api/jobs
+        "regen": {**regen, "overall": regen_progress(plan.id)} if (regen := REGEN.get(plan.id)) else None,
         "lesson_index": {k: v.lesson_id for k, v in lesson_by_key.items()},
     }
 
@@ -327,13 +332,18 @@ def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool 
     """Generate every lesson in the plan that isn't ready yet (or just `keys`). Safe to re-run, and
     to run alongside another: a lesson already being made in this process is left to that run."""
     vault = Vault()
+    retry: set[str] = set()  # lessons an earlier run failed at or was cut off from
     with editing(plan_id) as plan:
         with _active_lock:
             todo = [l.key for l in plan.lessons if (l.status in ("pending", "generating") or (retry_errors and l.status == "error"))
                     and (keys is None or l.key in keys) and (plan_id, l.key) not in ACTIVE]
             ACTIVE.update((plan_id, k) for k in todo)
+            RUN.update({(plan_id, k): False for k in todo})
         for l in plan.lessons:
             if l.key in todo:
+                if l.status != "pending" or l.last_error:
+                    retry.add(l.key)
+                l.last_error = l.error or l.last_error  # `error` clears for the retry; this stays
                 l.status, l.error = "generating", ""
         context = plan.context
 
@@ -345,6 +355,13 @@ def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool 
         what = make_of(plan, spec)
         lessons_mod.stop_with(stop)
         t0 = time.time()
+        shorts_error = ""
+
+        def shorts_failed(e: Exception) -> None:  # the video is made and stays: only its shorts are missing
+            nonlocal shorts_error
+            why = lessons_mod.record_error(e, "Making the shorts", plan=plan_id, key=key, title=spec.section or spec.note)
+            shorts_error = f"The shorts weren't made: {why}"[:500]
+
         try:
             def stage(m: str) -> None:
                 if stop.is_set():  # the plan's own flag: storyboard batches log from worker threads too
@@ -353,29 +370,37 @@ def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool 
                 _live_write(plan_id)
 
             lessons_mod.check_stop()  # stopped before this lesson's turn came
-            if what == "youtube":
-                lesson = lessons_mod.generate_youtube(vault, spec.note, spec.section, spec.focus, context, log=stage, shorts=True)
+            lesson = _already_made(spec, what, context, key in retry)
+            if lesson:
+                stage("Reusing the finished lesson")
+            elif what == "youtube":
+                lesson = lessons_mod.generate_youtube(vault, spec.note, spec.section, spec.focus, context, log=stage,
+                                                      shorts=True, shorts_failed=shorts_failed)
             else:
                 lesson = lessons_mod.generate(vault, spec.note, spec.section, spec.focus, context, log=stage, video=what == "full")
             lessons_mod.store.save(lesson)
+            with editing(plan_id) as p:  # noted before anything else can fail, so a retry finds it
+                next(l for l in p.lessons if l.key == key).lesson_id = lesson.id
             narration.after_generate(lesson, narration.PLAN_VOICE.get(plan_id))
             if lesson.practice:
                 due, deadline = _card_schedule(plan, key)
                 srs.add_cards(lesson.id, [c.model_dump() for c in lesson.practice], due=due, deadline=deadline, plan_id=plan_id)
             with editing(plan_id) as p:
                 entry = next(l for l in p.lessons if l.key == key)
-                entry.lesson_id, entry.status = lesson.id, "ready"
+                entry.lesson_id, entry.status, entry.last_error = lesson.id, "ready", shorts_error
             log(f"ready  {key}  {lesson.title}  ({time.time() - t0:.0f}s)")
         except lessons_mod.Stopped:  # back to not made yet; its saved draft and storyboards stay for next time
             with editing(plan_id) as p:
                 entry = next(l for l in p.lessons if l.key == key)
                 entry.status, entry.error = "pending", ""
             log(f"stopped  {key}")
-        except Exception as e:  # recorded on the plan; re-run to retry
+        except Exception as e:  # recorded on the plan and in errors.jsonl; re-run to retry
+            why = lessons_mod.record_error(e, STAGES.get((plan_id, key), ""), plan=plan_id, key=key, title=spec.section or spec.note)
+            RUN[(plan_id, key)] = True
             with editing(plan_id) as p:
                 entry = next(l for l in p.lessons if l.key == key)
-                entry.status, entry.error = "error", str(e)[:500]
-            log(f"error  {key}  {spec.note} › {spec.section}: {e}")
+                entry.status, entry.error, entry.last_error = "error", why[:500], why[:500]
+            log(f"error  {key}  {spec.note} › {spec.section}: {why}")
         finally:
             lessons_mod.stop_with(None)
             STAGES.pop((plan_id, key), None)
@@ -389,10 +414,81 @@ def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool 
         _live_path(plan_id).unlink(missing_ok=True)
         # the last run of this plan to finish clears its stop, so the next Make starts fresh
         with _active_lock:
+            for k in todo:
+                if (plan_id, k) not in ACTIVE:  # unless another run has taken it up since
+                    RUN.pop((plan_id, k), None)
             if not any(p == plan_id for p, _ in ACTIVE):
                 STOPS.pop(plan_id, None)
     plan = get(plan_id)
     return {"ready": sum(l.status == "ready" for l in plan.lessons), "errors": sum(l.status == "error" for l in plan.lessons), "total": len(plan.lessons)}
+
+
+def _already_made(entry: PlanLesson, what: str, context: str, retry: bool) -> Lesson | None:
+    """The finished lesson an earlier run made for this entry, if it got that far before failing."""
+    lesson = lessons_mod.store.get(entry.lesson_id) if entry.lesson_id else None
+    if lesson:
+        fits = lesson.youtube == (what == "youtube") and (what == "questions" or bool(lesson.video or lesson.visualize))
+        return lesson if fits else None
+    # A video from before that was noted on the entry: same note and section, in no plan. A lesson
+    # doesn't say what it was asked to focus on, so an entry with a focus can't be matched; and a
+    # draft means the entry's own video is underway or holds the finished one, which generate_youtube
+    # picks up (with its shorts).
+    if what != "youtube" or not retry or entry.focus or lessons_mod.youtube_draft(entry.note, entry.section, entry.focus, context).exists():
+        return None
+    taken = {l.lesson_id for p in all_plans() for l in p.lessons}
+    for row in lessons_mod.store.list():  # newest first
+        if row["youtube"] and not row["short_of"] and row["id"] not in taken \
+                and (row["source_note"], row["source_section"]) == (entry.note, entry.section):
+            lesson = lessons_mod.store.get(row["id"])
+            if lesson and lesson.video:
+                return lesson
+    return None
+
+
+# ---------------------------------------------------------------- progress
+
+# One number per job, worked out here only: /api/jobs and the plan page both show it.
+
+VIDEO_SHARE = 0.75  # of a YouTube lesson's time; its six shorts take the rest
+
+
+def lesson_stages(plan_id: str) -> dict[str, str]:
+    """{lesson key: the step it's on} for the plan's lessons being made, here or by the CLI."""
+    return {**_live_elsewhere(plan_id), **{k: m for (p, k), m in list(STAGES.items()) if p == plan_id}}
+
+
+def lesson_progress(plan: Plan, entry: PlanLesson, stage: str) -> int:
+    """Rough percent done of a lesson being made, from the step it's on."""
+    pct = lessons_mod.stage_progress(stage)
+    if make_of(plan, entry) != "youtube":
+        return pct
+    # the video, then its shorts: one bar over both, instead of one that fills and starts again
+    if re.match(r"Planning \d+ shorts|Short \d+ of", stage):
+        return round(100 * VIDEO_SHARE + (1 - VIDEO_SHARE) * pct)
+    return pct if re.match(r"The shorts failed|Made \d+ short|Reusing the finished lesson", stage) else round(VIDEO_SHARE * pct)
+
+
+def build_progress(plan: Plan, keys: list[str] | None = None) -> int:
+    """Percent done of the lessons being made: the average over `keys` (a job's lessons), or over every
+    lesson in the runs going now. One that failed counts as finished: its run has moved on."""
+    run = {**_live_read(plan.id).get("run", {}), **{k: failed for (p, k), failed in list(RUN.items()) if p == plan.id}}
+    stages = lesson_stages(plan.id)
+    mine = [l for l in plan.lessons if l.key in (run if keys is None else keys)]
+    if not mine:
+        return 0
+    done = sum(100 if l.status == "ready" or run.get(l.key) else
+               lesson_progress(plan, l, stages.get(l.key, "")) if l.status == "generating" else 0 for l in mine)
+    return min(99, round(done / len(mine)))  # 100 is for a job that's over (a unit may still be writing its test)
+
+
+def regen_progress(plan_id: str) -> int:
+    """Percent done of the videos being remade: the finished ones plus how far the current one is."""
+    r = REGEN.get(plan_id)
+    if r is None:
+        return 99  # its job is just closing
+    over = r["done"] + r["skipped"]
+    here = r["progress"] / 100 if r["current"] and r["current"] not in over else 0
+    return min(99, round(100 * (len(over) + here) / max(1, len(r["order"]))))
 
 
 # ---------------------------------------------------------------- units
@@ -405,6 +501,9 @@ STAGES: dict[tuple[str, str], str] = {}
 # (plan id, lesson key) of every lesson a run in this process is making, so a whole-unit run and a
 # single-lesson run never make the same lesson twice
 ACTIVE: set[tuple[str, str]] = set()
+# (plan id, lesson key) of every lesson in the runs going now, those already finished included until
+# their run ends -> whether it failed: what the run's percentage is worked out over
+RUN: dict[tuple[str, str], bool] = {}
 _active_lock = threading.Lock()
 # plan id -> its stop flag while lessons of it are being made (stop() sets it)
 STOPS: dict[str, threading.Event] = {}
@@ -435,7 +534,8 @@ def _live_write(plan_id: str) -> None:
         try:
             if stages:
                 tmp = path.with_suffix(f".{os.getpid()}.tmp")
-                tmp.write_text(json.dumps({"pid": os.getpid(), "stages": stages}), encoding="utf-8")
+                tmp.write_text(json.dumps({"pid": os.getpid(), "stages": stages,
+                                           "run": {k: failed for (p, k), failed in list(RUN.items()) if p == plan_id}}), encoding="utf-8")
                 tmp.replace(path)
             else:
                 path.unlink(missing_ok=True)
@@ -465,16 +565,19 @@ def _alive(pid: int) -> bool:
         return False
 
 
-def _live_elsewhere(plan_id: str) -> dict[str, str]:
-    """{lesson key: stage} of a generation in another live process, else {}."""
+def _live_read(plan_id: str) -> dict:
+    """The live file of a generation in another live process, else {}."""
     try:
         data = json.loads(_live_path(plan_id).read_text(encoding="utf-8"))
         pid = int(data["pid"])
-        if pid == os.getpid() or not _alive(pid):
-            return {}
-        return {str(k): str(v) for k, v in (data.get("stages") or {}).items()}
+        return {} if pid == os.getpid() or not _alive(pid) else data
     except (OSError, ValueError, KeyError, TypeError):
         return {}
+
+
+def _live_elsewhere(plan_id: str) -> dict[str, str]:
+    """{lesson key: stage} of a generation in another live process, else {}."""
+    return {str(k): str(v) for k, v in (_live_read(plan_id).get("stages") or {}).items()}
 
 
 def create_unit(vault: Vault, note_name: str, unit: str = "", focus: str = "", videos: bool = True, make: str = "") -> Plan:
@@ -602,15 +705,22 @@ def build(plan_id: str, jobs: int = 2, log=print, keys: list[str] | None = None)
                 try:
                     result["exam"] = exam.result().id
                 except Exception as e:  # the lessons still count; the plan page offers a retry
-                    log(f"error  unit test: {e}")
-                    result["exam_error"] = str(e)[:500]
+                    why = lessons_mod.record_error(e, "Writing the unit test", plan=plan_id, title=plan.title)
+                    log(f"error  unit test: {why}")
+                    result["exam_error"] = why[:500]
         return result
     finally:
         BUILDING.discard(plan_id)
 
 
-# plan id -> the regeneration running for it: {"order": [keys], "current": key, "stage": str, "done": [keys]}
+# plan id -> the regeneration running for it (see new_regen)
 REGEN: dict[str, dict] = {}
+
+
+def new_regen(order: list[str] | None = None, stage: str = "") -> dict:
+    """order: the lessons being remade; current: the one being made, with its step and percent; done
+    and skipped: the ones behind it."""
+    return {"order": order or [], "current": None, "stage": stage, "progress": 0, "done": [], "skipped": []}
 
 
 def regen_videos(plan_id: str, log=print, keys: list[str] | None = None) -> dict:
@@ -624,7 +734,7 @@ def regen_videos(plan_id: str, log=print, keys: list[str] | None = None) -> dict
         raise KeyError(plan_id)
     vault = Vault()
     todo = [l for l in plan.lessons if l.lesson_id and l.status == "ready" and (not keys or l.key in keys)]
-    state = REGEN[plan_id] = {"order": [l.key for l in todo], "current": None, "stage": "", "done": []}
+    state = REGEN[plan_id] = new_regen([l.key for l in todo])
     # an overnight run spans usage limits: keep the Mac from idle-sleeping for the whole run, waits
     # included (a sleeping Mac would only resume in the morning). A closed lid still sleeps.
     awake = None
@@ -650,10 +760,11 @@ def _regen(plan, vault, todo, state, log) -> dict:
 
     done = 0
     for i, entry in enumerate(todo, 1):
-        state["current"] = entry.key
+        state.update(current=entry.key, stage="", progress=0)
         lesson = lessons_mod.store.get(entry.lesson_id)
         note = vault.read(entry.note)
         if lesson is None or note is None:
+            state["skipped"].append(entry.key)
             log(f"Lecture {i} of {len(todo)}: skipped (lesson or note missing)")
             continue
         body = strip_for_prompt(note["body"])
@@ -671,6 +782,8 @@ def _regen(plan, vault, todo, state, log) -> dict:
         (old / "regen.json").write_text(json.dumps({"plan": plan.id, "started": int(time.time())}), encoding="utf-8")
         def step(m, i=i):
             state["stage"] = m
+            if not m.startswith(("paused", "failed", "skipped")):  # waiting: it stays where it was
+                state["progress"] = lessons_mod.stage_progress(m)
             log(f"Lecture {i} of {len(todo)}: {m}")
         # a working copy without the old video: resuming must build on this run's storyboards, never
         # quietly re-render the video being replaced
@@ -691,6 +804,7 @@ def _regen(plan, vault, todo, state, log) -> dict:
                 resume = True
             except Exception as e:  # anything else (an unrecognized limit message, a network drop):
                 failures += 1       # wait and retry from what's saved, a few times, then move on
+                lessons_mod.record_error(e, state["stage"], plan=plan.id, key=entry.key, lesson=lesson.id, title=tag)
                 if failures > 4:
                     step(f"skipped after {failures} failures: {str(e)[:160]}")
                     break
@@ -699,6 +813,7 @@ def _regen(plan, vault, todo, state, log) -> dict:
                 wait_until(wake)
                 resume = True
         if video is None:
+            state["skipped"].append(entry.key)
             continue
         fresh = lessons_mod.store.get(entry.lesson_id) or lesson  # pick up any edits made meanwhile
         fresh.video, fresh.visualize = video, []
@@ -716,7 +831,7 @@ def attach_lesson(plan_id: str, key: str, lesson_id: str) -> None:
         entry = next((l for l in plan.lessons if l.key == key), None)
         if entry is None:
             raise KeyError(key)
-        entry.lesson_id, entry.status, entry.error = lesson_id, "ready", ""
+        entry.lesson_id, entry.status, entry.error, entry.last_error = lesson_id, "ready", "", ""
     lesson = lessons_mod.store.get(lesson_id)
     if lesson is None:
         raise KeyError(lesson_id)

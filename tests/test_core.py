@@ -413,7 +413,7 @@ def test_revise_applies_notes_then_reverifies(tmp_path, monkeypatch):
     lesson = base.model_copy(update={"id": "rev", "video": Video.model_validate(GOOD)})
     monkeypatch.setattr(video, "FILM", tmp_path)
     seen = {}
-    monkeypatch.setattr(video, "_repair_whole", lambda v, asks: seen.setdefault("asks", asks) and v)
+    monkeypatch.setattr(video, "repair", lambda v, asks, **k: seen.setdefault("asks", asks) and v)
     monkeypatch.setattr(video, "make_video", lambda work, note, body, context="", log=None, resume=False: (seen.setdefault("resume", resume) and work.video, {}))
     out = video.revise(lesson, "Heaps", "body", "Slow down the swap\n\nLabel the root", scene=2)
     assert seen["asks"] == ["Scene 2: The video's creator watched it and wants this changed: Slow down the swap",
@@ -541,7 +541,7 @@ def test_qwen_lists_presets_and_cloned_voices_and_keeps_the_chosen_one(tmp_path,
 
     spoken = []
     monkeypatch.setattr(tts, "available", lambda: ["qwen", "browser"])
-    monkeypatch.setattr(tts, "_qwen_tts", lambda text, voice, out: (spoken.append(voice), out.write_bytes(b"wav"), {"starts": [], "duration": 1.0})[2])
+    monkeypatch.setattr(tts, "_qwen_tts", lambda text, voice, out, delivery: (spoken.append(voice), out.write_bytes(b"wav"), {"starts": [], "duration": 1.0})[2])
     tts.synthesize("One line.", "qwen", voice="clone:the-explainer")
     tts.synthesize("One line.", "qwen", voice="nobody")  # not a Qwen voice: the gender's default
     tts.synthesize("One line.", "qwen", gender="male")
@@ -598,7 +598,7 @@ def test_rendering_qwen_ahead_batches_uncached_lines_into_the_playback_cache(tmp
     assert tts.render_qwen(lines, voice="ryan") == {"made": 3, "already": 0, "failed": 0}
     assert batches == [(["One.", "Two."], "ryan"), (["Three."], "ryan")]  # duplicates and blanks skipped
     path, timing = tts.synthesize("Two.", "qwen", voice="ryan", cached_only=True)  # playback finds it
-    assert path.exists() and timing == {"starts": [], "duration": 0.1}
+    assert path.exists() and len(timing["starts"]) == 1 and timing["duration"] > 0.1  # the line, then its pause
     assert tts.render_qwen(lines + ["Four."], voice="ryan") == {"made": 1, "already": 3, "failed": 0}
 
 

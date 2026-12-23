@@ -16,7 +16,7 @@ import urllib.request
 
 from . import config
 
-TTS = ["auto", "elevenlabs", "voicestudio", "qwen", "kokoro", "say", "browser"]
+TTS = ["auto", "elevenlabs", "voicestudio", "phonon", "qwen", "kokoro", "say", "browser"]
 BACKEND_HELP = "Add a fallback to keep going when the first one hits its usage limit."
 
 
@@ -29,7 +29,7 @@ def _f(key, label, kind="text", default="", help="", options=None, restart=False
 
 SECTIONS = [
     {"id": "voice", "title": "Narration voice", "intro": "Which text-to-speech service reads the lessons. "
-     "On auto, engram uses the first one that's set up, in this order: ElevenLabs, VoiceStudio, Qwen, Kokoro, macOS, the browser.",
+     "On auto, engram uses the first one that's set up, in this order: ElevenLabs, VoiceStudio, Phonon, Qwen, Kokoro, macOS, the browser.",
      "fields": [_f("ENGRAM_TTS", "Default voice provider", "select", "auto", options=TTS,
                    help="The voice a new browser starts with. Each browser remembers the one picked in the sidebar.")]},
     {"id": "elevenlabs", "title": "ElevenLabs", "link": "https://elevenlabs.io/app/settings/api-keys",
@@ -48,6 +48,8 @@ SECTIONS = [
          _f("ELEVENLABS_SIMILARITY", "Similarity", "number", "0.8", builtin="0.8", help="How closely it keeps to the voice (0 to 1)."),
          _f("ENGRAM_WARM_VOICE", "Warmer read (experiment)", "bool", "false",
             help="A little more expression (stability 0.55, style 0.2) for a warmer, more positive narrator. Lines are recorded again in the new read, which uses credits. Video stats compare viewings with it on and off."),
+         _f("ELEVENLABS_DIRECTED", "Follow the script's delivery", "bool", "false",
+            help="Reads a hook, a question or a reveal differently, and a little slower throughout. Replaces the warmer read. Lines are recorded again, which uses credits."),
          _f("ELEVENLABS_CHECK", "Re-record lines that sound wrong", "bool", "false",
             help="Transcribes each new line on this computer and records it again (up to twice) if a word seems wrong. Off by default: it mishears about one line in five, and each of those costs three recordings. Use the player's Misread button instead."),
      ]},
@@ -62,11 +64,13 @@ SECTIONS = [
      ]},
     {"id": "local", "title": "Local voices", "intro": "Free voices that run on this computer.",
      "fields": [
+         _f("PHONON_VOICE_FEMALE", "Phonon female voice", default="maeve", help="maeve, imogen, marlowe or delia."),
+         _f("PHONON_VOICE_MALE", "Phonon male voice", default="sterling", help="sterling, russell, easton, miles, hugh or spencer."),
          _f("QWEN_VOICE_FEMALE", "Qwen female voice", default="serena", help="A Qwen3-TTS speaker, or clone:<name> for data/voices/<name>.wav."),
          _f("QWEN_VOICE_MALE", "Qwen male voice", default="ryan"),
          _f("QWEN_TEMPERATURE", "Qwen temperature", "number", "0.5", restart=True),
          _f("KOKORO_VOICE_FEMALE", "Kokoro female voice", default="af_heart"),
-         _f("KOKORO_VOICE_MALE", "Kokoro male voice", default="am_michael"),
+         _f("KOKORO_VOICE_MALE", "Kokoro male voice", default="am_fenrir"),
          _f("SAY_VOICE_FEMALE", "macOS female voice", default="Samantha", help="Any name from `say -v ?`."),
          _f("SAY_VOICE_MALE", "macOS male voice", default="Eddy (English (US))"),
      ]},

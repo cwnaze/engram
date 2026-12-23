@@ -26,6 +26,8 @@ from zipfile import ZipFile
 from pathlib import Path
 
 from . import tts
+from . import delivery as directing
+from .browser import GPU, launch
 from .config import settings
 from .lessons import _ask_json, store
 from .schema import Lesson
@@ -35,19 +37,19 @@ DRAFTS = settings.data / "drafts"
 FPS = 30
 RATE = 48000  # audio sample rate of the mixed track
 # the themes web/util.js defines (THEMES there); an export renders in one of them
-THEMES = ("night", "paper", "chalkboard", "blueprint", "notebook", "studio", "warm")
+THEMES = ("atlas", "night", "paper", "chalkboard", "blueprint", "notebook", "studio", "warm")
 CHECK_HOLD = 10.0  # seconds a quick check stays up before its answer is revealed
 REVEAL_TAIL = 1.2  # seconds the revealed answer stays up after the narrator finishes
 # An exported video plays this much faster than the film's own clock (picture, voice, captions and
 # chapters together; the voice keeps its pitch). At 1.0 the YouTube render felt a hair slow.
 SPEED = float(os.environ.get("ENGRAM_VIDEO_SPEED", "1.07"))
-# ElevenLabs already reads at a natural pace; sped up 7% like the others, it sounded hurried
+# ElevenLabs and Phonon already read at a natural pace; sped up 7% like the others, it sounded hurried
 ELEVENLABS_SPEED = float(os.environ.get("ENGRAM_ELEVENLABS_SPEED", "1.0"))
 
 
 def speed_for(provider: str) -> float:
     """How fast a video narrated by this voice plays (the player starts there too)."""
-    return ELEVENLABS_SPEED if provider == "elevenlabs" else SPEED
+    return ELEVENLABS_SPEED if provider in ("elevenlabs", "phonon") else SPEED
 
 
 class ExportError(RuntimeError):
@@ -97,6 +99,24 @@ Spell EVERY variable letter the way a voice must say it, the same way every time
 is "the point one, two"; f_x is "f sub ex".
 Reply with one JSON object and nothing else: {"checks": [{"scene": <scene number>, "ask": str,
 "reveal": str, "why": {"<letter>": str}}]}"""
+
+
+# Added to the request, not to REVEAL_SYSTEM: that text is part of the cache's key, and a new key would
+# write and record every finished lesson's reveals again.
+REVEAL_MARKS = """
+
+In "ask" and "reveal", write anything the voice must say differently from how it's written as
+{on screen|spoken}, the spoken part one word joined with hyphens: "{x|ex} is less than {n|en}",
+"the matrix {A|Ay}", "{f_x|f-sub-ex}", "{O(n)|O-of-n}". This replaces spelling letters out bare."""
+
+
+def _marked(text: str) -> tuple[str, str] | None:
+    """(spoken, on screen) of a line with {on screen|spoken} marks; None when it has none."""
+    from .script import SAY
+
+    if not SAY.search(text):
+        return None
+    return SAY.sub(lambda m: m[2].strip().replace(" ", "-"), text), SAY.sub(lambda m: m[1].strip().replace(" ", "\u00a0"), text)
 
 
 # The reveals are written to be spoken: a variable is spelled the way the voice says it ("en minus
@@ -206,7 +226,7 @@ def _reveals(lesson: Lesson, log=print) -> dict[int, dict]:
         except (ValueError, KeyError):
             pass
     log("Writing the quick-check reveals")
-    reply = _ask_json(REVEAL_SYSTEM, prompt, effort="low", tier="light", step="reveal")
+    reply = _ask_json(REVEAL_SYSTEM + REVEAL_MARKS, prompt, effort="low", tier="light", step="reveal")
     by_scene = {int(c.get("scene", 0)) - 1: c for c in reply.get("checks") or [] if isinstance(c, dict)}
     out = {}
     for si, ck in checks.items():
@@ -219,7 +239,15 @@ def _reveals(lesson: Lesson, log=print) -> dict[int, dict]:
             "reveal": str(got.get("reveal") or f"The answer is {letter}. {ck.explanation}"),
             "why": {str(k): str(v) for k, v in (got.get("why") or {}).items()},
         }
-    _captions(out)
+        for k in ("ask", "reveal"):  # the marks say both what's spoken and what's shown
+            if marked := _marked(out[si][k]):
+                out[si][k], out[si][f"{k}_shown"] = marked
+            else:
+                out[si][f"{k}_shown"] = out[si][k]
+        out[si]["why_shown"] = dict(out[si]["why"])
+    # a reply that spelled its letters out bare anyway ("ex") still gets screen versions written
+    if any(shown(ck[k]) != ck[k] for ck in out.values() for k in ("ask", "reveal") if ck[f"{k}_shown"] == ck[k]):
+        _captions(out)
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps({"key": key, "checks": out}, indent=2), encoding="utf-8")
     return {si: _for_screen(v) for si, v in out.items()}
@@ -278,9 +306,12 @@ def _decode(path: Path, tempo: float = 1.0):
     return np.frombuffer(raw, dtype=np.float32)
 
 
-def _voice(text: str, provider: str, gender: str, voicestudio_voice: str = "") -> dict:
-    path, timing = tts.synthesize(text, provider, gender, voicestudio_voice)
+def _voice(text: str, provider: str, gender: str, voicestudio_voice: str = "", how: str = "") -> dict:
+    """One line's clip, said the way its beat asks (`how`: calm, curious, reveal ...) by a voice that can."""
+    path, timing = tts.synthesize(text, provider, gender, voicestudio_voice, delivery=how or None)
     samples = _decode(path)
+    if provider not in tts.DIRECTED:  # those come levelled; every other voice is levelled here
+        samples = directing.master(samples, RATE)
     duration = len(samples) / RATE
     starts = (timing or {}).get("starts") or []
     return {"samples": samples, "duration": round(duration, 3), "starts": starts}
@@ -293,7 +324,7 @@ def _voice_passage(texts: list[str], gender: str, previous: str = "") -> list[di
     voice reads the passage with its natural pace and intonation; the lines still land on their
     beats, since each clip is placed on the film's clock like a single line."""
     path, info = tts.synthesize_passage(texts, gender, "", previous)
-    samples = _decode(path)
+    samples = directing.master(_decode(path), RATE)
     total = len(samples) / RATE
     starts, ends, text = info["starts"], info["ends"], info["text"]
     if len(starts) != len(text) or len(ends) != len(text):
@@ -323,7 +354,8 @@ def _passages(texts: list[str], limit: int = 0) -> list[list[int]]:
     return groups + ([cur] if cur else [])
 
 
-def _voice_scene(texts: list[str], provider: str, gender: str, voicestudio_voice: str, previous: str = "") -> list[dict]:
+def _voice_scene(texts: list[str], provider: str, gender: str, voicestudio_voice: str, previous: str = "",
+                 hows: list[str] | None = None) -> list[dict]:
     """A scene's lines: ElevenLabs reads them as passages (see _voice_passage); the other voices, and
     a passage ElevenLabs can't time, line by line."""
     if provider == "elevenlabs":
@@ -335,7 +367,7 @@ def _voice_scene(texts: list[str], provider: str, gender: str, voicestudio_voice
             return out
         except tts.TTSError:
             pass
-    return [_voice(t, provider, gender, voicestudio_voice) for t in texts]
+    return [_voice(t, provider, gender, voicestudio_voice, h) for t, h in zip(texts, hows or [""] * len(texts))]
 
 
 def _encoder(cmd: list[str]) -> subprocess.Popen:
@@ -378,7 +410,7 @@ def _mix_sfx(track, events: list[dict], checks: dict, seed: str) -> None:
             continue
         around = voice[max(0, i - RATE // 20) : i + RATE // 6]
         level = float(np.sqrt(np.mean(around ** 2))) if len(around) else 0.0
-        s = sfx.bend(take(name, rng.randrange(sfx.takes(name))), glide) * sfx.GAIN.get(name, 0.15) * sfx.ducked(level)
+        s = sfx.bend(take(name, rng.randrange(sfx.takes(name))), glide) * sfx.GAIN.get(name, 0.15) * directing.LIFT * sfx.ducked(level)
         track[i : i + len(s)] += s[: len(track) - i]
 
 
@@ -477,7 +509,7 @@ def _soundtrack(lines: list[dict], duration: float, events: list, checks: dict, 
 
         b = bed_music.bed(seed, len(track), RATE, lines, _decode, short=short)
         if b is not None:
-            track += b
+            track += b * directing.LIFT
     peak = float(np.abs(track).max() or 1)
     if peak > 0.98:
         track *= 0.98 / peak
@@ -497,7 +529,7 @@ def music_on(short: bool, music: bool | None = None, music_shorts: bool | None =
 
 
 def export(lesson_id: str, provider: str | None = None, gender: str = "female", log=print,
-           progress=lambda pct: None, *, output_root: Path | None = None, theme: str = "night",
+           progress=lambda pct: None, *, output_root: Path | None = None, theme: str = "atlas",
            sound_effects: bool = True, voicestudio_voice: str = "", music: bool | None = None, music_shorts: bool | None = None) -> dict:
     """Render the lesson to EXPORTS/<id>/<title>.mp4 (+ .srt captions, + a description with chapters)."""
     import numpy as np
@@ -525,15 +557,15 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
     done, previous = 0, ""
     for si, sc in enumerate(video.scenes):
         texts = [spoken(b) for b in sc.beats]
-        for bi, got in enumerate(_voice_scene(texts, provider, gender, voicestudio_voice, previous)):
+        for bi, got in enumerate(_voice_scene(texts, provider, gender, voicestudio_voice, previous, [b.delivery or "" for b in sc.beats])):
             voiced[f"{si}.{bi}"] = got
         previous = texts[-1] if texts else previous
         done += len(texts)
         progress(round(25 * done / len(beats)))
         log(f"Recording the narration ({provider}) · scene {si + 1} of {len(video.scenes)}")
     for si, ck in checks.items():
-        voiced[f"ask.{si}"] = _voice(ck["ask"], provider, gender, voicestudio_voice)
-        voiced[f"reveal.{si}"] = _voice(ck["reveal"], provider, gender, voicestudio_voice)
+        voiced[f"ask.{si}"] = _voice(ck["ask"], provider, gender, voicestudio_voice, "curious")
+        voiced[f"reveal.{si}"] = _voice(ck["reveal"], provider, gender, voicestudio_voice, "reveal")
 
     # 2. the film page lays the whole thing out on those timings
     timings = {k: {"starts": v["starts"], "duration": v["duration"]} for k, v in voiced.items() if not k.startswith(("ask", "reveal"))}
@@ -544,16 +576,16 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
     draft = DRAFTS / f"{token}.json"
     draft.write_text(json.dumps({"id": f"draft-{token}", "title": lesson.title, "summary": "",
                                  "video": video.model_dump(exclude_none=True),
-                                 "theme": theme if theme.split("-")[0] in THEMES and theme.split("-")[1:] in ([], ["light"], ["dark"]) else "night",
+                                 "theme": theme if theme.split("-")[0] in THEMES and theme.split("-")[1:] in ([], ["light"], ["dark"]) else "atlas",
                                  "export": {"timings": timings, "checks": film_checks}}), encoding="utf-8")
     out_dir = (output_root or EXPORTS) / lesson.id
     out_dir.mkdir(parents=True, exist_ok=True)
     name = _slug(lesson.title)
     mp4, wav = out_dir / f"{name}.mp4", out_dir / f"{name}.wav"
-    base, server = _server_url()
+    base, server = _server_url(token)
     try:
         with sync_playwright() as pw:
-            browser = pw.chromium.launch()
+            browser = launch(pw, args=GPU)
             fw, fh = video.frame
             page = browser.new_page(viewport={"width": fw, "height": fh})
             page.goto(f"{base}/film.html#draft-{token}")
@@ -577,7 +609,7 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
             lines = []
             for b in info["beats"]:
                 key = f"{b['scene']}.{b['beat']}"
-                lines.append({"key": key, "text": spoken(beats_by[key]), "caption": b["narration"], "start": b["start"]})
+                lines.append({"key": key, "text": spoken(beats_by[key]), "caption": b["narration"], "start": b["start"], "delivery": beats_by[key].delivery or ""})
             for si, c in (info["checks"] or {}).items():
                 lines.append({"key": f"ask.{si}", "text": checks[int(si)]["ask"], "caption": checks[int(si)].get("ask_caption", checks[int(si)]["ask"]), "start": c.get("ask_at", c["start"] + 0.4)})
                 lines.append({"key": f"reveal.{si}", "text": checks[int(si)]["reveal"], "caption": checks[int(si)].get("reveal_caption", checks[int(si)]["reveal"]), "start": c["reveal_at"]})
@@ -589,7 +621,7 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
             _plan_path(mp4).write_text(json.dumps({
                 "duration": duration, "speed": speed, "sound_effects": sound_effects, "music": music, "short": short, "mix": _mix(), "events": info.get("events") or [],
                 "checks": info["checks"] or {}, "voice": {"provider": provider, "gender": gender, "id": voicestudio_voice},
-                "lines": [{k: line[k] for k in ("key", "text", "caption", "start", "duration")} for line in lines]}), encoding="utf-8")
+                "lines": [{k: line[k] for k in ("key", "text", "caption", "start", "duration", "delivery") if k in line} for line in lines]}), encoding="utf-8")
 
             # 4. frames straight into the encoder, the film's clock sampled `speed` times faster
             frames = int(duration / speed * FPS) + 1
@@ -676,7 +708,7 @@ def thumbnail_texts(lessons: list[Lesson]) -> None:
             store.save(fresh)
 
 
-def thumbnail(lesson: Lesson, out: Path, theme: str = "night") -> Path:
+def thumbnail(lesson: Lesson, out: Path, theme: str = "atlas") -> Path:
     """The video's thumbnail as a JPEG (YouTube takes up to 2 MB): 1280x720 for a video, 1080x1920
     for a short. Its strongest frame with the thumbnail words set big (film.js thumbnail)."""
     from playwright.sync_api import sync_playwright
@@ -688,12 +720,12 @@ def thumbnail(lesson: Lesson, out: Path, theme: str = "night") -> Path:
     draft = DRAFTS / f"{token}.json"
     draft.write_text(json.dumps({"id": f"draft-{token}", "title": lesson.title, "summary": "",
                                  "video": lesson.video.model_dump(exclude_none=True),
-                                 "theme": theme if theme.split("-")[0] in THEMES else "night"}), encoding="utf-8")
+                                 "theme": theme if theme.split("-")[0] in THEMES else "atlas"}), encoding="utf-8")
     size = {"width": 1080, "height": 1920} if lesson.video.format == "vertical" else {"width": 1280, "height": 720}
-    base, server = _server_url()
+    base, server = _server_url(token)
     try:
         with sync_playwright() as pw:
-            browser = pw.chromium.launch()
+            browser = launch(pw, args=GPU)
             try:
                 page = browser.new_page(viewport=size)
                 page.goto(f"{base}/film.html#draft-{token}")
@@ -747,7 +779,7 @@ def _fresh_render(lesson: Lesson, music: bool = False) -> dict | None:
     return None
 
 
-def export_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, theme: str = "night",
+def export_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, theme: str = "atlas",
                    sound_effects: bool = True, voicestudio_voice: str = "", music: bool | None = None, music_shorts: bool | None = None) -> Path:
     """Everything YouTube needs for a video and its shorts, in one ZIP: each one's MP4, thumbnail,
     captions and description, and an upload checklist. Renders that are already up to date are reused."""
@@ -807,7 +839,7 @@ def export_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, th
     return archive
 
 
-def publish_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, theme: str = "night",
+def publish_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, theme: str = "atlas",
                     sound_effects: bool = True, voicestudio_voice: str = "", music: bool | None = None, music_shorts: bool | None = None) -> list[dict]:
     """Render a YouTube video and its shorts that aren't posted yet (or one short, from its own page),
     make each one's thumbnail, put them on the upload queue in the schedule's next free slots, and
@@ -877,7 +909,7 @@ def revoice(lesson_id: str, name: str, provider: str | None = None, gender: str 
         nxt = beat_lines[n + 1]["key"].split(".")[0] if n + 1 < len(beat_lines) else None
         if nxt != ln["key"].split(".")[0]:
             texts = [x["text"] for x in scene]
-            for x, got in zip(scene, _voice_scene(texts, provider, gender, voice, previous)):
+            for x, got in zip(scene, _voice_scene(texts, provider, gender, voice, previous, [x.get("delivery", "") for x in scene])):
                 takes[x["key"]] = got
             previous, scene = texts[-1], []
             progress(round(60 * (n + 1) / max(1, len(beat_lines))))
@@ -885,7 +917,7 @@ def revoice(lesson_id: str, name: str, provider: str | None = None, gender: str 
     order = sorted(plan["lines"], key=lambda x: x["start"])
     lines, cues = [], []
     for n, line in enumerate(plan["lines"]):
-        got = takes.get(line["key"]) or _voice(line["text"], provider, gender, voice)
+        got = takes.get(line["key"]) or _voice(line["text"], provider, gender, voice, "curious" if line["key"].startswith("ask") else "reveal")
         # The new take keeps its own pace when it fits before the next line starts (slowing a short take
         # down to fill the old slot, or speeding it up to the old length, made the read sound
         # mechanical); only one that would run into the next line is sped up, at most 1.35 times.
@@ -928,7 +960,7 @@ def unit_archive(plan_id: str) -> Path:
     return EXPORTS / "units" / f"{plan_id}.youtube.zip"
 
 
-def export_unit_videos(plan, voice: str, gender: str, job: dict, theme: str = "night", sound_effects: bool = True,
+def export_unit_videos(plan, voice: str, gender: str, job: dict, theme: str = "atlas", sound_effects: bool = True,
                        voicestudio_voice: str = "", music: bool | None = None, music_shorts: bool | None = None) -> None:
     archive = unit_archive(plan.id)
     archive.parent.mkdir(parents=True, exist_ok=True)

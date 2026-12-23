@@ -25,6 +25,7 @@ export class Narrator {
     this.fast = "browser";
     this.onMissing = () => {};
     this.timings = new Map(); // `${provider}|${voice or gender}|${text}` -> {starts, duration} from the voice
+    this.deliveries = new Map(); // a line -> how its beat says it (calm, curious, reveal ...), for the voices that follow it
     this.rate = 1;
     this.muted = false;
     this.token = 0;
@@ -46,7 +47,7 @@ export class Narrator {
   // a line still being made holds one open: 9 look-aheads held them all, so a finished line's audio
   // file (and the sound effects) waited behind them, and a line that was ready took 35 s to start.
   _ask(text, key, provider, at = 0, now = true) {
-    const send = () => api("/api/tts", { method: "POST", body: { text, provider, gender: this.gender, voice: this.voices[provider] || "", at, now, run: this.run } })
+    const send = () => api("/api/tts", { method: "POST", body: { text, provider, gender: this.gender, voice: this.voices[provider] || "", delivery: this.deliveries.get(text) || "", at, now, run: this.run } })
       .then((r) => { if (r.timing) this.timings.set(key, r.timing); return r.url || null; });
     if (now) return send();
     return new Promise((resolve, reject) => {
@@ -112,7 +113,7 @@ export class Narrator {
   // take here, so the next speak() plays the new one.
   async redo(text, { caption = "", words = [], lesson = "" } = {}) {
     const key = this._key(text);
-    const r = await api("/api/tts/redo", { method: "POST", body: { text, provider: this.provider, gender: this.gender, voice: this.voice, caption, words, lesson } });
+    const r = await api("/api/tts/redo", { method: "POST", body: { text, provider: this.provider, gender: this.gender, voice: this.voice, delivery: this.deliveries.get(text) || "", caption, words, lesson } });
     this.urls.set(key, Promise.resolve(r.url || null));
     if (r.timing) this.timings.set(key, r.timing); else this.timings.delete(key);
     return r;

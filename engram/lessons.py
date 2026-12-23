@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import threading
 import time
+import traceback
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -132,6 +134,31 @@ You grade a learner's short answer against the expected answer. Accept answers t
 in substance even if worded differently or incomplete in minor ways. Reply with one JSON object
 and nothing else: {"correct": bool, "feedback": str} where feedback is one or two encouraging,
 specific sentences addressed to the learner."""
+
+
+# Every failure of a background job, one JSON line each, so what went wrong can still be read after a
+# retry cleared it from the plan and the job left the sidebar.
+ERRORS = settings.data / "errors.jsonl"
+_errors_lock = threading.Lock()
+_log = logging.getLogger("engram")
+
+
+def record_error(e: BaseException, step: str = "", **where) -> str:
+    """Append a failure to errors.jsonl and log it as a warning (server.log keeps those). `where` says
+    what failed (plan, key, lesson, title). Returns the message to show for it."""
+    text = str(e).strip() or e.__class__.__name__
+    where = {k: v for k, v in where.items() if v}
+    rec = {"at": datetime.now().isoformat(timespec="seconds"), **where, "step": step, "type": e.__class__.__name__,
+           "message": text[:4000], "traceback": "".join(traceback.format_exception(e))[-8000:]}
+    try:
+        with _errors_lock:
+            ERRORS.parent.mkdir(parents=True, exist_ok=True)
+            with ERRORS.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+    _log.warning("failed: %s%s: %s", " ".join(f"{k}={v}" for k, v in where.items()), f" at \"{step}\"" if step else "", text, exc_info=e)
+    return text
 
 
 class LessonStore:
@@ -261,7 +288,9 @@ def add_video(vault: Vault, lesson: Lesson, context: str = "", log=lambda m: Non
     from .video import FILM
 
     folder = FILM / lesson.id
-    if lesson.video and folder.exists() and not (folder / "remake.json").exists():
+    # a run that failed partway left its mark: its storyboards are this video's, so a retry goes on from them
+    started = (folder / "remake.json").exists()
+    if lesson.video and folder.exists() and not started:
         import shutil
 
         shutil.move(str(folder), str(FILM / f"{lesson.id}-before-remake-{int(time.time())}"))
@@ -269,7 +298,7 @@ def add_video(vault: Vault, lesson: Lesson, context: str = "", log=lambda m: Non
     (folder / "remake.json").write_text(json.dumps({"started": int(time.time())}), encoding="utf-8")
     work = lesson.model_copy(deep=True)
     work.video = None
-    resume = False
+    resume = started and any(folder.glob("storyboard-[0-9]*.json"))
     while True:
         try:
             with llm.usage_tag(tag):
@@ -298,36 +327,93 @@ JSON object and nothing else: {"title": str, "summary": str, "thumbnail": str}.
 Use American English."""
 
 
+def youtube_draft(note_name: str, section: str = "", focus: str = "", context: str = "") -> Path:
+    """Where a YouTube video in the making keeps its title and id. Named by what's being made, so a
+    retry (or a restarted server) finds the same id, and with it the video's saved storyboards."""
+    key = hashlib.sha1("\0".join((note_name, section, focus, context)).encode()).hexdigest()[:12]
+    return DRAFTS / f"youtube-{key}.json"
+
+
+_youtube_busy: set[Path] = set()  # drafts being worked on now: two runs of one would share its folder
+_youtube_lock = threading.Lock()
+
+
 def generate_youtube(vault: Vault, note_name: str, section: str = "", focus: str = "", context: str = "",
-                     log=lambda m: None, shorts: bool = False) -> Lesson:
+                     log=lambda m: None, shorts: bool = False, shorts_failed=None) -> Lesson:
     """Just a video, to publish on YouTube: a title and goal, then the motion-graphics video, with
     no guided problems or practice (the most of a lesson's cost that YouTube doesn't need). The
     quick-check reveals the export narrates are written last, so the preview can play them. Then
-    its six vertical shorts, which promote it (`shorts`)."""
+    its six vertical shorts, which promote it (`shorts`).
+
+    A run that failed or was stopped picks up where it was: the same title and id, the storyboards
+    already written, and the video itself once it's saved. The shorts are extra: when they fail the
+    video is returned without them (shorts_failed(e) hears why), and its page can make them later."""
+    draft = youtube_draft(note_name, section, focus, context)
+    with _youtube_lock:
+        if draft in _youtube_busy:
+            raise ValueError("This video is already being made.")
+        _youtube_busy.add(draft)
+    try:
+        while True:
+            try:
+                lesson = _generate_youtube(vault, note_name, section, focus, context, log, draft)
+                break
+            except llm.LimitError as e:  # hit while naming it or writing the reveals (add_video waits out its own)
+                wake = (e.reset + timedelta(minutes=2)) if e.reset else datetime.now().astimezone() + timedelta(minutes=30)
+                log(f"paused for the usage limit, resumes {wake.strftime('%I:%M %p').lstrip('0')}")
+                wait_until(wake)
+        if shorts and not lesson.shorts:
+            try:
+                add_shorts(vault, lesson, log=log)
+            except Stopped:
+                raise
+            except Exception as e:  # the finished video still counts
+                log("The shorts failed; the video is ready without them")
+                (shorts_failed or (lambda e: record_error(e, "Making the shorts", lesson=lesson.id, title=lesson.title)))(e)
+            lesson = store.get(lesson.id) or lesson
+        draft.unlink(missing_ok=True)
+        return lesson
+    finally:
+        with _youtube_lock:
+            _youtube_busy.discard(draft)
+
+
+def _generate_youtube(vault: Vault, note_name: str, section: str, focus: str, context: str, log, draft: Path) -> Lesson:
     note = vault.read(note_name)
     if note is None:
         raise KeyError(note_name)
     body = strip_for_prompt(note["body"])
     if section:
         body = extract_section(body, section)
-    log("Naming the video")
-    prompt = f"Note: {note_name}\n" + (f"Section: {section}\n" if section else "") + \
-        (f"The video should focus on: {focus}\n" if focus else "") + f"\n<note>\n{body[:6000]}\n</note>"
-    with llm.usage_tag(f"{note_name} › {section}" if section else note_name):
-        named = _ask_json(YOUTUBE_SYSTEM, prompt, tier="light", step="youtube")
-    lesson = Lesson(title=str(named.get("title") or section or note_name)[:90],
-                    summary=str(named.get("summary") or f"You will be able to explain {section or note_name}."),
-                    source_note=note_name, source_section=section, youtube=True,
-                    thumbnail=" ".join(str(named.get("thumbnail") or "").split()[:5]))
-    lesson.id = slug(lesson.title)
-    lesson = add_video(vault, lesson, context, log=log)
+    lesson = None
+    if draft.exists():
+        try:
+            lesson = Lesson.model_validate_json(draft.read_text(encoding="utf-8"))
+        except ValueError:  # cut off mid-write: name it again
+            pass
+    if lesson is None:
+        log("Naming the video")
+        prompt = f"Note: {note_name}\n" + (f"Section: {section}\n" if section else "") + \
+            (f"The video should focus on: {focus}\n" if focus else "") + f"\n<note>\n{body[:6000]}\n</note>"
+        with llm.usage_tag(f"{note_name} › {section}" if section else note_name):
+            named = _ask_json(YOUTUBE_SYSTEM, prompt, tier="light", step="youtube")
+        lesson = Lesson(title=str(named.get("title") or section or note_name)[:90],
+                        summary=str(named.get("summary") or f"You will be able to explain {section or note_name}."),
+                        source_note=note_name, source_section=section, youtube=True,
+                        thumbnail=" ".join(str(named.get("thumbnail") or "").split()[:5]))
+        lesson.id = slug(lesson.title)
+        draft.parent.mkdir(parents=True, exist_ok=True)
+        draft.write_text(lesson.model_dump_json(), encoding="utf-8")
+    done = store.get(lesson.id)
+    if done and done.video:  # an earlier run finished the video, then failed on what comes after it
+        lesson = done
+        log("Reusing the finished video")
+    else:
+        lesson = add_video(vault, lesson, context, log=log)
     from . import export
 
     log("Writing the quick-check reveals")
     export.reveals(lesson, log=lambda m: None)
-    if shorts:
-        add_shorts(vault, lesson, log=log)
-        lesson = store.get(lesson.id) or lesson
     return lesson
 
 
@@ -482,10 +568,20 @@ def _generate(vault: Vault, note_name: str, section: str, focus: str, context: s
         prompt += f"\nThis lesson is part of a study plan. Follow these conventions and target these skills:\n<plan_context>\n{context}\n</plan_context>\n"
     prompt += f"\n<note>\n{body}\n</note>\n\nWrite the lesson."
     resumed = draft.exists()
+    ahead = None  # the video's script, written while the practice half is (two calls that don't need each other)
+    if video and not resumed:
+        from concurrent.futures import ThreadPoolExecutor
+
+        from .video import _tagged, storyboard
+
+        pool = ThreadPoolExecutor(max_workers=1)
+        topic = Lesson(title=section or note_name, summary=focus, source_section="", youtube=True)
+        ahead = pool.submit(_tagged(storyboard), note_name, body, topic, context)
+        pool.shutdown(wait=False)
     if resumed:  # the practice half was written before the limit hit
         lesson = Lesson.model_validate_json(draft.read_text(encoding="utf-8"))
     else:
-        log("Writing guided problems and practice questions")
+        log("Writing the video and its practice questions" if video else "Writing guided problems and practice questions")
         lesson = _ask_json(SYSTEM, prompt, Lesson, tier="bulk", step="lesson")
         lesson.id = slug(lesson.title)
         lesson.source_note = note_name
@@ -498,7 +594,7 @@ def _generate(vault: Vault, note_name: str, section: str, focus: str, context: s
     # phase 1: storyboard the motion-graphics video, render, verify, repair
     from .video import make_video
 
-    lesson.video, _ = make_video(lesson, note_name, body, context, log=log, resume=resumed)
+    lesson.video, _ = make_video(lesson, note_name, body, context, log=log, resume=resumed, board=ahead.result if ahead else None)
     lesson.visualize = []
     lesson.source_note = note_name
     lesson.source_section = section
@@ -509,13 +605,19 @@ def stage_progress(stage: str) -> int:
     """Rough percent done for a lesson from the step it's on (the video loop dominates)."""
     if not stage:
         return 3
+    if stage.startswith("Naming"):
+        return 3
+    # what comes after a finished video, before its shorts
+    if stage.startswith(("Fixing pronunciation", "Writing the quick-check reveals", "Reusing the finished", "The shorts failed")) \
+            or re.match(r"Made \d+ short", stage):
+        return 97
     if stage.startswith("Writing"):
         return 10
+    if stage.startswith("Finishing the video's script"):
+        return 25
     if stage.startswith("Storyboarding"):
         m = re.search(r"scenes \d+-(\d+) of (\d+)", stage)
         return 15 + round(25 * int(m.group(1)) / int(m.group(2))) if m else 15
-    if stage.startswith("Fixing pronunciation"):
-        return 97
     if stage.startswith("Planning") and "shorts" in stage:
         return 4
     m = re.match(r"Short (\d+) of (\d+)", stage)

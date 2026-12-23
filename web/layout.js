@@ -32,7 +32,7 @@ export function layoutFindings(motion) {
     const words = el.dataset?.tex || el.textContent; // MathJax math is paths; its source rides in data-tex
     if (!words.trim()) continue;
     const op = opacity(el);
-    if (op < 0.2) continue;
+    if (op < 0.2 || getComputedStyle(el).visibility === "hidden") continue;
     const r = el.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) continue;
     if (r.right <= frame.left || r.bottom <= frame.top || r.left >= W || r.top >= H) continue; // another scene's region
@@ -83,6 +83,7 @@ export function layoutFindings(motion) {
       const gx = Math.max(a.r.left - b.r.right, b.r.left - a.r.right) * unit;
       const gy = Math.max(a.r.top - b.r.bottom, b.r.top - a.r.bottom) * unit;
       if (gx < -1 && gy < -1) {
+        if (a.id === b.id && motion.objs.get(a.id)?.type === "counter") continue; // a number and its own name
         // Hit-testing skips a common owner and can miss thin glyphs. Two different
         // labels on the same axes or equation can still cover one another.
         if (!out.some((f) => f.code === "overlap-text" && f.id === a.id && f.other === b.id && f.text === a.text))
@@ -94,8 +95,8 @@ export function layoutFindings(motion) {
     }
   }
   style.remove();
-  return {
-    texts: texts.filter((t) => t.opaque).map((t) => ({ id: t.id, text: t.text, box: [t.r.left - frame.left, t.r.top - frame.top, t.r.width, t.r.height] })),
+  return { // (contrast isn't judged on a drawing lying on the ground: its box is mostly ground)
+    texts: texts.filter((t) => t.opaque && !(motion.cam.tilt > 12)).map((t) => ({ id: t.id, text: t.text, box: [t.r.left - frame.left, t.r.top - frame.top, t.r.width, t.r.height] })),
     findings: out,
   };
 }

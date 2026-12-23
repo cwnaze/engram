@@ -35,6 +35,12 @@ MAP = {
     "add": "pip", "add:text": "", "add:title": "", "add:caption": "", "add:code": "tap",
     "add:math": "", "add:arrow": "bell", "add:edge": "", "add:plot": "bell", "add:axes": "bell", "add:pointer": "",
     "pointer": "peg", "focus": "", "focus:item": "peg", "unfocus": "", "morph": "blip", "payoff": "resolve", "exit": "",
+    # the 3D stage: the camera going somewhere, a thing changing into another, a count running, a trace
+    # being drawn; a thing lifted, opened or cut makes the swish of something moving
+    "shot": "swoosh", "dive": "passage", "become": "blip", "count": "tick", "trace": "bell", "aim": "bell",
+    "lift": "bell", "stretch": "bell", "lower": "bell", "raise": "bell", "flatten": "bell", "explode": "bell", "assemble": "bell", "cut": "snip", "form": "bell",
+    "add:prop": "pip", "add:solid": "pip", "add:blocks": "pip", "add:bars3": "pip", "add:counter": "",
+    "add:surface": "bell", "add:curve3": "bell", "add:vector3": "bell", "add:swarm": "bell", "add:space": "bell",
     # an array value flipping to a new one: the detent (counting up ticks a touch higher, down lower)
     "set": "tick",
     # a value sliding over a slot (a shift) ticks like a step; an insert or remove clicks once per
@@ -256,8 +262,11 @@ def build(kit: Path) -> None:
 
 def manifest() -> dict:
     """What the player needs: the event map, each sound's gain and takes, and the card cues."""
+    from .delivery import LIFT
+    from .tts import DIRECTED
+
     return {"map": MAP, "gain": GAIN, "duck": DUCK, "cooldown": COOLDOWN, "card": CARD, "bells": sorted(BELLS), "steady": sorted(STEADY),
-            "gap": GAP, "priority": PRIORITY,
+            "gap": GAP, "priority": PRIORITY, "lift": LIFT, "levelled": list(DIRECTED),
             # the version in the URL: a browser never mixes takes cached from an older version
             "sounds": {name: [f"/api/sfx/{name}-{k}.wav?v={VERSION}" for k in range(takes(name))] for name in SOUNDS}}
 

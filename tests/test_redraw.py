@@ -38,20 +38,25 @@ def test_a_scene_whose_beats_changed_goes_back_whole():
 
 def test_redraw_rewrites_actions_and_keeps_words(monkeypatch):
     old = vid()
+    calls = []
 
     def fake(system, prompt, **k):
-        assert "words are fixed" in system
-        data = {"scenes": []}
-        for s in (old.scenes[:2] if "Scenes 1-2" in prompt else []):
-            d = s.model_dump()
-            for b in d["beats"]:
-                b["narration"] = "Reworded by the model."  # the lock undoes this
-                b["actions"] = [{"do": "add", "at": "clock", "obj": {"type": "icon", "id": b["actions"][0]["obj"]["id"], "x": 900, "y": 500, "icon": "clock"}}]
-            data["scenes"].append(d)
-        return k["check"](data)
+        calls.append(prompt)
+        assert "the words are fixed" in system and "Watch the clock run." in prompt.replace("[1]", "")
+        return """== hook | set=stage | Hook
+Reworded by the [1]model.
+1 add icon a 900 500 icon=clock
+== concept | set=table | Two
+wrong: m
+The [1]clock never stops.
+1 add icon b 900 500 icon=clock
+And [1]money leaks.
+1 add icon c 900 500 icon=coins
+check: q / *x / y"""
 
-    monkeypatch.setattr(V, "_ask_json", fake)
+    monkeypatch.setattr(V.llm, "complete", fake)
     got = V.redraw_board(Lesson(id="l", title="T", summary="", youtube=True, video=old))
+    assert len(calls) == 1
     assert [b.narration for s in got.scenes for b in s.beats] == [b.narration for s in old.scenes for b in s.beats]
-    assert all(b.actions[0]["obj"]["type"] == "icon" for s in got.scenes for b in s.beats)
+    assert [b.actions[0]["objs"][0]["type"] for b in got.scenes[1].beats] == ["icon", "icon"]
     assert got.scenes[1].check == old.scenes[1].check

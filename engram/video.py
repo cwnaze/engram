@@ -1,11 +1,10 @@
-"""Motion-graphics videos for phase 1: storyboard with Claude, render a filmstrip, verify
-against the production rules, repair, repeat.
+"""Videos for phase 1: write the script, render a filmstrip, check it, fix what's broken.
 
-Process (the rules' section 0): the narration script comes first, broken into beats with
-estimated timestamps; then a motion plan per beat; then the engine actions. The verifier renders
-the video in a headless browser (web/film.html), checks the section 9 fail conditions it can
-measure, and has Claude review contact sheets for the ones it can't. Failures go back to Claude
-for a revised storyboard, up to `rounds` times.
+Three model calls for a whole video, where it used to take a dozen:
+1. the writer (direct.WRITER) writes the video as a script (script.py) in one reply
+2. a "new student" (direct.STUDENT) reads the narration and says where they'd be lost, while the
+   video renders in a headless browser (web/film.html) and gets measured
+3. the fixer (direct.FIXER) rewrites only the lines those two found wrong
 """
 
 from __future__ import annotations
@@ -21,368 +20,15 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from . import icons, llm
+from . import direct, icons, llm, script
+from .browser import GPU, BrowserError, launch
 from .config import settings
-from .lessons import _ask_json, _norm_words
+from .lessons import _ask_json, _keep_bad_reply, _norm_words
 from .schema import Lesson, MotionBeat, MotionScene, Part, SceneCheck, Video
-from .writing import WRITING
 
 FILM = settings.data / "film"
 DRAFTS = settings.data / "drafts"
 MINOR = "(minor) "  # polish only: reported and passed to repair, but doesn't hold the video back
-
-ENGINE_SPEC = """\
-THE CANVAS. One continuous 1920x1080 canvas per scene; every scene gets its own region of a big
-world and scene changes are camera whip-pans (the engine does them, with the heading as kinetic
-type). Coordinates are scene-local: x 0-1920, y 0-1080, origin top-left. Keep focal content inside
-the 5% safe margins (x 96-1824, y 54-1026) and on a rule-of-thirds point or dead center, on purpose.
-Compose each scene around the center of the frame (960, 540), not from the top-left like a page:
-the whole layout's bounding box should sit roughly centered, using the full height, not just the
-top half. The background is a plain dot grid drawn by the engine; don't add backdrop shapes.
-Objects persist across beats AND scenes, but they stay in the scene where they were made: to use
-an object in a later scene, `move` it there first (move a tree/array/equation by its own id and the
-whole thing comes along). Never rebuild something that already exists; transform it. The recap
-shows earlier objects by visiting their scenes with camera {scene: n}.
-
-OBJECTS (created with {"do": "add", "obj": {...}} or several at once, staggered, with "objs": [...]):
-- node   {type, id, x, y, label, r?=58, color?, tag?}          circle with a label; tag = small label under it
-- box    {type, id, x, y, w?=170, h?=120, label, color?, tag?} rounded box
-- icon   {type, id, x, y, icon, size?=180, label?, color?}    a picture of a real thing: a line drawing from the
-         Lucide icon set, by its lucide.dev name ("clock", "coins", "lock", "server", "user", "book-open").
-         label is its name, small under it (leave it off when the picture says it plainly). Some pictures
-         move as they arrive (a clock's hands sweep round, a bell rings, an hourglass turns over, a gear
-         turns), and each brings its own sound (a clock ticks, a coin drops, a lock clicks, a page turns).
-- text   {type, id, x, y, text, size?: S|M|L|XL, color?}       a key term or label, at most 5 words
-- caption {type, id, x, y, text, size?: S|M, color?, accent?}  one quiet italic line under or beside
-         the picture, at most 12 words, lowercase like a margin note ("regions that share a border
-         must differ", "is this right?"); wrap its key words in **double stars** to color them
-         with accent (default c2). A credit is a caption too ("Bernhard Riemann, 1859").
-- title  {type, id, x, y, text, size?: L|XL, color?}           kinetic type, hook / recap only
-- math   {type, id, x, y, terms: [{id, tex, color?}], size?: M|L|XL}
-         an equation as separately movable terms (KaTeX, no $). Term ids are addressed as "<id>.<termId>".
-- array  {type, id, x, y, values: [...], cell?=124, color?, indices?=true}
-         slots are "<id>[i]", the values inside them "<id>#i" (values travel when you swap)
-- tree   {type, id, x, y, w, h, root: {id, label, children: [...]}}
-         creates one node per tree node (ids from the root spec) and edges "<parent>-<child>"
-- edge   {type, id, from, to, label?, directed?, bend?, color?}  attaches to two objects and follows them
-- arrow  {type, id, x1, y1, x2, y2, color?}                     a free arrow
-- axes   {type, id, x, y, unit?=90, x_range?=[-4, 4], y_range?=[-3, 3], step?=1, labels?=["x₁", "x₂"], grid?=true}
-         a coordinate plane: x, y is where its origin goes; labeled axes, numbered ticks, faint grid.
-         It names its own axes at their arrow ends (labels): never add a text there too. To say
-         more than the letter ("x: across"), put it in labels or leave it to the narration.
-         Any object (and a move) can take "on": "<axes id>": its x, y (or x1, y1, x2, y2) are then
-         coordinates in that plane, not pixels: {"type": "arrow", "id": "v", "on": "ax", "x1": 0, "y1": 0,
-         "x2": 1, "y2": -1} is the vector (1, -1); {"type": "node", "id": "p", "on": "ax", "x": 1, "y": -1, "r": 10}
-         is the point (1, -1). A line like x₂ = -x₁ is an arrow across the plane: "x1": -3, "y1": 3, "x2": 3, "y2": -3.
-- pointer {type, id, target, label, side?: top|bottom, color?, follow?, offset?=1}  a labeled marker that
-         rides on its target. "follow": "<pointer id>" makes it move with that pointer, "offset" slots
-         to its right (negative: left), so a pair (i and j) always moves together; move only the leader.
-         A pointer can go one slot past either end of an array ("a[8]" of an 8-box array): it points
-         at an empty dashed slot, an index out of bounds made visible. Aimed at a line of code
-         ("<code id>:2") it sits at the line's left, pointing at it: walking through code, move one
-         pointer line to line (and focus the line) instead of putting labels above the block.
-- plot   {type, id, x, y, w?=900, h?=520, x_range, y_range, fn, params, color?}
-         fn is an expression in x and the param names (sin, cos, exp, log, sqrt, abs, pow, pi, e, ^)
-- code   {type, id, x, y, lines: [...], size?: S|M}             lines are "<id>:1", "<id>:2", ...
-Text sizes: S 44px, M 58px, L 86px, XL 132px (S is the smallest readable size; use it for labels). Sizes are
-JSON strings: "size": "S", never a bare S.
-
-ACTIONS (each beat has a list; each action has "at": a 1-6 word phrase copied exactly from the
-beat's narration, and fires on the first word of that phrase; optional "offset" in seconds):
-- add      {obj | objs}                    springs in (overshoot, 3-frame stagger, edges draw on)
-- move     {id, x, y, arc?=0.22, size?}    travels along an arc and settles. Given a tree, array, math, or
-                                           code id it carries the WHOLE thing, layout intact (x, y = its new
-                                           center). This is how objects come along into a new scene.
-- swap     {a, b} | {array, i, j}          two objects (or two array values) trade places on arcs
-- set      {array, i, value}               an array value changes in place: it flips like a split-flap display
-                                           (rolling up for a rise, down for a fall); written into an empty slot
-                                           (give the array "" for empty slots) it drops in
-- insert   {array, i, value}               make room and put a value in: every value from i on SLIDES one slot
-                                           right (a wave from the far end), then the new value drops in at i.
-                                           A full array grows a slot and stays centered. Use this, never a run
-                                           of sets, whenever the narration says things shift, slide or move over.
-- remove   {array, i}                      take a value out: it lifts away and every value after it slides one
-                                           slot left to close the gap
-- morph    {id, label?, text?, color?, tag?, w?, h?, r?, x?, y?, icon?}   the object turns into its new role
-                                           (labels and text flip over to the new words; an icon given a new
-                                           "icon" flips over into that picture: "lock" -> "lock-open")
-- relayout {id, root}                      a tree restructures; nodes glide, new ones spring in, gone ones exit
-- math     {id, terms: [...]}              rearrange or rewrite an equation: terms with the same id
-                                           move to their new spots, new ids enter, missing ids exit
-- param    {id, params: {...}, duration?}  a plot's parameters change and the curve morphs live
-- pointer  {id, target}                    a pointer slides to a new target
-- focus    {ids: [...]}                    highlight these (ring + pulse), dim everything else to 30%
-- unfocus  {}                              everything back to full strength
-- camera   {focus: [ids], zoom?} | {reset: true} | {scene: n}   push in on detail / pull back to this scene's
-                                           framing / visit scene n (1-based: the hook is scene 1). Objects live
-                                           where they were made, so the recap visits their scenes to show them.
-- payoff   {id, color?}                    the snap when a result lands: overshoot, burst, color fill
-- exit     {id}                            anticipation, then away (for objects the explanation is done with)
-Colors: "c1".."c4" (one concept each, declared in the palette), "ink", "muted".
-Durations are built in (small 12f, standard 20f, big 34f at 30fps); "size": small|standard|big on
-move/morph picks one. Easing, staggers, overlap, arcs, anticipation and follow-through are automatic."""
-
-RULES = """\
-PRODUCTION RULES (from the brief; they are requirements):
-Stand-alone
-- The video stands on its own for any viewer. Never name or hint at a course, course code, school,
-  instructor, exam, or grading ("this course", "COP3530", "UF", "on the exam", "worth points"),
-  in narration or on screen, even though the note and its conventions come from one. Say "we" or
-  state the convention plainly. Example data (words, names, labels) is everyday, never a course code.
-Spacing and balance (an uncluttered frame reads at a glance)
-- At most about six things on screen at once: exit what's done before adding the next idea.
-- Leave clear space: at least 60 px between unrelated objects, 40 px between a label and anything
-  that isn't the thing it labels, and 70 px between stacked lines of text.
-- One name per thing: axes name themselves (give them "labels"), so don't add a second label at an
-  axis end; a point gets one label, not a coordinate plus a name plus an angle on top of each other.
-- Balance the frame: the content as a whole sits near the center, not crammed to one side with half
-  the frame empty. A diagram with notes beside it: diagram left of center, notes right of center,
-  the pair centered together.
-Structure and pacing
-- Scene 1 is a HOOK (kind "hook", under 10 seconds): a question, a surprising visual, or the payoff
-  shown first. Bold kinetic type is allowed here.
-- Then one concept per scene (kind "concept"), 60-150 seconds each, following setup -> build ->
-  transform/reveal -> payoff. Exactly ONE payoff action per concept scene, when its result lands.
-Depth (the whole video runs 14-18 minutes, about 2,100-2,700 spoken words; take the time to teach)
-- Cover every idea in the note, not only the core one, in the order that builds understanding.
-- Each concept goes: the intuition in plain words (what it means, why it matters) -> a fully worked
-  example with real numbers, every step shown on screen and said out loud -> a second example that
-  varies the case, or a common mistake and why it's wrong.
-- Before a new concept, say in one sentence how it connects to the one before.
-- The concept scenes come in PARTS of 2-3 scenes, about five or six minutes each (the plan gives each
-  scene's "part"). The player stops between parts for a short quiz and a break, so a part's first
-  scene opens by reconnecting in one sentence ("we just saw ...; now ..."), and a part's last scene
-  ends on a settled result, not a cliffhanger.
-- The last scene is a RECAP (kind "recap") that replays the key transforms in quick succession:
-  camera {scene: n} back to earlier scenes, focus and payoff on the objects that mattered.
-- The picture stays alive, but what matters gets room to breathe. Narration runs ~150 words/min;
-  plan about ONE ACTION FOR EVERY 6-9 SPOKEN WORDS: a 20-word sentence needs 2-3 actions, each on
-  its own word. Spread them through the sentence, not all at its start. Fewer, meaningful motions
-  beat many small ones.
-- Let it land. After a reveal or a payoff, the next beat holds the result still while the narration
-  says what it means and why it matters (one quiet focus at most); stillness after a big moment is
-  what makes the moment feel big. Good fillers that still teach: shift
-  the focus to the next thing named, slide a pointer, morph a label or color, push the camera in
-  on the detail being described, pull back when the sentence widens out, build the next piece.
-- Hold only while the narration is still explaining what's on screen. Vary the rhythm.
-Story (teach it as a discovery, the way the best math explainers do)
-- Motivate before you define. Open each concept on the problem it solves or a question the viewer
-  can feel; work a concrete case first, the general rule after. A term's name arrives as the label
-  for something the viewer already understands ("this shape has a name: ..."), not as a definition
-  to memorize.
-- Let the viewer almost get there first. Before the key step, ask it out loud ("so what would have
-  to be true for these to match?"), then answer it with the picture. The player stops after that
-  beat and the learner commits to a guess (the beat's "predict"), so the beat ends on the question
-  and the next beat starts the answer; don't say "pause and think", the player does that.
-- After the payoff, name the tempting wrong guess and say why it feels right and where it breaks
-  ("if you guessed ..., that's the natural first thought, but ...").
-- Show why, not just that. When a rule or formula appears, the picture shows the reason it holds
-  (the area that matches, the step that cancels), so the viewer could rebuild it.
-- Every concept scene confronts its MISCONCEPTION (the plan gives it: the wrong idea a beginner
-  actually holds, stated so it sounds right). It is one of the predict choices, the picture tries it
-  plausibly on screen, and the scene shows exactly where it breaks before fixing it. Learners can't
-  feel the difference between a smooth video and one that breaks their wrong idea, so it is required.
-- The narration points at the picture ("watch the second term", "notice the gap closing") instead
-  of reading equations aloud symbol by symbol.
-- Close the loop: the hook's question comes back near the end and is answered with what was built.
-
-Continuity (no slideshow)
-- One continuous canvas; objects persist and change role. Never remove-and-replace; transform.
-- Points, vectors, and lines in the plane always sit on an axes object (labeled as the note labels
-  them, x₁ and x₂ or x and y) and are placed with "on" coordinates, so the learner can see where
-  (1, -1) is. Build the axes before the first vector, and say what they are the first time.
-- Clean up as you go: when an object has served its purpose and won't be used again, exit it.
-- Lines follow their ends: before moving an object into another scene, exit every edge attached
-  to it (or move the whole tree/graph by its id), or the line stretches across the canvas.
-  Don't leave a pile of dimmed leftovers on screen; at any moment the frame holds only what the
-  current idea needs (plus what the next beat transforms).
-- Whatever the narration names is on screen and labeled while it's named: "multiply A by p" needs
-  A (as a term or tag "A =" beside the matrix, not a bare grid of numbers) and p (a labeled arrow
-  or term) in view during that beat. Don't exit or move away a matrix, vector, or eigenvalue the
-  next sentences still talk about; bring it back (or move it into the scene) before naming it again.
-- When a new idea relates to an old one, reuse the old object (move it into the new scene, morph it).
-- Equations: rearrange with the math action so terms move; keep a term's color the same throughout.
-- Diagrams build piece by piece in the order they're explained. Never show a finished diagram at once.
-- Pointers that work as a pair (i and j comparing neighbors, a window's two ends) move together,
-  side by side: give the second one "follow" (and "offset") so it rides along, and move only the
-  first. Never move one of a pair and leave the other behind, never let them pass each other or
-  land on the same cell unless the narration says that's the point, and step them one position at
-  a time unless the narration says they skip. A loop that checks a[i] and a[i+1] walks i and i+1
-  together; to show it running off the end, step them until the follower points past the last box.
-- Graphs: change parameters with param so the curve morphs; don't add a new plot.
-Sync with narration
-- Each visual event's "at" is the word that names it. Visuals and narration happen together.
-- On-screen text is key terms, labels, and short equations (at most 5 words), plus at most one
-  caption at a time: a short italic line that names what the picture is doing or asks the
-  question it raises, never a copy of the narration.
-- A payoff is followed by a short pause automatically; don't stack another reveal right after it.
-Attention
-- Whenever the narration discusses something on screen, focus it (others dim to 30%). Use camera
-  focus to push in on detail and camera reset to pull back to context.
-- Labels sit on or next to their object (tags, pointers, edge labels). No distant legends.
-- A label for a line or arrow sits beside it, about 40px off to one side, never on top of the
-  line or where another line crosses. Place text where no line, arrow, or edge passes under it.
-- One color per concept for the whole video: declare it in "palette" and use it consistently.
-Design
-- Limited palette: c1-c4 at most. Flat, clean shapes; nothing that doesn't support the explanation.
-- Quiet and spacious, like a well-made math explainer: one focal object near the middle with lots of
-  empty space around it, a caption under it, and a small legend or credit off to the side. When
-  the story moves on, the old picture doesn't vanish: it dims to a ghost (unfocus) or shrinks to a
-  corner while the new idea builds beside it, so the viewer sees where it came from.
-- Make the comparison visible: two bars racing ("finding" vs "checking"), a curve outgrowing
-  another, the same shape before and after. Prefer a picture the viewer could redraw from memory.
-- Leave room around focal elements; don't crowd objects. Keep at least 48px between any two things
-  (shapes, labels, equations), 64px around the object the scene is about, and spread a scene's
-  objects over the frame's thirds instead of packing them in the middle. Leave a label's own
-  object clear: a tag sits beside its node or arrow, never touching it.
-- Color is scarce so it means something. Most objects are "ink" or "muted"; a palette color goes
-  only on the objects that ARE the concept it names (the pivot, the visited set, the new term), and
-  in any one moment usually just one thing carries the accent. If everything is colored, nothing is
-  marked. The picture's hierarchy should still read in grayscale.
-Every motion the narration describes happens on screen, as that motion (visual reinforcement)
-- When the narration says things slide, shift, move over, grow, shrink, fall, hop, swap, or fill up,
-  the picture does exactly that, at the same moment, in the same direction: an array making room uses
-  insert (the values visibly slide), closing a gap uses remove, a walk along a chain moves a pointer
-  one hop per step. A value that changes in place flips; a value that moves travels. Never stand in
-  a different motion (a row of flips for a shift, a jump for a slide).
-- The engine keeps a growing row balanced: add the next node of a chain one step past its end at the
-  row's own spacing and the row slides over to stay centered; don't move it yourself.
-Easy to follow, always (a first-time viewer should never be lost)
-- One new idea per beat, said in plain everyday words, with the picture showing only that idea.
-  Never introduce two things at once (two analogies, two structures, a term and its use).
-- Name what's on screen before using it: say what the picture is the first time it appears ("this
-  row of boxes is an array: each box holds one number").
-- At most one analogy per idea, and only one that maps exactly onto the picture; drop it once the
-  real thing is on screen rather than switching between the analogy and the real thing.
-- The hook asks one concrete question with one picture; it doesn't preview several ideas at once.
-- Prefer short sentences; after a dense step, one beat says plainly what just happened.
-
-Show the thing, not its name (the picture and its sound say what the words say)
-- When the narration names a concrete thing or a familiar stand-in for an idea (a clock, money, a lock,
-  a server, a letter, a person, a book, a light bulb for an idea), DRAW it as an icon, not a box or a
-  word with its name. A box reading "clock" is a label to decode; a clock face whose hands sweep while
-  it ticks is understood before the word is finished, by eye and ear at once.
-- Keep using that picture for that thing for the whole video (the same icon each time it comes back),
-  and change it with morph icon when the thing changes state (lock -> lock-open, hourglass -> timer-off).
-- Boxes, nodes and arrays stay for abstract parts of a structure (an array slot, a graph vertex, a step
-  in a process). When those parts ARE things (servers in a network, people in a queue, files in a
-  folder), make them icons, with edges between them like nodes.
-- Don't decorate: an icon goes where the thing is being talked about, not beside every term. Abstract
-  ideas with no honest picture (a theorem, a variable) stay as text or math.
-- Icons worth reaching for first: {ICON_LIST}. Any other Lucide icon name works too.
-
-Direction (what makes it look designed rather than generated)
-- Each concept scene answers one question. The answer is one change the learner watches happen
-  (the array splits, the term crosses the equals sign, the path relaxes), not a list of facts.
-- Pick the object that carries the scene and move IT through the steps; the motion is the
-  explanation. Every action should be nameable by a verb: gather, split, align, connect, filter,
-  compare, swap, reveal. An action you can't name that way is decoration; cut it.
-- Land on the word. The word in "at" is when the learner should SEE the result. A big move takes
-  about a second, so for one that travels (move, swap, relayout, camera) give "offset": -0.4 so it
-  lands as the word is said rather than starting there.
-- Contrast between stretches, not one even tempo. Within a scene, vary shot scale (camera push in
-  on the detail being explained, then pull back to show the whole it belongs to), move size (quick
-  small moves while building, one big move at the reveal), and density (one object alone, then the
-  whole structure). At each scene change, change at least two of these. Don't give every scene the
-  same grammar (build, focus, payoff); the densest stretch sits around the middle of the scene, the
-  payoff after it, then it settles.
-- Every camera move has a reason: push in to pull evidence out of a detail, pull back to show which
-  system it belongs to. Don't pull out and push back in for nothing; neighboring details are a pan.
-- Reading time. On-screen text needs about 0.3s per word (at least 1s) before anything covers or
-  replaces it, and a finished shape holds at least 1s so it reads. Fast actions, slow meanings: keep
-  the key fact still while it's read and let the motion happen around it (a focus shift, a pointer).""" + "\n\n" + WRITING
-RULES = RULES.replace("{ICON_LIST}", ", ".join(f'"{name}"' for name in icons.SUGGESTED))
-
-PROCESS = """\
-PROCESS. Work in this order:
-1. Write the narration script first and break it into beats: one idea per beat, usually one
-   sentence of at most ~22 words, written to be spoken (numbers and symbols the way they're said,
-   no markdown or LaTeX). Talk to the learner directly, plainly.
-   Write every line the way a person talking out loud would say it, so it sounds like a human, not
-   text read aloud: natural English grammar and rhythm, contractions, and lists said the way people
-   say them ("three, eight, and five"; "insert, remove, or look up"), never a bare string of items.
-   Read each line in your head; if a person wouldn't say it that way, rewrite it.
-   Say coordinates the way a teacher would, never as a bare list ("v, one, negative one"): "the
-   vector v at one, negative one", and the first time, where that is: "one step right and one step
-   down". Name a point or vector before its numbers.
-2. For every beat write "teach" (what is being taught right now, at most six words), and decide the
-   motion: what builds, what transforms, what gets highlighted, and on which word. Think it through;
-   don't write the plan out, the actions are the plan.
-3. Then write "actions" that carry it out, each anchored to its word with "at".
-Each concept scene has one "predict" on the beat that asks its key question out loud, before the
-payoff: {"prompt": the question in at most 15 words, "choices": 2-4 short options, one of them the
-natural wrong guess a beginner would make, "answer": exact text of the right choice}. It tests the
-idea the payoff reveals, so a learner who guesses wrong sees exactly where their idea breaks. Use
-"choices": [] only when the answer can't be put as options (then it's a one-line free answer). Write
-it with math as inline LaTeX in $…$, like the check.
-Each concept scene ends with a "check": one multiple-choice question about what that scene showed
-(test understanding, not wording), 3-4 choices with real misconceptions as distractors, "answer"
-= exact text of the right choice, "explanation" = two or three sentences that say why, in plain
-words. Hook and recap have no check.
-Each concept scene carries its plan's "misconception" (copy it as given, or sharpen it), and its
-predict choices include it.
-The check also carries "variant": a second question on the same idea from another angle (other
-numbers, another case, the idea run backward), same fields, asked only if the learner misses the
-first one, so it must not be answerable by remembering the first question's answer.
-The check is shown on the page, not spoken in the video: write its question, choices, answer, and
-explanation with math as inline LaTeX in $…$ (e.g. "$A\\mathbf{x} = \\lambda\\mathbf{x}$",
-"$\\begin{bmatrix} 1 & 2 \\\\ 3 & 4 \\end{bmatrix}$"); the narration itself stays in spoken words.
-
-OUTPUT: one JSON object and nothing else:
-{"palette": {"c1": "<concept>", "c2": "...", ...},
- "scenes": [{"heading": str, "kind": "hook"|"concept"|"recap", "misconception": str,
-             "beats": [{"narration": str, "teach": str, "actions": [...],
-                        "predict"?: {"prompt": str, "choices": [str], "answer": str}}],
-             "check": {"question": str, "choices": [str], "answer": str, "explanation": str,
-                       "variant": {"question": str, "choices": [str], "answer": str, "explanation": str}} | null}]}"""
-
-STORYBOARD_SYSTEM = f"""\
-You make the video part of a lesson: an educational motion-graphics video in the style of a great
-animated explainer, built on a live animation engine. Teach the material in the note so a learner
-watching once understands it. Use American English.
-
-{RULES}
-
-{ENGINE_SPEC}
-
-{PROCESS}"""
-
-REPAIR_SYSTEM = f"""\
-You fix a storyboard for an educational motion-graphics video. You get the storyboard and the list
-of failures from rendering and verifying it. Change what the failures require and keep everything
-that works. Use American English.
-
-{RULES}
-
-{ENGINE_SPEC}
-
-{PROCESS}
-
-OUTPUT FOR A FIX: return ONLY the scenes you change, each whole (every beat, as it should now be)
-with its 1-based "index"; scenes you leave out stay exactly as they are. Ids you use must exist in
-the storyboard as it will be after your changes. Include "palette" only if it changes. One JSON
-object and nothing else:
-{{"palette"?: {{...}}, "scenes": [{{"index": int, "heading": str, "kind": "hook"|"concept"|"recap",
-             "beats": [...], "check": {{...}} | null}}]}}"""
-
-BEAT_REPAIR_SYSTEM = f"""\
-You fix broken frames in an educational motion-graphics video. You get the scenes that have them,
-the objects already on the canvas, and the failures measured on the rendered frames. Change as
-little as you can: fix each failure in the beat where it happens (move, resize, recolor, or exit an
-object; exit what's done before something new takes its place) and keep everything else exactly as
-it is, narration included. Use American English.
-
-{RULES}
-
-{ENGINE_SPEC}
-
-OUTPUT FOR A FIX: return ONLY the beats you change, each whole (narration, say, teach, plan and
-every action, as it should now be), with its 1-based scene and beat number. Beats you leave out stay
-exactly as they are. Ids you use must exist on the canvas at that point. One JSON object and nothing
-else:
-{{"beats": [{{"scene": int, "beat": int, "narration": str, "say": str, "teach": str, "plan": str,
-             "actions": [...], "predict"?: {{...}}}}],
- "checks"?: [{{"scene": int, "check": {{...}}}}]}}   (only when a failure asks for a scene's check question)"""
 
 REVIEW_SYSTEM = """\
 You review the filmstrip of an educational motion-graphics video. You get a beat-by-beat table
@@ -396,9 +42,8 @@ order, every frame labeled with its time and beat. Report only real, visible pro
 - stretches that look like a static slideshow
 - a concept scene that never shows its misconception (each scene's misconception is listed)
   being tried and breaking on screen: that is "major"
-- where attention would drift: every scene built with the same grammar (build, focus, payoff), one
-  shot scale throughout (the camera never pushes in on a detail or pulls back to the whole), every
-  move the same size and speed, or color on everything so the accent marks nothing
+- anything a first-time viewer would find confusing to look at: something on screen nobody has named,
+  two pictures competing, a 3D shot where the thing being talked about is hidden or too small
 Judge as a learner who hasn't seen the notes, not as the storyboard's author. Give each issue a
 severity: "blocking" (wrong or unreadable: the picture contradicts the narration, text can't be
 read, something is cut off), "major" (hurts understanding or reads as boring), "minor" (polish).
@@ -410,72 +55,44 @@ Reply with one JSON object and nothing else:
 # ---------------------------------------------------------------- storyboard
 
 
-OUTLINE_SYSTEM = """\
-You plan an educational motion-graphics video (14-18 minutes, about 2,100-2,700 spoken words) that
-teaches a student everything in their note. Plan the scenes in order: scene 1 is a short hook, the
-last is a recap, and between them 8-14 concept scenes of 60-150 seconds each. Cover every idea in
-the note. For each concept scene give the plain-words intuition, the fully worked example (real
-numbers, the steps it walks through), and the second example, and its "misconception": the wrong
-idea a beginner actually holds about it, stated so it sounds right, which the scene will try on
-screen and break. Group the concept scenes into PARTS of 2-3 scenes, about five or six minutes each
-(give each scene its "part", 1, 2, 3, ...; the hook is in part 1 and the recap in the last), and
-for each part write "parts": a short title, a self-explanation "prompt" ("In a sentence or two, why
-does ...?", one question on the part's central why, answerable in two sentences), and a "rubric"
-(what a good answer must say, in one or two sentences). Tell it as a
-discovery: each concept scene opens on a question or small puzzle the viewer can feel ("question"),
-reaches the idea through a concrete case before any definition, and names it only once the viewer
-has seen why it's needed. The hook poses the video's big question; the recap answers it. Also pick
-the palette: up to four concepts that each get one color for the whole video.
+def _tagged(fn):
+    """`fn` for another thread, with this job's usage tag (it's kept per thread)."""
+    tag = llm.current_tag()
 
-The video stands alone: never name or hint at a course, course code, school, instructor, exam, or
-grading, though the note comes from one.
-
-Before planning scenes, list every term, piece of notation, and picture convention the lesson
-relies on, including the ones the note takes for granted from earlier lectures ("a reflection across
-a line", "the x₁ and x₂ axes", "R²", "the identity matrix", "a free variable"). Assume the student
-may have missed those lectures. For each, plan where it is first explained, in plain words and with
-a picture, BEFORE any scene uses it: inside the first scene that needs it, or in a short "what you
-need first" scene right after the hook when several basics are needed. Never open a scene with an
-example built on a term that hasn't been explained yet.
-Keep every field short (a phrase or one sentence); the plan is a brief, the storyboard comes later.
-Reply with one JSON object and nothing else:
-{"palette": {"c1": "<concept>", ...},
- "terms": [{"term": str, "scene": int, "explain": str}],
- "parts": [{"title": str, "prompt": str, "rubric": str}],
- "scenes": [{"heading": str, "kind": "hook"|"concept"|"recap", "part": int, "seconds": int, "question": str,
-             "teaches": str, "misconception": str, "explains_first": [str], "intuition": str, "example": str,
-             "second": str}]}
-Use American English.""" + "\n\n" + WRITING
-
-BATCH = 2  # concept scenes per storyboard call: a 15-minute video in one reply runs past the time and length limits
+    def run(*a, **k):
+        with llm.usage_tag(tag):
+            return fn(*a, **k)
+    return run
 
 
-AUDIT_SYSTEM = """\
-You are a student hearing a lesson video for the first time. You know only basic algebra and
-whatever the narration itself has explained so far; you missed the earlier lectures this one builds
-on. You get the narration, scene by scene. Find every place you'd be lost: a term, symbol, piece of
-notation, or picture convention used before it was explained (what a "reflection" is, which axis is
-"x one", what "R two" means, what a "pivot" is), a step that skips how it got its result, or a
-sentence you couldn't picture. Don't report anything the narration already explained earlier.
-Reply with one JSON object and nothing else:
-{"gaps": [{"scene": int, "beat": int, "term": str, "problem": str, "fix": str}]}
-where "fix" says what to add and where: one or two plain sentences that explain it with a picture
-before it's used. An empty list if a new student could follow everything."""
+def _ask_script(system: str, prompt: str, read, *, step: str, tier: str = "bulk"):
+    """Ask for a script and read it with `read`; a reply it can't read goes back once with what was wrong."""
+    err = ""
+    for _ in range(2):
+        text = llm.complete(system, prompt + (f"\n\nYour last reply had lines that couldn't be read: {err}\nReply again, whole, with those fixed."
+                                              if err else ""), effort="low", tier=tier, step=step)
+        text = re.sub(r"^```\w*\n|\n```\s*$", "", text.strip())
+        try:
+            return read(text)
+        except (ValueError, ValidationError) as e:
+            err = str(e)[:1500]
+            _keep_bad_reply(text, err)
+    raise llm.LLMError(f"the script couldn't be read: {err[:300]}")
 
 
-def explain_audit(video: Video, note_name: str) -> list[str]:
-    """Narration-only read-through by a "new student": terms used before they're explained become
-    failures the repair round must fix (cheap: words only, no frames)."""
+def explain_audit(video: Video, note_name: str = "") -> list[str]:
+    """A new student reads the narration (words only, so it's cheap): where they'd be lost, and lines
+    nobody would say out loud, become failures the fix has to clear."""
     lines = []
     for si, sc in enumerate(video.scenes, 1):
         lines.append(f"Scene {si} ({sc.heading}):")
-        lines += [f"  beat {bi}: {b.narration}" for bi, b in enumerate(sc.beats, 1)]
-    data = _ask_json(AUDIT_SYSTEM, f"Lesson from the note: {note_name}\n\n" + "\n".join(lines), effort="low", tier="light", step="audit")
+        lines += [f"  {bi}: {b.narration}" for bi, b in enumerate(sc.beats, 1)]
+    data = _ask_json(direct.STUDENT, "\n".join(lines), effort="low", tier="light", step="audit")
     out = []
-    for g in (data.get("gaps") or [])[:20]:
-        if isinstance(g, dict) and g.get("term"):
-            out.append(f"Scene {g.get('scene')} beat {g.get('beat')}: a new student is lost at \"{g.get('term')}\": "
-                       f"{g.get('problem', '')} Explain it before it's used: {g.get('fix', '')}")
+    for g in (data.get("gaps") or [])[:8]:
+        if isinstance(g, dict) and g.get("problem"):
+            what = "sounds wrong out loud" if g.get("kind") == "stiff" else "loses a new student"
+            out.append(f"Scene {g.get('scene')} beat {g.get('beat')}: this line {what}: {g['problem']} {g.get('fix', '')}".strip())
     return out
 
 
@@ -500,91 +117,204 @@ def _registry(scenes: list[MotionScene]) -> str:
                      for k, v in live.items())
 
 
-def batch_scenes(data, n: int, first: int, last: int) -> dict:
-    """A storyboard batch reply as {"scenes": [n scenes]}, or ValueError saying what's wrong (so
-    _ask_json keeps it and asks again). Takes the near misses: one scene on its own, or the scenes
-    under "scene"."""
-    if isinstance(data, dict) and "scenes" not in data:
-        if isinstance(data.get("scene"), (dict, list)):
-            data = {**data, "scenes": data["scene"] if isinstance(data["scene"], list) else [data["scene"]]}
-        elif "beats" in data:
-            data = {"scenes": [data]}
-    scenes = data.get("scenes") if isinstance(data, dict) else None
-    if not isinstance(scenes, list) or len(scenes) != n:
-        got = len(scenes) if isinstance(scenes, list) else 0
-        raise ValueError(f"asked for scenes {first}-{last} ({n} scene{'s' if n != 1 else ''}) and got {got}. "
-                         f"Reply with {{\"scenes\": [...]}} holding exactly those {n}, each whole.")
-    for s in scenes:
-        MotionScene.model_validate(s)  # a malformed scene is a bad reply too (ValidationError)
-    return {**data, "scenes": scenes}
-
-
-def storyboard(note_name: str, body: str, lesson: Lesson, context: str = "", log=lambda m: None, keep: Path | None = None) -> Video:
-    """Outline the whole video, then storyboard it a couple of scenes at a time."""
-    head = f"Lesson: {lesson.title}\nGoal: {lesson.summary}\nNote: {note_name}"
+def storyboard(note_name: str, body: str, lesson: Lesson, context: str = "", log=lambda m: None) -> Video:
+    """The whole video, written as one script in one reply: one mind on the story from the first line to
+    the last, and the rules and the note are sent once instead of once per couple of scenes."""
+    minutes = direct.length(body)
+    prompt = f"Topic: {lesson.title}\n" + (f"Goal: {lesson.summary}\n" if lesson.summary else "")
     if lesson.source_section:
-        head += f"\nSection: {lesson.source_section}"
+        prompt += f"Section: {lesson.source_section}\n"
     if context:
-        head += f"\n\nConventions for this course:\n{context}"
-    head += f"\n\n<note>\n{body}\n</note>"
-    # Sonnet at low effort: an Opus/high outline "thought" for ~37k tokens and cost most of a video
-    # progress survives a usage limit: the outline and each finished batch are saved to `keep`, and a
-    # resumed run continues from them instead of paying for them twice
-    saved = json.loads(keep.read_text(encoding="utf-8")) if keep and keep.exists() else {}
-    def full_outline(data):
-        if not isinstance(data, dict) or len(data.get("scenes") or []) < 3:
-            raise ValueError("the outline needs a \"scenes\" list: a hook, the concept scenes and a recap (at least three)")
-        return data
+        prompt += f"\nConventions to follow (never mention them, or where they come from):\n{context}\n"
+    prompt += f"\nWhat to teach from:\n<note>\n{body}\n</note>\n\nWrite the video: about {minutes:g} minutes. Script only."
 
-    outline = saved.get("outline") or _ask_json(OUTLINE_SYSTEM, head + "\n\nPlan the video.", effort="low", tier="bulk", step="outline",
-                                                 check=full_outline)
-    if keep and not saved:
-        keep.write_text(json.dumps({"outline": outline, "scenes": []}, ensure_ascii=False), encoding="utf-8")
-    plan = outline.get("scenes") or []
-    if len(plan) < 3:
-        raise llm.LLMError("the video outline came back with fewer than three scenes")
-    palette = outline.get("palette") or {}
-    plan_text = json.dumps({"palette": palette, "scenes": plan}, ensure_ascii=False)
-    scenes: list[MotionScene] = [MotionScene.model_validate(x) for x in saved.get("scenes", [])]
-    i = len(scenes)
-    if scenes:
-        log(f"Storyboarding the video (resuming at scene {i + 1} of {len(plan)})")
-    while i < len(plan):
-        # the hook rides with the first concept; every other call writes BATCH scenes
-        n = BATCH + (1 if i == 0 else 0)
-        part = plan[i : i + n]
-        first, last = i + 1, i + len(part)
-        log(f"Storyboarding the video (scenes {first}-{last} of {len(plan)})")
-        earlier = "\n".join(f"Scene {k} ({s.heading}): " + " ".join(b.narration for b in s.beats) for k, s in enumerate(scenes, 1))
-        prompt = (f"{head}\n\nThe whole video's plan:\n{plan_text}\n\n"
-                  + (f"Already written, scenes 1-{len(scenes)}. Narration so far:\n{earlier}\n\n"
-                     f"Objects on the canvas now (reuse them by id; move one into your scene first):\n{_registry(scenes) or '(none)'}\n\n" if scenes else "")
-                  + f"Write scenes {first}-{last} of the plan, following it (scene numbers count from 1 for the "
-                  f"whole video, which matters for camera {{scene: n}}). Use the plan's palette. Reply with "
-                  f"{{\"scenes\": [{len(part)} scenes]}} only.")
-        # medium effort: the outline (high) already decided what each scene teaches and explains;
-        # a batch carries that plan out, and high effort here made each lecture ~20 minutes slower
-        data = _ask_json(STORYBOARD_SYSTEM, prompt, effort="low", tier="bulk", step="storyboard",
-                         check=lambda d, n=len(part), first=first, last=last: batch_scenes(d, n, first, last))
-        got = [MotionScene.model_validate(x) for x in data["scenes"]]
-        scenes += got
-        i += len(part)
-        if keep:
-            keep.write_text(json.dumps({"outline": outline, "scenes": [s.model_dump(exclude_none=True) for s in scenes]}, ensure_ascii=False), encoding="utf-8")
-    for sc, planned in zip(scenes, plan):
-        # the plan's part and misconception, where the storyboard didn't carry them
-        if isinstance(planned, dict):
-            if not sc.part and str(planned.get("part", "")).isdigit():
-                sc.part = int(planned["part"])
-            if sc.kind == "concept" and not sc.misconception:
-                sc.misconception = str(planned.get("misconception") or "")
-    parts = [Part.model_validate(p) for p in outline.get("parts") or [] if isinstance(p, dict)]
-    video = Video(palette=palette, scenes=scenes, parts=parts)
+    def read(text: str) -> Video:
+        dropped: list[str] = []
+        video = script.parse(text, dropped=dropped)
+        if len(dropped) > 8:
+            raise ValueError("; ".join(dropped[:12]))
+        for d in dropped:
+            log(f"left out an action that couldn't be read ({d})")
+        if len(video.scenes) < 3:
+            raise ValueError("the video needs a hook, its concept scenes and a recap")
+        return video
+
+    log("Writing the video")
+    video = _ask_script(direct.writer(minutes), prompt, read, step="script")
     from .parts import fill
 
-    fill(video)
-    if keep:
-        keep.unlink(missing_ok=True)  # the finished storyboard is saved by make_video from here on
+    return fill(one_payoff(clear_diagrams(scope_ids(whole_terms(video)))))
+
+
+def clear_diagrams(video: Video) -> Video:
+    """A number or a formula set down on top of a graph goes beside it instead, on the side it was nearer
+    (the camera takes in whatever is there). In place."""
+    if video.format == "vertical":
+        return video
+    size = {"S": 0.4, "M": 0.64, "L": 1.0, "XL": 1.5}
+
+    def box(o: dict) -> tuple[float, float, float, float] | None:
+        x, y, kind = o.get("x"), o.get("y"), o.get("type")
+        if not all(isinstance(v, (int, float)) for v in (x, y)) or o.get("on") is not None:
+            return None
+        k = size.get(o.get("size"), 1.0)
+        if kind == "counter":
+            w = max(90 * k * len(f"{o.get('prefix', '')}{o.get('to', 0)}{o.get('suffix', '')}"), 24 * len(str(o.get("label", ""))))
+            return x - w / 2, y - 90 * k, x + w / 2, y + 90 * k + (60 if o.get("label") else 0)
+        if kind == "math":
+            w = 34 * k * len(re.sub(r"\\[A-Za-z]+|[{}^_ ]", "", "".join(str(t.get("tex", "")) for t in o.get("terms") or [])))
+            return x - w / 2, y - 70 * k, x + w / 2, y + 70 * k
+        if kind == "text" and o.get("size") in ("M", "L", "XL"):
+            w = 62 * k * len(str(o.get("text", "")))
+            return x - w / 2, y - 60 * k, x + w / 2, y + 60 * k
+        return None
+
+    for sc in video.scenes:
+        made = [o for b in sc.beats for a in b.actions for o in _made(a)]
+        graphs = []
+        for o in made:
+            x, y = o.get("x"), o.get("y")
+            if o.get("type") == "axes" and all(isinstance(v, (int, float)) for v in (x, y)):
+                u, (x0, x1), (y0, y1) = o.get("unit") or 90, o.get("x_range") or (-4, 4), o.get("y_range") or (-3, 3)
+                graphs.append((x + x0 * u - 50, y - y1 * u - 80, x + x1 * u + 110, y - y0 * u + 50))
+            elif o.get("type") == "plot" and o.get("on") is None and all(isinstance(v, (int, float)) for v in (x, y)):
+                w, h = o.get("w") or 900, o.get("h") or 520
+                graphs.append((x - w / 2, y - h / 2, x + w / 2, y + h / 2))
+        lines = [[o.get(k) for k in ("x1", "y1", "x2", "y2")] + [len(str(o.get("label") or "")) * 17]
+                 for o in made if o.get("type") == "arrow" and o.get("on") is None]
+        if lines := [p for p in lines if all(isinstance(v, (int, float)) for v in p)]:  # a drawing made of arrows
+            graphs.append((min(min(p[0], p[2]) for p in lines) - 40, min(min(p[1], p[3]) for p in lines) - 40,
+                           max(max(p[0], p[2]) + max(40, 20 + p[4] if abs(p[2] - p[0]) < 60 else 0) for p in lines), max(max(p[1], p[3]) for p in lines) + 40))
+        for o in made:
+            if at := box(o):
+                for g in graphs:
+                    if at[0] < g[2] and at[2] > g[0] and at[1] < g[3] and at[3] > g[1]:
+                        half, x = (at[2] - at[0]) / 2, o["x"]
+                        o["x"] = round(g[0] - half - 50 if x < (g[0] + g[2]) / 2 else g[2] + half + 50)
+                        at = box(o)
+    return video
+
+
+def one_payoff(video: Video) -> Video:
+    """A concept scene lands its answer once, after the viewer has guessed. An extra payoff, or one before
+    the question, becomes a plain focus; if that leaves none, the first line after the question lands it.
+    (Cheaper and surer than sending the scene back to be fixed.) In place."""
+    for sc in video.scenes:
+        if sc.kind != "concept":
+            continue
+        ask = next((i for i, b in enumerate(sc.beats) if b.predict), -1)
+        hits = [(i, a) for i, b in enumerate(sc.beats) for a in b.actions if a.get("do") == "payoff"]
+        keep = next((a for i, a in hits if i > ask), None)
+        for _, a in hits:
+            if a is not keep:
+                a["do"] = "focus"
+                a["ids"] = [a.pop("id")]
+                a.pop("color", None)
+        if keep is not None or not hits or ask < 0:
+            continue
+        for b in sc.beats[ask + 1 :]:
+            on = next((a for a in b.actions if a.get("at") and a.get("do") in ("focus", "pointer", "add", "become", "math", "set", "insert")), None)
+            if on is None:
+                continue
+            made = _made(on)
+            what = (on.get("ids") or [None])[0] or on.get("array") or on.get("id") or (made[0].get("id") if made else None)
+            if on.get("do") == "become" and made:
+                what = made[0].get("id")
+            if what:
+                b.actions.append({"do": "payoff", "id": what, "at": on["at"]})
+                break
+    return video
+
+
+REF = re.compile(r"^([^.\[#:]+)(.*)$", re.S)  # "m.t4" -> "m", ".t4"; "a[3]" -> "a", "[3]"
+
+
+def _open_tex(tex: str) -> int:
+    bare = re.sub(r"\\[{}]", "", tex)
+    return bare.count("{") - bare.count("}") + len(re.findall(r"\\left(?![a-z])", bare)) - len(re.findall(r"\\right(?![a-z])", bare))
+
+
+def whole_terms(video: Video) -> Video:
+    """Each part of an equation is drawn by itself, so a fraction split over three parts ("\\frac{-b\\pm",
+    "\\sqrt{d}", "}{2}") draws as nothing but error bars. Its pieces become one part again, and whatever
+    pointed at a piece points at the whole. In place."""
+    for sc in video.scenes:
+        into: dict[str, str] = {}
+        for b in sc.beats:
+            for a in b.actions:
+                for o in [*_made(a), *([a] if a.get("do") == "math" else [])]:
+                    if not isinstance(o.get("terms"), list) or not all(isinstance(t, dict) for t in o["terms"]):
+                        continue
+                    out, depth = [], 0
+                    for t in o["terms"]:
+                        tex = str(t.get("tex", ""))
+                        if out and (depth > 0 or tex.lstrip().startswith("}")):
+                            out[-1]["tex"] += " " + tex
+                            into[f"{o.get('id')}.{t.get('id')}"] = f"{o.get('id')}.{out[-1].get('id')}"
+                        else:
+                            out.append({**t, "tex": tex})
+                            depth = 0
+                        depth += _open_tex(tex)
+                    o["terms"] = out
+        if not into:
+            continue
+        for b in sc.beats:
+            for a in b.actions:
+                for k in ("id", "target", "on", "a", "b"):
+                    if isinstance(a.get(k), str):
+                        a[k] = into.get(a[k], a[k])
+                for k in ("ids", "focus"):
+                    if isinstance(a.get(k), list):
+                        a[k] = list(dict.fromkeys(into.get(x, x) if isinstance(x, str) else x for x in a[k]))
+                for o in _made(a):
+                    for k in ("target", "from", "to", "on"):
+                        if isinstance(o.get(k), str):
+                            o[k] = into.get(o[k], o[k])
+    return video
+
+
+def scope_ids(video: Video) -> Video:
+    """Every scene starts empty, so a writer rightly calls two different rows "row". On the engine's one
+    canvas an id is one object, so a name already used by an earlier scene gets this scene's number, in
+    every place this scene says it. In place."""
+    used: set[str] = set()
+    for si, sc in enumerate(video.scenes, 1):
+        mine = {i for b in sc.beats for a in b.actions for o in _made(a) for i in _ids_made(o) if not re.search(r"[.\[#:]", i)}
+        new = {i: f"{i}_{si}" for i in mine if i in used}
+
+        def name(v):
+            if not isinstance(v, str) or not new:
+                return v
+            if v in new:
+                return new[v]
+            m = REF.match(v)
+            if m and m[1] in new:
+                return new[m[1]] + m[2]
+            x, dash, y = v.partition("-")  # a tree's edge, "parent-child"
+            return f"{new.get(x, x)}-{new.get(y, y)}" if dash and (x in new and y in mine or y in new and x in mine) else v
+
+        def walk(node):
+            if isinstance(node, dict):
+                node["id"] = name(str(node.get("id", node.get("label"))))
+                for c in node.get("children") or []:
+                    walk(c)
+
+        for b in sc.beats:
+            for a in b.actions:
+                for k in ("id", "a", "b", "array", "target", "on", "as"):
+                    if k in a:
+                        a[k] = name(a[k])
+                for k in ("ids", "focus"):
+                    if isinstance(a.get(k), list):
+                        a[k] = [name(x) for x in a[k]]
+                for o in [a.get("obj"), *(a.get("objs") or [])]:
+                    if isinstance(o, dict):
+                        for k in ("id", "from", "to", "on", "follow", "target"):
+                            if k in o:
+                                o[k] = name(o[k])
+                        walk(o.get("root"))
+                walk(a.get("root"))
+        used |= mine | set(new.values())
     return video
 
 
@@ -621,96 +351,120 @@ def _refs(video: Video) -> int:
 
 def repair(video: Video, failures: list[str], beats: list[dict] | None = None, log=lambda m: None,
            broken_only: bool = False) -> Video:
-    """Fix only the broken scenes: each batch of failing scenes goes out with just the canvas it
-    starts from, and comes back to be patched into the storyboard. With `broken_only`, only scenes
-    with broken frames (overlaps, cut-off or unreadable text, stretched lines) go. A whole-storyboard
-    repair is kept for what can't be pinned to a scene (a failed render)."""
+    """Fix only the lines that need it. The scenes with failures go out as script, their lines numbered,
+    and the changed lines come back (script.parse_fix). With `broken_only`, only scenes with broken frames
+    (overlaps, cut-off or unreadable text, stretched lines) go. A fix that breaks an object reference is
+    dropped, scene by scene."""
     by_scene: dict[int, list[str]] = {}
     loose = []
     for f in failures:
         n = _scene_of(f, beats)
         if n and 1 <= n <= len(video.scenes):
             by_scene.setdefault(n, []).append(f)
-        else:
+        elif not f.startswith(MINOR):
             loose.append(f)
-    if not by_scene or any(not f.startswith(MINOR) and "failed to render" in f for f in loose):
-        return _repair_whole(video, failures)
-    # scenes whose only failures are minor aren't worth a call
-    todo = sorted(n for n, fs in by_scene.items() if any(_rank(f) == 0 if broken_only else not f.startswith(MINOR) for f in fs))
+    if loose:  # about the whole video (a render that failed, a rule every scene is held to)
+        by_scene = {n: by_scene.get(n, []) for n in range(1, len(video.scenes) + 1)}
+        todo = sorted(by_scene)
+    else:
+        # scenes whose only failures are minor aren't worth a call
+        todo = sorted(n for n, fs in by_scene.items() if any(_rank(f) == 0 if broken_only else not f.startswith(MINOR) for f in fs))
     if not todo:
         return video
-    batches = [todo[i : i + 3] for i in range(0, len(todo), 3)]
+    batches = [todo[i : i + 4] for i in range(0, len(todo), 4)]
 
-    def fix(batch: list[int]) -> dict:
-        first = batch[0]
-        later = {r for s in video.scenes[batch[-1]:] for b in s.beats for a in b.actions
-                 for r in [a.get("id"), *(a.get("ids") or [])] if isinstance(r, str)}
+    def fix(batch: list[int]):
         parts = []
         for n in batch:
-            fs = sorted((f for f in by_scene[n] if not broken_only or _rank(f) == 0), key=_rank)[:15]
-            scene = {"index": n, **video.scenes[n - 1].model_dump(exclude_none=True)}
-            parts.append(f"Scene {n}:\n{json.dumps(scene, ensure_ascii=False)}\n\nFailures in scene {n} (minor ones last, "
-                         f"fix those only where it's free):\n" + "\n".join(f"- {f}" for f in fs))
-        prompt = (f"Palette: {json.dumps(video.palette)}\n\n"
-                  f"Objects on the canvas when scene {first} starts (reuse them by id):\n{_registry(video.scenes[:first - 1]) or '(none)'}\n\n"
-                  f"Later scenes use these ids, so keep any of them your scenes add or move: {', '.join(sorted(later)) or '(none)'}\n\n"
-                  + "\n\n".join(parts)
-                  + f"\n\nReturn only the beats you change, in scenes {', '.join(map(str, batch))}.")
-        err = ""
-        for _ in range(2):
-            reply = _ask_json(_systems(video)[1], prompt + (f"\n\nYour last fix couldn't be applied: {err}\nReply again." if err else ""), effort="low", tier="bulk", step="repair")
-            try:
-                return _beat_patch(video, reply, batch)
-            except llm.LimitError:
-                raise
-            except (llm.LLMError, ValidationError, ValueError, TypeError) as e:
-                err = str(e)[:500]
-        raise llm.LLMError(f"the repair of scenes {batch} couldn't be applied: {err}")
+            fs = sorted((f for f in by_scene[n] if not broken_only or _rank(f) == 0), key=_rank)
+            parts.append(script.write_scene(video.scenes[n - 1], n) + ("\n\nWrong in this scene:\n" + "\n".join(f"- {f}" for f in fs[:9]) if fs else ""))
+        carried = _registry(video.scenes[: batch[0] - 1]) if _shares(video) else ""
+        prompt = (f"palette: {', '.join(f'{k}={v}' for k, v in video.palette.items())}\nScenes: "
+                  + "; ".join(f"{i} {s.heading}" for i, s in enumerate(video.scenes, 1))
+                  + (f"\nAlready on the canvas from earlier scenes:\n{carried}" if carried else "") + "\n\n" + "\n\n".join(parts)
+                  + ("\n\nWrong in the video:\n" + "\n".join(f"- {f}" for f in loose[:8]) if loose else "")
+                  + "\n\nReply with only the changed lines.")
+
+        def read(text: str):
+            dropped: list[str] = []
+            got, checks = script.parse_fix(text, dropped)
+            for d in dropped[:4]:
+                log(f"left out an action nobody could read: {d}")
+            for si, bi in got:
+                if si not in batch or not 1 <= bi <= len(video.scenes[si - 1].beats):
+                    raise ValueError(f"@ {si}.{bi} isn't one of the lines you were sent")
+            if any(si not in batch for si in checks):
+                raise ValueError(f"a check for a scene you weren't sent (you have {batch})")
+            return got, checks
+        return _ask_script(_fixer(video), prompt, read, step="repair")
 
     from concurrent.futures import ThreadPoolExecutor
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        futures = [(b, pool.submit(fix, b)) for b in batches]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [(b, pool.submit(_tagged(fix), b)) for b in batches]
     out, base = video, _refs(video)
     for batch, fut in futures:
         try:
-            patched = out.model_copy(deep=True)
-            for (si, bi), part in fut.result().items():
-                if bi:
-                    patched.scenes[si - 1].beats[bi - 1] = part
-                else:
-                    patched.scenes[si - 1].check = part
+            got, checks = fut.result()
         except llm.LimitError:
             raise
         except (llm.LLMError, ValidationError) as e:
-            log(f"repair of scenes {batch} skipped: {e}")
+            log(f"the fix of scenes {batch} was skipped: {e}")
             continue
-        # a scene that drops or renames an object another scene uses breaks that scene: keep the old one
-        if _refs(patched) > base:
-            log(f"repair of scenes {batch} dropped: it broke object references")
+        for n in batch:  # each scene on its own: one bad fix doesn't cost the others
+            patched = _patch_scene(out, n, got, checks.get(n))
+            if patched is None:
+                continue
+            if _refs(patched) > base:
+                log(f"the fix of scene {n} was dropped: it broke object references")
+                continue
+            out = patched
+    return out if _shares(video) else scope_ids(out)  # a fix may reuse a name from another scene
+
+
+def _patch_scene(video: Video, n: int, got: dict, check: SceneCheck | None) -> Video | None:
+    """`video` with scene n's changed lines in place (a line may become several, or none)."""
+    if not any(si == n for si, _ in got) and check is None:
+        return None
+    out = video.model_copy(deep=True)
+    sc, beats = out.scenes[n - 1], []
+    for bi, b in enumerate(sc.beats, 1):
+        new = got.get((n, bi))
+        if new is None:
+            beats.append(b)
             continue
-        out = patched
+        for i, x in enumerate(new):
+            x.teach = b.teach or sc.heading
+            if i == len(new) - 1 and b.predict and not x.predict and not any(y.predict for y in new):
+                x.predict = b.predict  # the scene's question stays unless it was rewritten
+            beats.append(x)
+    if beats:
+        sc.beats = beats
+    if check is not None:
+        sc.check = check
     return out
 
 
-def _beat_patch(video: Video, reply: dict, scenes: list[int]) -> dict[tuple[int, int], MotionBeat | SceneCheck]:
-    """A beat repair's reply as {(scene, beat): new beat}, every beat checked to exist; a scene's
-    new check question is under (scene, 0)."""
-    beats = reply.get("beats") if isinstance(reply, dict) else None
-    if not isinstance(beats, list):
-        raise llm.LLMError('reply with {"beats": [...]}')
-    out = {}
-    for b in beats:
-        si, bi = int(b.get("scene", 0)), int(b.get("beat", 0))
-        if si not in scenes or not 1 <= bi <= len(video.scenes[si - 1].beats):
-            raise llm.LLMError(f"scene {si} beat {bi} isn't one of the beats you were sent (scenes {scenes})")
-        out[(si, bi)] = MotionBeat.model_validate({k: v for k, v in b.items() if k not in ("scene", "beat")})
-    for c in reply.get("checks") or []:
-        si = int(c.get("scene", 0))
-        if si not in scenes:
-            raise llm.LLMError(f"a check for scene {si}, which you weren't sent (scenes {scenes})")
-        out[(si, 0)] = SceneCheck.model_validate(c.get("check"))
-    return out
+def _shares(video: Video) -> bool:
+    """Whether any scene uses an object another scene made (videos from before scenes started empty)."""
+    made: dict[str, int] = {}
+    for si, sc in enumerate(video.scenes):
+        for b in sc.beats:
+            for a in b.actions:
+                for o in _made(a):
+                    for i in _ids_made(o):
+                        made.setdefault(i, si)
+                if any(made.get(r, si) != si for r in [a.get("id"), *(a.get("ids") or [])] if isinstance(r, str)):
+                    return True
+    return False
+
+
+def _fixer(video: Video) -> str:
+    """The fixer's instructions: a vertical short has its own rules."""
+    if video.format == "vertical":
+        from . import shorts
+        return shorts.FIXER
+    return direct.FIXER
 
 
 def _keep_better(old: tuple, new: tuple, log=lambda m: None) -> Video:
@@ -750,7 +504,7 @@ def revise(lesson: Lesson, note_name: str, body: str, notes: str, scene: int | N
     if not asks:
         raise ValueError("say what should change")
     log("Revising the storyboard")
-    video = _repair_whole(lesson.video, asks)
+    video = repair(lesson.video, asks, log=log)
     out = FILM / lesson.id
     out.mkdir(parents=True, exist_ok=True)
     nums = [int(p.stem.split("-")[1]) for p in out.glob("storyboard-*.json") if p.stem.split("-")[1].isdigit()]
@@ -759,32 +513,6 @@ def revise(lesson: Lesson, note_name: str, body: str, notes: str, scene: int | N
     work = lesson.model_copy(deep=True)
     work.video = video
     return make_video(work, note_name, body, log=log, resume=True)[0]
-
-
-def _systems(video: Video) -> tuple[str, str]:
-    """(whole-storyboard repair, beat repair) prompts: a vertical short has its own rules."""
-    if video.format == "vertical":
-        from . import shorts
-        return shorts.REPAIR_SYSTEM, shorts.BEAT_REPAIR_SYSTEM
-    return REPAIR_SYSTEM, BEAT_REPAIR_SYSTEM
-
-
-def _repair_whole(video: Video, failures: list[str]) -> Video:
-    failures = sorted(failures, key=_rank)  # the ones that matter first
-    prompt = (f"Storyboard:\n{video.model_dump_json(exclude_none=True)}\n\nFailures to fix (minor ones last, "
-              f"fix those only where it's free):\n" + "\n".join(f"- {f}" for f in failures[:60]))
-    # the reply carries only the changed scenes (rewriting a ~30k-token storyboard to change two
-    # scenes was most of a video's cost); medium effort, since the failures say what to fix
-    err = ""
-    for _ in range(2):
-        patch = _ask_json(_systems(video)[0], prompt + (f"\n\nYour last fix couldn't be applied: {err}\nReply again." if err else ""), effort="low", tier="bulk", step="repair")
-        try:
-            return apply_patch(video, patch)
-        except llm.LimitError:
-            raise
-        except (llm.LLMError, ValidationError) as e:
-            err = str(e)[:800]
-    raise llm.LLMError(f"the repair couldn't be applied: {err[:300]}")
 
 
 SAY_SYSTEM = """\
@@ -860,10 +588,32 @@ def _phrase_in(phrase: str, narration: str) -> bool:
     return bool(p) and any(w[i : i + len(p)] == p for i in range(len(w) - len(p) + 1))
 
 
+def _made(a: dict) -> list[dict]:
+    """The objects an action creates."""
+    if a.get("do") == "add":
+        return [o for o in (a.get("objs") or ([a["obj"]] if a.get("obj") else [])) if isinstance(o, dict)]
+    if a.get("do") == "become" and isinstance(a.get("obj"), dict):
+        return [a["obj"]]
+    if a.get("do") == "trace":
+        return [{"type": "outline", "id": a.get("as") or f"{a.get('id')}-trace"}]
+    return []
+
+
+def _model_ok(name: str) -> bool:
+    """Whether the engine has a solid for this name (web/props3d.js: a model, another name for one, or an icon)."""
+    n = str(name or "").lower().strip()
+    return n in direct.PROPS.split() or n in ALIASES or icons.exists(n)
+
+
+ALIASES = set(re.findall(r'[{,]\s*"?([a-z][\w-]*)"?: "', (re.search(r"const ALIAS = \{.*?\};", (Path(__file__).parent.parent / "web" / "props3d.js").read_text(encoding="utf-8"), re.S) or [""])[0]))
+
+
 def _ids_made(obj: dict) -> list[str]:
     t, i = obj.get("type"), obj.get("id", "")
     out = [i]
-    if t == "array":
+    if t in ("blocks", "bars3"):
+        out += [f"{i}[{k}]" for k in range(len(obj.get("values") or []))]
+    elif t == "array":
         n = len(obj.get("values") or [])
         out += [f"{i}[{k}]" for k in range(n)] + [f"{i}#{k}" for k in range(n)]
     elif t == "tree":
@@ -1038,6 +788,7 @@ def _unshown(video: Video) -> list[str]:
 
     for si, sc in enumerate(video.scenes, 1):
         view = si
+        told: set[str] = set()
         for bi, b in enumerate(sc.beats, 1):
             seen: set[str] = set()
 
@@ -1047,9 +798,9 @@ def _unshown(video: Video) -> list[str]:
             look()
             for a in b.actions:
                 do = a.get("do")
-                if do == "add":
-                    for o in a.get("objs") or ([a["obj"]] if a.get("obj") else []):
-                        if not isinstance(o, dict) or not o.get("id"):
+                if _made(a):
+                    for o in _made(a):
+                        if not o.get("id"):
                             continue
                         i = o["id"]
                         if o.get("type") == "math":
@@ -1085,7 +836,9 @@ def _unshown(video: Video) -> list[str]:
                     elif a.get("reset"):
                         view = si
                 look()
-            missing = _narrated_symbols(b.narration) - seen
+            told -= seen
+            missing = _narrated_symbols(b.narration) - seen - told  # said once: fixing the first use shows it for the rest
+            told |= missing
             if missing:
                 names = ", ".join(sorted(missing))
                 fails.append(f"Scene {si} beat {bi}: the narration names {names} but nothing on screen shows or labels "
@@ -1255,20 +1008,20 @@ def static_check(video: Video) -> list[str]:
             fails.append(f"Scene {si} ({sc.heading}) needs a check question.")
         if sc.kind == "concept" and not sc.misconception.strip():
             fails.append(f"Scene {si} ({sc.heading}) has no \"misconception\": give it the wrong idea a beginner "
-                         f"holds about it (stated so it sounds right), offer it among the predict choices, and "
-                         f"show it tried on screen and breaking before the fix.")
+                         f"holds about it (a wrong: line), offer it among the ask: choices, and show it tried on "
+                         f"screen and breaking.")
         if sc.check and sc.check.answer not in sc.check.choices:
             fails.append(f"Scene {si} check: the answer isn't one of the choices.")
         if sc.check and sc.check.variant and sc.check.variant.answer not in sc.check.variant.choices:
             fails.append(f"Scene {si} check: the variant's answer isn't one of its choices.")
         fails += _predict_fails(si, sc)
-        added = [o for b in sc.beats for a in b.actions if a.get("do") == "add"
-                 for o in (a.get("objs") or ([a["obj"]] if a.get("obj") else [])) if isinstance(o, dict)
-                 and o.get("type") not in ("edge", "arrow", "title")]
+        added = [o for b in sc.beats for a in b.actions for o in _made(a) if o.get("type") not in ("edge", "arrow", "title", "outline")]
         for o in added:  # a picture by a name the icon set doesn't have would draw a question mark
             if o.get("type") == "icon" and not icons.exists(str(o.get("icon", ""))):
                 fails.append(f"Scene {si}: no icon called \"{o.get('icon')}\" (icon {o.get('id')}). "
                              f"Close ones: {', '.join(icons.suggest(str(o.get('icon', '')))) or 'none'}.")
+            if o.get("type") == "prop" and not _model_ok(o.get("model", "")):
+                fails.append(f"Scene {si}: there's no solid called \"{o.get('model')}\" (prop {o.get('id')}); use one from the models list.")
         for b in sc.beats:
             for a in b.actions:
                 if a.get("do") == "morph" and a.get("icon") is not None and not icons.exists(str(a["icon"])):
@@ -1282,7 +1035,7 @@ def static_check(video: Video) -> list[str]:
             where = f"Scene {si} beat {bi}"
             if not b.teach.strip():
                 fails.append(f"{where}: 'teach' is empty (say what is being taught).")
-            if len(b.narration.split()) > 30:
+            if len(b.narration.split()) > 34:
                 fails.append(f"{where}: narration is {len(b.narration.split())} words; split it into one-idea beats.")
             if not b.actions:
                 fails.append(f"{where}: nothing moves. Every beat needs at least one action.")
@@ -1303,18 +1056,18 @@ def static_check(video: Video) -> list[str]:
             marks = sorted(set(anchors)) + [len(words)]
             prev = 0
             for m in marks:
-                if m - prev > gap:
-                    fails.append(f"{where}: {m - prev} words with nothing new: \"{' '.join(words[prev:m])}\". "
+                if m - prev > gap:  # a little long is polish; half as long again is a stalled picture
+                    fails.append(f"{'' if m - prev > gap * 1.5 or video.format == 'vertical' else MINOR}{where}: {m - prev} words with nothing new: \"{' '.join(words[prev:m])}\". "
                                  f"Anchor an action inside that stretch (a focus shift, a build step, a morph, a camera move).")
                 prev = m
             for a in b.actions:
                 do = a.get("do")
                 if a.get("at") and not _phrase_in(a["at"], b.narration):
                     fails.append(f"{where}: 'at' phrase {a['at']!r} isn't in the narration.")
-                if do == "add":
-                    for obj in a.get("objs") or ([a["obj"]] if a.get("obj") else []):
-                        if not isinstance(obj, dict):
-                            continue
+                if do == "become":
+                    live.pop(a.get("id"), None)
+                if _made(a):
+                    for obj in _made(a):
                         if obj.get("type") in ("text", "title") and len(str(obj.get("text", "")).split()) > 5:
                             fails.append(f"{where}: on-screen text {obj.get('text')!r} is a sentence; keep labels to 5 words (a caption can hold a short line).")
                         if obj.get("type") == "caption" and len(str(obj.get("text", "")).replace("**", "").split()) > 12:
@@ -1324,7 +1077,7 @@ def static_check(video: Video) -> list[str]:
                         # objects are made in list order, so axes earlier in this same add already count
                         ax = axes_ids.get(obj["on"]) if obj.get("on") is not None else None
                         if obj.get("on") is not None and ax is None:
-                            fails.append(f"{where}: {obj.get('id')!r} is placed on {obj['on']!r}, which isn't an axes object added before it.")
+                            fails.append(f"{where}: {obj.get('id')!r} is placed on {obj['on']!r}, which isn't an axes or space added before it.")
                         fw, fh = video.frame
                         for k, lo, hi in (("x", round(fw * 0.05), round(fw * 0.95)), ("y", round(fh * 0.05), round(fh * 0.95))):
                             v = obj.get(k)
@@ -1337,14 +1090,17 @@ def static_check(video: Video) -> list[str]:
                                     continue
                                 u = ax.get("unit") if isinstance(ax.get("unit"), (int, float)) and ax.get("unit") else 90
                                 v = o_ + v * u if k == "x" else o_ - v * u
-                            if not lo <= v <= hi:
+                            if not lo <= v <= hi and video.format == "vertical":  # (a wide video's camera frames whatever is there)
                                 shown = f"{k}={obj.get(k)} (pixel {v:g})" if obj.get("on") is not None else f"{k}={v}"
                                 fails.append(f"{where}: {obj.get('id')} {shown} is outside the safe area ({lo}-{hi}).")
-                        if obj.get("type") == "axes":
+                        if obj.get("type") in ("axes", "space"):
                             axes_ids[obj.get("id")] = obj
                         c = obj.get("color")
-                        if c and c not in ("ink", "muted") and c not in palette:
+                        if c and c not in ("ink", "muted") and c not in palette and c not in ("c1", "c2", "c3", "c4"):
                             fails.append(f"{where}: color {c!r} isn't in the palette.")
+                        if do == "become" and "values" not in obj and obj.get("type") in ("array", "blocks"):
+                            n = sum(1 for m in groups.get(a.get("id"), []) if "[" in m)  # it takes over the row's values
+                            obj = {**obj, "values": [""] * n}
                         made = _ids_made(obj)
                         # an id that's still on screen can't be added again: the engine takes the old
                         # object over, and terms it shares with the new one leave the scene they were in
@@ -1367,6 +1123,18 @@ def static_check(video: Video) -> list[str]:
                 refs = list(a.get("ids") or []) + [a.get(k) for k in ("id", "a", "b", "array", "target") if a.get(k)]
                 if do == "move" and a.get("on") is not None and axes_ids.get(a["on"]) is None:
                     fails.append(f"{where}: {a.get('id')!r} is placed on {a['on']!r}, which isn't an axes object added before it.")
+                if do == "insert" and a.get("array") in groups:  # the row is one longer from here on
+                    row = a["array"]
+                    k = sum(1 for m in groups[row] if m.startswith(f"{row}["))
+                    more = [f"{row}[{k}]"] + ([f"{row}#{k}"] if f"{row}#0" in known else [])
+                    groups[row] += more
+                    known.update(more)
+                    home.update({m: home.get(row, si) for m in more})
+                if do == "become":
+                    refs = [a["id"]] if a.get("id") else []
+                if do == "shot":
+                    refs = list(a.get("focus") or [])
+                    view = si
                 if do == "camera":
                     refs = list(a.get("focus") or [])
                     n = a.get("scene")
@@ -1423,13 +1191,14 @@ def static_check(video: Video) -> list[str]:
 # ---------------------------------------------------------------- rendering
 
 
-def _server_url() -> tuple[str, object | None]:
-    """The running engram server, or a temporary one in this process."""
+def _server_url(token: str) -> tuple[str, object | None]:
+    """The running engram server, or a temporary one in this process. The running one has to have this
+    draft: another engram on the port, with its own data folder, would draw nothing."""
     import urllib.request
 
     url = f"http://{settings.host}:{settings.port}"
     try:
-        urllib.request.urlopen(f"{url}/api/status", timeout=2)
+        urllib.request.urlopen(f"{url}/api/drafts/{token}", timeout=2)
         return url, None
     except Exception:
         pass
@@ -1447,13 +1216,11 @@ def _server_url() -> tuple[str, object | None]:
     return f"http://127.0.0.1:{port}", server
 
 
-# filmstrip sampling: 3 frames a second. The checks look for 3-second stills and measure rest
-# frames, which 3 fps resolves; 6 fps doubled the render time of a 15-minute video for nothing.
-FRAME_STEP = 10 / 30
 
 
-def render(video: Video, title: str, out: Path) -> dict:
-    """Render the filmstrip (every 10th frame at 30fps) and measure it."""
+def render(video: Video, title: str, out: Path, only: set[int] | None = None) -> dict:
+    """Draw every moment the picture comes to rest and measure it. `only` keeps to those scenes (0-based),
+    after a repair that left the others alone."""
     from PIL import Image, ImageChops, ImageDraw, ImageStat
     from playwright.sync_api import sync_playwright
 
@@ -1463,43 +1230,28 @@ def render(video: Video, title: str, out: Path) -> dict:
     if out.exists():
         shutil.rmtree(out)
     (out / "frames").mkdir(parents=True)
-    base, server = _server_url()
+    base, server = _server_url(token)
     try:
         with sync_playwright() as pw:
-            browser = pw.chromium.launch()
+            browser = launch(pw, args=GPU)
             fw, fh = video.frame
-            small = {"width": fw // 3, "height": fh // 3}  # the filmstrip: a third of the frame
-            page = browser.new_page(viewport=small)
+            size = {"width": fw * 2 // 3, "height": fh * 2 // 3}  # sharp enough to judge the thinnest text
+            page = browser.new_page(viewport=size)
             page.goto(f"{base}/film.html#draft-{token}")
             page.wait_for_function("window.__film?.ready || window.__filmError", timeout=60000)
             err = page.evaluate("window.__filmError")
             if err:
                 raise llm.LLMError(f"the film page failed: {err[:300]}")
             info = page.evaluate("({duration: __film.duration, beats: __film.beats, events: __film.events, texts: __film.texts})")
-            step, t, frames = FRAME_STEP, 0.0, []
-            rests = _rest_frames(info["beats"], step)
-            layout = []
-            while t <= info["duration"] + 1e-6:
-                page.evaluate(f"__film.seek({t})")
-                path = out / "frames" / f"{len(frames):05d}.png"
-                page.screenshot(path=str(path))
-                if len(frames) in rests:
-                    # measured at full size: thin glyphs blur into the ground at filmstrip size. The
-                    # measurement is advisory, so a frame that hangs is skipped, not a failed render.
-                    try:
-                        page.set_viewport_size({"width": fw, "height": fh})
-                        page.evaluate(f"__film.seek({t})")
-                        full = out / "rest" / f"{len(frames):05d}.png"
-                        full.parent.mkdir(exist_ok=True)
-                        page.screenshot(path=str(full), timeout=10000)
-                        layout.append({"t": round(t, 3), "file": str(full), **page.evaluate("__film.layout()")})
-                    except Exception:
-                        pass
-                    finally:
-                        page.set_viewport_size(small)
-                        page.evaluate(f"__film.seek({t})")
-                frames.append({"t": round(t, 3), "file": str(path)})
-                t += step
+            frames = []
+            for t in _rest_times([b for b in info["beats"] if only is None or b["scene"] in only]):
+                try:  # the measurements are advisory: a frame that hangs is skipped, not a failed render
+                    page.evaluate(f"__film.seek({t})")
+                    path = out / "frames" / f"{round(t * 100):06d}.png"
+                    page.screenshot(path=str(path), timeout=10000)
+                    frames.append({"t": t, "file": str(path), **page.evaluate("__film.layout()")})
+                except Exception:
+                    pass
             browser.close()
     finally:
         (DRAFTS / f"{token}.json").unlink(missing_ok=True)
@@ -1514,42 +1266,48 @@ def render(video: Video, title: str, out: Path) -> dict:
         prev = im
 
     # contact sheets: one per scene, a frame at each event (+0.4s) and each beat's end
-    sheets = []
+    sheets, shots = [], frames
     by_scene: dict[int, list[tuple[float, str]]] = {}
     for b in info["beats"]:
         marks = [(m["t"] + 0.4, f"s{b['scene'] + 1} b{b['beat'] + 1} · {m['do']} \"{m['at']}\"") for m in b["moves"]]
         marks.append((b["end"] - 0.1, f"s{b['scene'] + 1} b{b['beat'] + 1} · end"))
         by_scene.setdefault(b["scene"], []).extend(marks)
     for si, marks in sorted(by_scene.items()):
+        if not shots or only is not None and si not in only:
+            continue
         cells = []
         for tm, label in marks[:24]:
-            k = min(len(frames) - 1, max(0, round(tm / step)))
-            cells.append((frames[k]["file"], f"{frames[k]['t']:.1f}s {label}"))
-        cw, ch = small["width"], small["height"]
+            f = min(shots, key=lambda x: abs(x["t"] - tm))
+            cells.append((f["file"], f"{f['t']:.1f}s {label}"))
+        cw, ch = fw // 3, fh // 3
         cols = 4 if fw > fh else 6  # a vertical short's tall frames: more to a row
         rows = (len(cells) + cols - 1) // cols
         sheet = Image.new("RGB", (cols * cw, rows * (ch + 30)), "white")
         draw = ImageDraw.Draw(sheet)
         for n, (file, label) in enumerate(cells):
             x, y = (n % cols) * cw, (n // cols) * (ch + 30)
-            sheet.paste(Image.open(file).convert("RGB"), (x, y))
+            sheet.paste(Image.open(file).convert("RGB").resize((cw, ch)), (x, y))
             draw.text((x + 8, y + ch + 4), label[: 90 if fw > fh else 50], fill=(20, 20, 20))
         path = out / f"scene-{si + 1:02d}.png"
         sheet.save(path)
         sheets.append(str(path))
-    return {**info, "frames": frames, "sheets": sheets, "layout": layout}
+    return {**info, "frames": frames, "sheets": sheets, "layout": frames}
 
 
-def _rest_frames(beats: list[dict], step: float) -> set[int]:
-    """Filmstrip frames where the picture should be at rest: each beat's end, and ~1.2s after
-    each move that isn't already near it (the big moves settle in 34 frames)."""
+def _rest_times(beats: list[dict]) -> list[float]:
+    """When the picture should be at rest: each line's end, and ~1.2s after each move that isn't already
+    near it (the big moves settle in 34 frames). Two within half a second are one."""
     out = set()
     for b in beats:
-        out.add(max(0, int((b["end"] - 0.12) / step)))
+        out.add(max(0.0, round(b["end"] - 0.12, 2)))
         for m in b["moves"]:
             if m["t"] + 1.2 < b["end"] - 0.4:
-                out.add(int((m["t"] + 1.2) / step))
-    return out
+                out.add(round(m["t"] + 1.2, 2))
+    kept: list[float] = []
+    for t in sorted(out, reverse=True):
+        if not kept or kept[-1] - t >= 0.5:
+            kept.append(t)
+    return kept[::-1]
 
 
 def _contrast(file: str, box: list[float]) -> float | None:
@@ -1627,34 +1385,34 @@ def verify(video: Video, film: dict) -> tuple[list[str], str]:
             after = beats[i + 1] if i + 1 < len(beats) and beats[i + 1]["scene"] == b["scene"] else None
             holds.append((b["speech_end"], after["end"] if after else b["end"]))
     held = lambda t0, t1: any(h0 - 0.2 <= t0 and t1 <= h1 + 0.2 for h0, h1 in holds) or \
-        any(h0 <= t1 and t0 <= h1 and t1 - t0 <= 5.0 for h0, h1 in holds)
+        any(h0 <= t1 and t0 <= h1 and t1 - t0 <= 9.0 for h0, h1 in holds)
     # any 4-second window with nothing new, outside a hold
     times = [e["at"] for e in events]
     for a, b in zip(times, times[1:]):
-        if b - a > 4.0 and not held(a, b):
+        if b - a > 9.0 and not held(a, b):
             beat = next((x for x in beats if x["start"] <= a + 0.01 < x["end"] + 0.01), None)
             where = f" (scene {beat['scene'] + 1} beat {beat['beat'] + 1}: \"{beat['narration'][:70]}\")" if beat else ""
-            fails.append(f"Nothing new happens from {a:.1f}s to {b:.1f}s{where}; add a build step, transform, highlight, or camera move.")
+            fails.append(f"{MINOR if b - a < 13 else ''}Nothing new happens from {a:.1f}s to {b:.1f}s{where}; add a build step, transform, highlight, or camera move.")
     for b in beats:
         if not b["teach"]:
             fails.append(f"Scene {b['scene'] + 1} beat {b['beat'] + 1}: 'teach' is empty.")
 
-    # adjacent filmstrip frames that look the same for more than 1.5s, outside post-reveal pauses
+    # moments that look the same for a long stretch, outside post-reveal pauses
     frames, run = film["frames"], []
     # the intentional pause after a payoff: from the snap until the pause after it ends
     snaps = [e["at"] for e in events if e["do"] == "payoff"]
     pauses = [(t, t + 2.2) for t in snaps] + [(b["speech_end"], b["end"]) for b in beats if b["payoff"]] + holds
     def flush():
-        if len(run) * FRAME_STEP > 3.0:  # holds are allowed while narration explains what is on screen; ~3.5s max
-            t0, t1 = run[0]["t"], run[-1]["t"]
-            if not any(p0 - 0.2 <= t0 and t1 <= p1 + 0.2 for p0, p1 in pauses):
-                fails.append(f"The picture doesn't change from {t0:.1f}s to {t1:.1f}s; give that stretch motion tied to the narration.")
-    for f in frames[1:]:
-        if f["diff"] < 0.25:
-            run.append(f)
-        else:
+        if len(run) < 2:
+            return
+        t0, t1 = run[0]["t"], run[-1]["t"]
+        if t1 - t0 > 9.0 and not any(p0 - 0.2 <= t0 and t1 <= p1 + 0.2 for p0, p1 in pauses):  # stillness is part of explaining; a dead picture isn't
+            fails.append(f"{MINOR if t1 - t0 < 13 else ''}The picture doesn't change from {t0:.1f}s to {t1:.1f}s; give that stretch motion tied to the narration.")
+    for f in frames:
+        if run and f["diff"] >= 0.25:
             flush()
             run = []
+        run.append(f)
     flush()
 
     # on-screen sentences duplicating narration
@@ -1669,10 +1427,10 @@ def verify(video: Video, film: dict) -> tuple[list[str], str]:
         if not span:
             continue
         dur = span[-1]["end"] - span[0]["start"]
-        if sc.kind == "hook" and dur > 12:
-            fails.append(f"The hook runs {dur:.0f}s; keep it under 10.")
-        if sc.kind == "concept" and dur > 95:
-            fails.append(f"Scene {si + 1} ({sc.heading}) runs {dur:.0f}s; split it (concept scenes are 30-90s).")
+        if sc.kind == "hook" and dur > 32:
+            fails.append(f"The hook runs {dur:.0f}s; keep it under 30.")
+        if sc.kind == "concept" and dur > 115:
+            fails.append(f"Scene {si + 1} ({sc.heading}) runs {dur:.0f}s; split it (concept scenes are 45-90s).")
         if sc.kind == "short" and not 25 <= dur <= 55:
             fails.append(f"The short runs {dur:.0f}s; it must be 30-45 seconds (never over 55): "
                          + ("cut beats or words." if dur > 55 else "add a beat or two."))
@@ -1700,19 +1458,16 @@ LOCKED = ("(minor) The words are locked: keep every beat's narration and say, an
           "as they are (they're already recorded). Fix the picture only: actions, objects, palette.")
 
 REDRAW_SYSTEM = f"""\
-You redraw the pictures of a finished educational motion-graphics video. Its narration is already
-recorded, so the words are fixed: keep every beat's "narration", "say", "teach" and "predict", and
-the scene's "heading", "kind", "check", "part" and "misconception", exactly as given, with the same
-beats in the same order. Rewrite each beat's "plan" and "actions" so the picture follows the rules
-below as well as it can, above all: show the thing, not its name (an icon for every concrete thing
-the narration names, with its own motion and sound), and keep what already works. Use American English.
+You redraw the pictures of a finished video. Its voice is already recorded, so the words are fixed: keep
+every spoken line exactly as given, in the same order, with nothing added, split or dropped, and copy the
+wrong:, ask:, check: and again: lines as they are. Rewrite only the cues and the actions (and each scene's
+set) so the picture explains the words as clearly as it can.
 
-{RULES}
+{direct.FILM}
 
-{ENGINE_SPEC}
+{direct.ENGINE}
 
-OUTPUT: {{"palette"?: {{...}}, "scenes": [the scenes you were given, each whole, same order]}}.
-Include "palette" only if it changes. One JSON object and nothing else."""
+{direct.FORMAT}"""
 
 
 def lock_words(new: Video, words: Video, fallback: Video | None = None) -> Video:
@@ -1735,48 +1490,44 @@ def lock_words(new: Video, words: Video, fallback: Video | None = None) -> Video
 
 
 def redraw_board(lesson: Lesson, log=lambda m: None) -> Video:
-    """The lesson's video with its pictures drawn again under today's rules and its words unchanged:
-    a couple of scenes per call, each told what earlier scenes left on the canvas."""
+    """The lesson's video with its pictures drawn again under today's rules and its words unchanged, in
+    one reply (a few scenes per call for a long one)."""
     old = lesson.video
     if old is None:
         raise llm.LLMError("this lesson has no video to redraw")
     vertical = old.format == "vertical"
     if vertical:
         from . import shorts
-        system = REDRAW_SYSTEM.replace(RULES, shorts.RULES).replace(ENGINE_SPEC, shorts.SHORT_ENGINE)
+        system = REDRAW_SYSTEM.replace(direct.FILM, shorts.FRAME)
     else:
         system = REDRAW_SYSTEM
-    palette = dict(old.palette)
-    done: list[MotionScene] = []
-    i, n = 0, len(old.scenes)
-    while i < n:
-        part = old.scenes[i : i + BATCH]
-        first, last = i + 1, i + len(part)
-        log(f"Redrawing the pictures (scenes {first}-{last} of {n})")
-        prompt = (f"Lesson: {lesson.title}\nPalette: {json.dumps(palette, ensure_ascii=False)}\n\n"
-                  + (f"Objects on the canvas after the earlier scenes (reuse them by id; move one into a scene first):\n"
-                     f"{_registry(done) or '(none)'}\n\n" if done else "")
-                  + f"Scenes {first}-{last} of {n} as they are now (scene numbers count from 1 for the whole video):\n"
-                  + json.dumps([s.model_dump(exclude_none=True) for s in part], ensure_ascii=False)
-                  + f"\n\nRedraw them. Reply with {{\"scenes\": [{len(part)} scenes]}} only.")
-        data = _ask_json(system, prompt, effort="low", tier="bulk", step="redraw",
-                         check=lambda d, k=len(part), a=first, b=last: batch_scenes(d, k, a, b))
-        palette.update(data.get("palette") or {})
-        got = Video(palette=palette, scenes=[MotionScene.model_validate({**x, "kind": p.kind}) for x, p in zip(data["scenes"], part)],
-                    format=old.format)
+    palette, done, n = dict(old.palette), [], len(old.scenes)
+    for i in range(0, n, 6):
+        part = old.scenes[i : i + 6]
+        log(f"Redrawing the pictures (scenes {i + 1}-{i + len(part)} of {n})")
+        src = script.write(old.model_copy(update={"scenes": part, "palette": palette, "parts": []}))
+
+        def read(text: str, k=len(part)) -> Video:
+            got = script.parse(text, old.format)
+            if len(got.scenes) != k:
+                raise ValueError(f"you were sent {k} scenes and returned {len(got.scenes)}")
+            return got
+
+        got = _ask_script(system, f"Topic: {lesson.title}\n\n{src}\n\nRedraw all {len(part)} scenes. Script only.", read, step="redraw")
+        palette.update(got.palette)
         done += lock_words(got, old.model_copy(update={"scenes": list(part)})).scenes
-        i += len(part)
-    return Video(palette=palette, scenes=done, parts=old.parts, format=old.format)
+    for new, was in zip(done, old.scenes):
+        new.set = new.set or was.set
+    return clear_diagrams(scope_ids(whole_terms(Video(palette=palette, scenes=done, parts=old.parts, format=old.format))))
 
 
 def redraw(lesson: Lesson, note_name: str, body: str, log=lambda m: None) -> Video:
     """Redraw a finished video's pictures, then render, verify and repair it with its words locked."""
-    return make_video(lesson, note_name, body, log=log, board=lambda: redraw_board(lesson, log), audit=False,
-                      visual_review=lesson.video.format != "vertical", lock=lesson.video)[0]
+    return make_video(lesson, note_name, body, log=log, board=lambda: redraw_board(lesson, log), audit=False, lock=lesson.video)[0]
 
 
 def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rounds: int = 1,
-               log=lambda m: None, visual_review: bool = True, resume: bool = False,
+               log=lambda m: None, visual_review: bool | None = None, resume: bool = False,
                board=None, audit: bool = True, lock: Video | None = None) -> tuple[Video, dict]:
     """Storyboard → render → verify → repair, until it passes or rounds run out. With `resume`,
     start from the newest saved storyboard (or the lesson's current video) instead of a new one.
@@ -1786,6 +1537,8 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
     def mend(video, failures, *a, **k):  # with a lock, a repair keeps the words
         fixed = repair(video, failures + ([LOCKED] if lock is not None else []), *a, **k)
         return fixed if lock is None else lock_words(fixed, lock, video)
+    if visual_review is None:
+        visual_review = settings.visual_review
     out = FILM / (lesson.id or "draft")
     out.mkdir(parents=True, exist_ok=True)
     saved = sorted((p for p in out.glob("storyboard-*.json") if p.stem.split("-")[1].isdigit()), key=lambda p: int(p.stem.split("-")[1]))
@@ -1801,8 +1554,8 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
     elif resume and lesson.video:
         video = lesson.video
     else:
-        log("Storyboarding the video")
-        video = board() if board else storyboard(note_name, body, lesson, context, log=log, keep=out / "storyboard-partial.json")
+        log("Finishing the video's script")
+        video = board() if board else storyboard(note_name, body, lesson, context, log=log)
         first = 1
     report: dict = {}
     before = None  # (video, failures, beats) the last repair started from
@@ -1811,28 +1564,30 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
         (out / f"storyboard-{first + attempt}.json").write_text(video.model_dump_json(indent=1, exclude_none=True), encoding="utf-8")
         fails = static_check(video)
         # the first draft also gets a new student's read-through of its narration, run while it renders
-        audit = None
+        reading = None
         if attempt == 0 and audit:
             from concurrent.futures import ThreadPoolExecutor
 
             pool = ThreadPoolExecutor(max_workers=1)
-            audit = pool.submit(explain_audit, video, note_name)
+            reading = pool.submit(_tagged(explain_audit), video, note_name)
             pool.shutdown(wait=False)
         log(f"Rendering and checking the video (round {attempt + 1})")
         try:
-            film = render(video, lesson.title, out / "film")
+            changed = None if before is None else {i for i, (x, y) in enumerate(zip(before[0].scenes, video.scenes)) if x != y}
+            film = render(video, lesson.title, out / "film", changed if before is not None and len(before[0].scenes) == len(video.scenes) else None)
+        except BrowserError:
+            raise  # no browser to draw with: nothing about the script is wrong
         except Exception as e:  # the engine choked on something in the storyboard
             msg = str(e).split("\n")[0][:300]
             fails.append(f"The video failed to render ({msg}). Check every action's fields against the engine reference.")
             log(f"attempt {attempt + 1}: render failed: {msg}")
-            if audit is not None:  # keep the read-through even when the render failed
+            if reading is not None:  # keep the read-through even when the render failed
                 try:
-                    fails += audit.result()
+                    fails += reading.result()
                 except llm.LimitError:
                     raise
                 except (llm.LLMError, ValidationError):
                     pass
-                audit = None
             if before is not None:  # the repair broke the render: ship the version that rendered
                 log("the repaired video didn't render; keeping the version before the repair")
                 video = before[0]
@@ -1842,14 +1597,13 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
             log(f"Fixing the video (round {attempt + 1})")
             video = mend(video, fails)
             continue
-        if audit is not None:
+        if reading is not None:
             try:
-                fails += audit.result()
+                fails += reading.result()
             except llm.LimitError:
                 raise
             except (llm.LLMError, ValidationError) as e:
                 log(f"clarity read-through skipped: {e}")
-            audit = None
         measured, table = verify(video, film)
         fails += measured + layout_check(film)
         checked = list(fails)  # measured the same way every round (the optional review isn't), so rounds compare
@@ -1887,6 +1641,9 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
     video, fixed = auto_fix(video)
     for f in fixed:
         log(f"auto-fixed: {f}")
+    # the writer marks how odd words are said as it goes; only a video from before that needs the pass
+    if any(b.say for s in video.scenes for b in s.beats) or not any(_narrated_symbols(b.narration) for s in video.scenes for b in s.beats):
+        return video, report
     log("Fixing pronunciation for the voice")
     try:
         add_pronunciation(video)

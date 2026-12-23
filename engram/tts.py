@@ -5,6 +5,9 @@
               over its OpenAI-compatible API (/v1/audio/speech). Word timings come from
               transcribing the clip with its speech recognizer (/v1/audio/transcriptions,
               word timestamps; WhisperX by default on a GPU).
+- phonon      free and open source (Apache-2.0), runs locally on Apple Silicon through MLX;
+              scripts/get-phonon.sh installs it. Gradium's 31M-parameter Phonon: ~10x faster than
+              real time in under a gigabyte, with a pace control the narration direction uses.
 - qwen        free and open source (Apache-2.0), runs locally: on Apple Silicon through MLX
               (mlx-audio), on Windows and Linux through Qwen's qwen-tts package on an NVIDIA GPU;
               scripts/get-qwen.sh (or get-qwen.ps1) installs it. Alibaba's Qwen3-TTS: preset
@@ -14,7 +17,8 @@
 - browser     free, the browser's own speechSynthesis; handled entirely in the frontend
 
 Each provider has a female and a male voice (Settings.voices). Audio is cached by a hash of
-(provider, voice, text), so each sentence is synthesized once per voice.
+(provider, voice, text), so each sentence is synthesized once per voice. The local voices (phonon,
+qwen, kokoro) follow the beat's delivery (delivery.py), which is part of their hash.
 """
 
 from __future__ import annotations
@@ -32,6 +36,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from . import delivery as directing
 from .config import settings
 
 CACHE = settings.data / "audio"
@@ -442,9 +447,42 @@ def qwen_voices() -> list[dict]:
     return out
 
 
+# Phonon: the model and the voices engram offers from its catalog (both repos are Apache-2.0)
+PHONON_MODEL = "gradium/phonon-31m-en"
+PHONON_VOICES_REPO = "gradium/phonon-voices"
+PHONON_VOICES = {  # id -> (name, group, its file in the voices repo)
+    "sterling": ("Sterling", "American", "6MFfc37kq0sBjBjy"), "russell": ("Russell", "American", "_6Aslh2DxfmnRLmP"),
+    "easton": ("Easton", "American", "LMDIYE0Oa377Qh6Z"), "miles": ("Miles", "American", "d9XCyhjo4JhkHF1d"),
+    "marlowe": ("Marlowe", "American", "Bla6SbVMczYnOhfK"), "delia": ("Delia", "American", "nGzMHMPAWGaJFHOo"),
+    "maeve": ("Maeve", "British", "6PWnV0Nq4wu7RVBT"), "imogen": ("Imogen", "British", "gDT1nz7Ie36ZhL-C"),
+    "hugh": ("Hugh", "British", "YyKcxPG7iIgS3jsK"), "spencer": ("Spencer", "British", "JOW0vchyswkQUMDS"),
+}
+_phonon: dict = {"model": None}
+_phonon_lock = threading.Lock()
+
+
+def _phonon_file(repo: str, name: str) -> Path | None:
+    """A Phonon file already on this computer (scripts/get-phonon.sh downloads them); never fetches."""
+    try:
+        from huggingface_hub import try_to_load_from_cache
+    except ImportError:
+        return None
+    found = try_to_load_from_cache(repo, name)
+    return Path(found) if isinstance(found, str) and Path(found).exists() else None
+
+
+def _phonon_ok() -> bool:
+    return _qwen_backend() == "mlx" and _phonon_file(PHONON_MODEL, "model.safetensors") is not None
+
+
+def phonon_voices() -> list[dict]:
+    return [{"id": k, "name": name, "group": group} for k, (name, group, _) in PHONON_VOICES.items()]
+
+
 def voice_options(provider: str) -> list[dict]:
     """The voices to pick from, for a provider with more than a female and a male one."""
-    return voicestudio_voices() if provider == "voicestudio" else qwen_voices() if provider == "qwen" else []
+    options = {"voicestudio": voicestudio_voices, "qwen": qwen_voices, "phonon": phonon_voices}.get(provider)
+    return options() if options else []
 
 
 def available() -> list[str]:
@@ -453,6 +491,8 @@ def available() -> list[str]:
         out.append("elevenlabs")
     if _voicestudio_up():
         out.append("voicestudio")
+    if _phonon_ok():
+        out.append("phonon")
     if _qwen_ok():
         out.append("qwen")
     model, voices = _kokoro_files()
@@ -485,6 +525,11 @@ def warm() -> None:
         threading.Thread(target=lambda: _load_kokoro(), daemon=True).start()
     if settings.tts == "qwen":
         warm_qwen()
+    if default_provider() == "phonon":
+        def load():
+            with _phonon_lock:
+                _load_phonon()
+        threading.Thread(target=load, daemon=True).start()
 
 
 def warm_qwen(voice: str = "") -> None:
@@ -603,6 +648,8 @@ def speakable(text: str, provider: str) -> str:
     if provider == "elevenlabs":
         text = ELEVENLABS_A.sub(lambda m: "Eigh" if m.group(1) == "A" else "eigh", text)
         return ELEVENLABS_LETTERS.sub(lambda m: m.group(1)[1].upper(), text)
+    if provider == "qwen":  # it read "Ay" as "eye" too ("In symbols, i times x"); Phonon says it right
+        return ELEVENLABS_A.sub(lambda m: "Eigh" if m.group(1) == "A" else "eigh", text)
     if provider == "kokoro":
         for rx, sub in KOKORO_SPELLING:
             text = rx.sub(sub, text)
@@ -615,20 +662,26 @@ class NotRendered(TTSError):
     """A VoiceStudio line that hasn't been rendered yet (see narration.py); playback never waits for one."""
 
 
-def _entry(text: str, provider: str, gender: str, voice: str) -> tuple[str, str, Path, Path]:
-    """(voice, spoken text, audio path, timing sidecar) of a line's cache entry."""
+DIRECTED = ("phonon", "qwen", "kokoro")  # the voices whose clips follow a beat's delivery
+
+
+def _entry(text: str, provider: str, gender: str, voice: str, delivery: str | None = None) -> tuple[str, str, Path, Path]:
+    """(voice, spoken text, audio path, timing sidecar) of a line's cache entry. `delivery` only counts
+    for a voice that follows it, so naming one never makes an existing ElevenLabs recording stale."""
     if not (voice and any(v["id"] == voice for v in voice_options(provider))):
         voice = settings.voices[provider].get(gender) or settings.voices[provider]["female"]
     text = speakable(text, provider)
-    ext = {"elevenlabs": "mp3", "voicestudio": "mp3", "qwen": "wav", "kokoro": "wav", "say": "m4a"}[provider]
+    ext = {"elevenlabs": "mp3", "voicestudio": "mp3", "phonon": "wav", "qwen": "wav", "kokoro": "wav", "say": "m4a"}[provider]
     # keyed on what's actually spoken: Kokoro's clips from before letter names were split are stale,
     # and so are its word timings from before they were matched on the phonemes ("k2")
     said = LETTER_JOIN.sub(r"\1 ", text) if provider == "kokoro" else text
     # a version tag where how a provider's clips are made changed, so older clips aren't served:
-    # Kokoro's word timings matched on phonemes ("k2"); Qwen's anchored, evened-out voice ("q2")
-    tag = {"kokoro": ["k2"], "qwen": ["q2"]}.get(provider, [])
+    # k3, q3: directed pauses and pace, and mastered
+    tag = {"phonon": ["p1"], "kokoro": ["k3"], "qwen": ["q3"]}.get(provider, [])
+    if provider in DIRECTED:
+        tag = tag + [directing.resolve(text, delivery)]
     if provider == "elevenlabs":  # its model and how it reads are part of the take
-        tag = [settings.elevenlabs_model, elevenlabs_voice_settings()]
+        tag = [settings.elevenlabs_model, elevenlabs_voice_settings(delivery)]
     key = hashlib.sha256(json.dumps([provider, voice, said] + tag).encode()).hexdigest()[:32]
     return voice, text, CACHE / f"{key}.{ext}", CACHE / f"{key}.json"
 
@@ -637,38 +690,42 @@ REPORTS = settings.data / "voice-reports.jsonl"
 
 
 def redo(text: str, provider: str, gender: str = "female", voice: str = "", *, caption: str = "",
-         words: list[str] | None = None, lesson: str = "") -> tuple[Path, dict | None]:
+         words: list[str] | None = None, lesson: str = "", delivery: str | None = None) -> tuple[Path, dict | None]:
     """A line someone heard misread: its take is dropped and recorded again (ElevenLabs gives a fresh
     take each time, through the listen-back), and the report is kept in data/voice-reports.jsonl, so
     a word that keeps coming out wrong can get a lasting spelling (see speakable)."""
     import time
 
-    voice_id, said, out, side = _entry(text, provider, gender, voice)
+    voice_id, said, out, side = _entry(text, provider, gender, voice, delivery)
     with REPORTS.open("a", encoding="utf-8") as f:
         f.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "provider": provider, "voice": voice_id,
                             "spoken": said, "caption": caption or text, "words": words or [], "lesson": lesson}) + "\n")
     out.unlink(missing_ok=True)
     side.unlink(missing_ok=True)
-    return synthesize(text, provider, gender, voice)
+    return synthesize(text, provider, gender, voice, delivery=delivery)
 
 
-def cached(text: str, provider: str, gender: str = "female", voice: str = "") -> bool:
+def cached(text: str, provider: str, gender: str = "female", voice: str = "", delivery: str | None = None) -> bool:
     """Whether this line's audio is already made."""
-    _, _, out, side = _entry(text, provider, gender, voice)
+    _, _, out, side = _entry(text, provider, gender, voice, delivery)
     return out.exists() and out.stat().st_size > 0 and (side.exists() or provider == "say")
 
 
 def synthesize(text: str, provider: str, gender: str = "female", voice: str = "",
-               cached_only: bool = False, at: float = 0, now: bool = True, run: int = 0) -> tuple[Path, dict | None]:
+               cached_only: bool = False, at: float = 0, now: bool = True, run: int = 0,
+               delivery: str | None = None) -> tuple[Path, dict | None]:
     """Audio for one line, plus word timings when the provider reports them:
     {"starts": [seconds per word of text.split()], "duration": seconds}. `voice` picks one of
     VoiceStudio's voices by id (see voicestudio_voices); one it no longer has falls back to `gender`.
     `cached_only` raises NotRendered instead of making a line that isn't cached yet. Qwen makes live
     lines in the player's order: `at` is the line's place in the video, `now` that the player is
-    waiting on it (a look-ahead is not), `run` the player's position run (see _Turns)."""
+    waiting on it (a look-ahead is not), `run` the player's position run (see _Turns). `delivery` is the
+    beat's (delivery.DIRECTIONS); the local voices follow it, and without one a question reads as
+    curious and anything else as calm."""
     if provider not in available() or provider == "browser":
         raise TTSError(f"TTS provider '{provider}' isn't available")
-    voice, text, out, side = _entry(text, provider, gender, voice)
+    how = directing.resolve(text, delivery) if provider in DIRECTED else delivery
+    voice, text, out, side = _entry(text, provider, gender, voice, delivery)
     CACHE.mkdir(parents=True, exist_ok=True)
     if out.exists() and out.stat().st_size > 0 and (side.exists() or provider == "say"):
         timing = json.loads(side.read_text(encoding="utf-8")) if side.exists() else None
@@ -677,15 +734,15 @@ def synthesize(text: str, provider: str, gender: str = "female", voice: str = ""
         return out, timing
     if cached_only:
         raise NotRendered("This line hasn't been rendered in that voice yet.")
-    if provider == "qwen":  # one line at a time, in the order the player needs them
+    if provider in ("qwen", "phonon"):  # one line at a time, in the order the player needs them
         with _QWEN_TURNS.turn(out, at, now, run), _below_playback():
             if out.exists() and out.stat().st_size > 0 and side.exists():  # made while this waited
                 return out, json.loads(side.read_text(encoding="utf-8"))
-            return _make(provider, text, voice, out, side)
+            return _make(provider, text, voice, out, side, how)
     if provider == "kokoro":
         with _below_playback():
-            return _make(provider, text, voice, out, side)
-    return _make(provider, text, voice, out, side)
+            return _make(provider, text, voice, out, side, how)
+    return _make(provider, text, voice, out, side, how)
 
 
 @contextlib.contextmanager
@@ -707,9 +764,14 @@ def _below_playback():
         lib.pthread_set_qos_class_self_np(0x15, 0)  # QOS_CLASS_DEFAULT, as the server's threads run
 
 
-def _make(provider: str, text: str, voice: str, out: Path, side: Path) -> tuple[Path, dict | None]:
+def _make(provider: str, text: str, voice: str, out: Path, side: Path, delivery: str | None = None) -> tuple[Path, dict | None]:
     tmp = out.with_suffix(f".tmp.{out.suffix[1:]}")
-    timing = {"elevenlabs": _elevenlabs_checked, "voicestudio": _voicestudio, "qwen": _qwen_tts, "kokoro": _kokoro_tts, "say": _say}[provider](text, voice, tmp)
+    if provider in DIRECTED:
+        timing = {"phonon": _phonon_tts, "qwen": _qwen_tts, "kokoro": _kokoro_tts}[provider](text, voice, tmp, delivery)
+    elif provider == "elevenlabs":
+        timing = _elevenlabs_checked(text, voice, tmp, delivery)
+    else:
+        timing = {"voicestudio": _voicestudio, "say": _say}[provider](text, voice, tmp)
     tmp.replace(out)
     if timing:
         side.write_text(json.dumps(timing), encoding="utf-8")
@@ -773,7 +835,19 @@ def _el_downgrade(err: str) -> bool:
     return False
 
 
-def elevenlabs_voice_settings() -> dict:
+# ElevenLabs following the beat's delivery (ELEVENLABS_DIRECTED, off by default since every line would be
+# recorded again): (stability, style, speed)
+ELEVENLABS_DIRECTIONS = {
+    "calm": (0.5, 0.25, 0.96), "hook": (0.42, 0.35, 0.95), "curious": (0.4, 0.35, 0.97), "warm": (0.45, 0.3, 0.95),
+    "reveal": (0.38, 0.4, 0.92), "wry": (0.4, 0.4, 0.97), "grave": (0.5, 0.3, 0.9),
+}
+
+
+def elevenlabs_directed() -> bool:
+    return os.environ.get("ELEVENLABS_DIRECTED", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def elevenlabs_voice_settings(delivery: str | None = None) -> dict:
     """How ElevenLabs voices read: steady (high stability, no added style). An expressive setting
     (stability 0.35, style 0.25) swung the pitch up on emphasis; in a side-by-side listen the steadiest
     of three reads sounded best. Each can be overridden in Settings."""
@@ -785,6 +859,12 @@ def elevenlabs_voice_settings() -> dict:
     # "warmer read" (an experiment, off by default): a little more expression, for a positive, warm
     # narrator (Lawson et al. 2021); a stability or style set in Settings still wins
     warm = warm_voice()
+    if elevenlabs_directed():
+        stability, style, speed = ELEVENLABS_DIRECTIONS[directing.resolve("", delivery)]
+        if settings.elevenlabs_model == "eleven_v3":  # it takes only 0, 0.5 or 1
+            stability = 0.5
+        return {"stability": num("ELEVENLABS_STABILITY", stability), "similarity_boost": num("ELEVENLABS_SIMILARITY", 0.8),
+                "style": num("ELEVENLABS_STYLE", style), "speed": speed, "use_speaker_boost": True}
     return {"stability": num("ELEVENLABS_STABILITY", 0.55 if warm else 0.7), "similarity_boost": num("ELEVENLABS_SIMILARITY", 0.8),
             "style": num("ELEVENLABS_STYLE", 0.2 if warm else 0.0), "use_speaker_boost": True}
 
@@ -794,15 +874,15 @@ def warm_voice() -> bool:
 
 
 def _with_timestamps(base: str, headers: dict, model: str, name: str, text: str, voice: str, out: Path,
-                     timeout: int = 60) -> tuple[dict, dict]:
+                     timeout: int = 60, delivery: str | None = None) -> tuple[dict, dict]:
     """POST an ElevenLabs-style /with-timestamps request; write the audio, return (timing, response headers)."""
     import base64
 
     body = {"text": text}
     if model:
         body["model_id"] = model
-    if "elevenlabs.io" in base and elevenlabs_voice_settings():
-        body["voice_settings"] = elevenlabs_voice_settings()
+    if "elevenlabs.io" in base:
+        body["voice_settings"] = elevenlabs_voice_settings(delivery)
     req = urllib.request.Request(
         f"{base}/v1/text-to-speech/{voice}/with-timestamps?output_format={_el_format() if 'elevenlabs.io' in base else 'mp3_44100_128'}",
         data=json.dumps(body).encode(), headers=headers,
@@ -814,7 +894,7 @@ def _with_timestamps(base: str, headers: dict, model: str, name: str, text: str,
     except urllib.error.HTTPError as e:
         detail = e.read()[:300].decode(errors="replace")
         if "elevenlabs.io" in base and _el_downgrade(detail):
-            return _with_timestamps(base, headers, model, name, text, voice, out, timeout)
+            return _with_timestamps(base, headers, model, name, text, voice, out, timeout, delivery)
         raise TTSError(f"{name} error {e.code}: {detail}") from e
     except urllib.error.URLError as e:
         raise TTSError(f"Could not reach {name}: {e.reason}") from e
@@ -834,7 +914,7 @@ def _with_timestamps(base: str, headers: dict, model: str, name: str, text: str,
 ELEVENLABS_RETAKES = 2
 
 
-def _elevenlabs_checked(text: str, voice: str, out: Path) -> dict | None:
+def _elevenlabs_checked(text: str, voice: str, out: Path, delivery: str | None = None) -> dict | None:
     """An ElevenLabs line, listened back to (listen.py): a take that adds, drops or garbles a word
     is recorded again, up to ELEVENLABS_RETAKES more times, keeping the take with the fewest slips.
     Off unless ELEVENLABS_CHECK=true: the recognizer misheard about one correctly read line in five
@@ -843,11 +923,11 @@ def _elevenlabs_checked(text: str, voice: str, out: Path) -> dict | None:
     from . import listen
 
     if os.environ.get("ELEVENLABS_CHECK", "false").strip().lower() not in ("true", "1", "yes", "on"):
-        return _elevenlabs(text, voice, out)
+        return _elevenlabs(text, voice, out, delivery)
     best = None
     for n in range(1 + ELEVENLABS_RETAKES):
         take = out.with_name(f"{out.stem}.take{n}{out.suffix}")
-        timing = _elevenlabs(text, voice, take)
+        timing = _elevenlabs(text, voice, take, delivery)
         slips = listen.check(text, take)
         if not slips:  # right, or nothing here to check with
             take.replace(out)
@@ -942,10 +1022,10 @@ def synthesize_passage(lines: list[str], gender: str = "female", voice: str = ""
     return out, info
 
 
-def _elevenlabs(text: str, voice: str, out: Path) -> dict | None:
+def _elevenlabs(text: str, voice: str, out: Path, delivery: str | None = None) -> dict | None:
     headers = {"xi-api-key": settings.elevenlabs_key, "Content-Type": "application/json"}
     timing, _ = _with_timestamps("https://api.elevenlabs.io", headers, settings.elevenlabs_model, "ElevenLabs",
-                                 text, voice, out)
+                                 text, voice, out, delivery=delivery)
     return timing
 
 
@@ -1120,7 +1200,9 @@ def _load_qwen(repo: str):
             from mlx_audio.tts.utils import load_model
 
             mx.clear_cache()
-            _qwen.update(model=load_model(repo), repo=repo)
+            model = load_model(repo)
+            _qwen_decode_in_parts(model)
+            _qwen.update(model=model, repo=repo)
         else:
             import torch
 
@@ -1129,17 +1211,43 @@ def _load_qwen(repo: str):
     return _qwen["model"]
 
 
+def _qwen_decode_in_parts(model) -> None:
+    """Turn a line's codes into sound a few seconds at a time. mlx-audio decodes a cloned line and its
+    whole reference clip in one go, which peaked at 6.4 GB for one line; in parts, with the 25 frames of
+    context Qwen's own chunked decoder keeps, it's 4.8 GB. Still heavy for an 8 GB Mac: Phonon is lighter."""
+    import mlx.core as mx
+
+    tokenizer = getattr(model, "speech_tokenizer", None)
+    if tokenizer is None:
+        return
+
+    def decode(codes, part: int = 40, context: int = 25):
+        codes = mx.transpose(codes, (0, 2, 1))  # to [1, codebooks, frames]
+        frames, out = codes.shape[-1], []
+        for at in range(0, frames, part):
+            before = min(at, context)
+            sound = tokenizer.decoder(codes[..., at - before : at + part]).squeeze(1)[0]
+            out.append(sound[before * tokenizer.decoder.total_upsample :])
+            mx.eval(out[-1])
+        audio = mx.concatenate(out)
+        return audio[None], mx.array([audio.shape[0]])
+
+    tokenizer.decode = decode
+
+
 # For a YouTube video the narrator has to sound like one person, so lines aren't independent takes.
 # A preset speaker gets one anchor clip, made once (the best of a few takes), and every line is then
 # cloned from it with a fixed seed: in a test of five lines, the speaker's pitch varied by 12 Hz this
 # way against 76 Hz for separate takes (one line came out a noticeably higher voice). Then each line
-# is evened out: pace pulled toward a brisk ~160 words a minute (keeping some natural variation),
-# one loudness, and the same short lead-in and tail.
+# is evened out: pace pulled part of the way toward ~160 words a minute, with the delivery's pauses
+# and one loudness (delivery.finish).
 QWEN_SEED = 7
 QWEN_ANCHOR_TEXT = ("Here is a steady, clear explanation, one idea at a time, "
                     "so every step makes sense before we move on to the next.")
 QWEN_PACE = 160  # words a minute
-QWEN_PACE_KEEP = 0.4  # how much of a line's own pace difference survives
+# how much of a line's own pace difference survives: at 0.4 every line landed within 5 words a minute of
+# the last (ElevenLabs varies by 20), which is what made it sound read out
+QWEN_PACE_KEEP = 0.7
 ANCHORS = VOICES_DIR / ".anchors"
 
 
@@ -1214,17 +1322,13 @@ def _write_wav(path: Path, audio, rate: int) -> None:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate); w.writeframes(pcm.tobytes())
 
 
-def _even_out(text: str, audio, rate: int):
-    """One loudness, the same lead-in and tail, and the pace pulled toward QWEN_PACE (pitch kept)."""
+def _even_out(text: str, audio, rate: int, delivery: str = "calm"):
+    """The pace pulled toward QWEN_PACE, faster or slower by the delivery (pitch kept)."""
     import numpy as np
 
-    lo, hi = _speech_span(audio, rate)
-    audio = audio[max(0, lo - int(0.05 * rate)):min(len(audio), hi + int(0.15 * rate))]
-    voiced = audio[np.abs(audio) > 0.01]
-    if len(voiced):
-        audio = audio * min(4.0, 10 ** (-20 / 20) / np.sqrt(np.mean(voiced ** 2)))  # -20 dB RMS of speech
     pace = _words_a_minute(text, audio, rate)
     want = QWEN_PACE + (pace - QWEN_PACE) * QWEN_PACE_KEEP
+    want *= directing.DIRECTIONS[delivery].speed / directing.DIRECTIONS["calm"].speed
     tempo = min(1.3, max(0.8, want / pace))
     exe = os.environ.get("ENGRAM_FFMPEG") or shutil.which("ffmpeg")
     if exe and abs(tempo - 1) > 0.03:  # atempo changes speed and keeps the pitch
@@ -1233,7 +1337,14 @@ def _even_out(text: str, audio, rate: int):
                              input=audio.astype("<f4").tobytes(), capture_output=True)
         if raw.returncode == 0 and raw.stdout:
             audio = np.frombuffer(raw.stdout, dtype="<f4")
-    return np.clip(audio, -1, 1)
+    return audio
+
+
+def _write_directed(text: str, audio, rate: int, out: Path, delivery: str, starts: list[float] | None = None) -> dict:
+    """The finished clip (delivery.finish) on disk, and its timing sidecar."""
+    audio, starts = directing.finish(text, audio, rate, delivery, starts)
+    _write_wav(out, audio, rate)
+    return {"starts": starts, "duration": round(len(audio) / rate, 3)}
 
 
 _ref_pitch: dict = {}
@@ -1312,33 +1423,36 @@ def _qwen_batch(texts: list[str], voice: str) -> tuple[list, int]:
                 if off(texts[i], again) < off(texts[i], audios[i]):
                     audios[i] = again
     # a line that still ran on is left out (empty): it isn't cached, and playback makes it live instead
-    return [_even_out(t, a, rate) if len(a) and not _qwen_ran_on(t, a, rate) else a[:0]
+    return [a if len(a) and not _qwen_ran_on(t, a, rate) else a[:0]
             for t, a in zip(texts, audios)], rate
 
 
-def render_qwen(lines: list[str], voice: str = "", gender: str = "female", log=None) -> dict:
+def render_qwen(lines: list, voice: str = "", gender: str = "female", log=None) -> dict:
     """Make every line's Qwen3-TTS audio that isn't cached yet, QWEN_BATCH lines at a time, into the
-    same cache entries synthesize() reads, so playback and exports find them. Returns the counts."""
+    same cache entries synthesize() reads, so playback and exports find them. A line is its text, or
+    (text, delivery) (see narration.directed_lines). Returns the counts."""
     if "qwen" not in available():
         raise TTSError("Qwen3-TTS isn't available (scripts/get-qwen.sh or get-qwen.ps1 installs it)")
     todo, seen, cached_n = [], set(), 0
     for line in lines:
+        line, delivery = (line, None) if isinstance(line, str) else line
         if not line.strip():
             continue
-        resolved, text, out, side = _entry(line, "qwen", gender, voice)
+        how = directing.resolve(line, delivery)
+        resolved, text, out, side = _entry(line, "qwen", gender, voice, delivery)
         if out in seen:
             continue
         seen.add(out)
         if out.exists() and out.stat().st_size > 0 and side.exists():
             cached_n += 1
         else:
-            todo.append((resolved, text, out, side))
+            todo.append((resolved, text, out, side, how))
     CACHE.mkdir(parents=True, exist_ok=True)
     counts = {"made": 0, "failed": 0}
 
     def render(chunk: list) -> None:
         try:
-            audios, rate = _qwen_batch([t for _, t, _, _ in chunk], chunk[0][0])
+            audios, rate = _qwen_batch([t for _, t, *_ in chunk], chunk[0][0])
         except Exception as e:  # out of GPU memory (another app took some): free it, then halve the batch
             if "out of memory" not in str(e).lower() or len(chunk) == 1:
                 raise
@@ -1347,14 +1461,14 @@ def render_qwen(lines: list[str], voice: str = "", gender: str = "female", log=N
             render(chunk[:half])
             render(chunk[half:])
             return
-        for (_, _, out, side), audio in zip(chunk, audios):
+        for (_, text, out, side, how), audio in zip(chunk, audios):
             if not len(audio):
                 counts["failed"] += 1  # left uncached: playback makes it live instead
                 continue
             tmp = out.with_suffix(".tmp.wav")
-            _write_wav(tmp, audio, rate)
+            timing = _write_directed(text, _even_out(text, audio, rate, how), rate, tmp, how)
             tmp.replace(out)
-            side.write_text(json.dumps({"starts": [], "duration": round(len(audio) / rate, 3)}), encoding="utf-8")
+            side.write_text(json.dumps(timing), encoding="utf-8")
             counts["made"] += 1
 
     for at in range(0, len(todo), QWEN_BATCH):
@@ -1386,7 +1500,58 @@ def _gpu_note() -> str:
     return f" (GPU {torch.cuda.memory_allocated() / 2**30:.1f} GB in use, {torch.cuda.memory_reserved() / 2**30:.1f} GB held)"
 
 
-def _qwen_tts(text: str, voice: str, out: Path) -> dict:
+def _load_phonon():
+    if _phonon["model"] is None:
+        from mlx_audio.tts.utils import load_model
+
+        _phonon["model"] = load_model(_phonon_file(PHONON_MODEL, "model.safetensors").parent)
+    return _phonon["model"]
+
+
+def _phonon_pace(model, slow: float) -> None:
+    """Set how drawn out Phonon speaks. It was trained with a duration input that mlx-audio holds at 0,
+    its own ~205 words a minute. 1 gives ~165 and 1.6 ~155, with longer pauses and the same words; below
+    -0.3 or at 2.5 it drops some."""
+    import mlx.core as mx
+
+    flow = model.flow_lm
+    if getattr(flow, "duration_delta", None) is None:
+        return
+    embedding = flow.duration_delta(mx.array([float(slow)]))
+    if flow.num_speakers is not None:
+        embedding = embedding + flow.num_speakers(mx.array([1], dtype=mx.int32))
+    flow._conditioning_embedding = embedding
+    mx.eval(embedding)
+
+
+def _phonon_tts(text: str, voice: str, out: Path, delivery: str = "calm") -> dict:
+    import numpy as np
+
+    file = _phonon_file(PHONON_VOICES_REPO, f"voices/{PHONON_VOICES[voice][2]}.safetensors") if voice in PHONON_VOICES else None
+    if file is None:
+        raise TTSError(f"The Phonon voice {voice!r} isn't downloaded (scripts/get-phonon.sh)")
+    # hyphens join a spoken part to its caption word ("O-of-n"); they aren't part of what's said
+    said = " ".join(re.sub(r"(?<=\w)-(?=\w)", " ", text).split())
+    best = None
+    with _phonon_lock:
+        model = _load_phonon()
+        rate = model.sample_rate
+        _phonon_pace(model, directing.DIRECTIONS[delivery].slow)
+        for seed in (7, 8, 9):
+            _qwen_seed(seed)
+            audio = np.concatenate([np.array(r.audio, dtype=np.float32).reshape(-1) for r in model.generate(text=said, voice=str(file))])
+            pace = _words_a_minute(said, audio, rate) if len(audio) else 0
+            off = max(0, 70 - pace, pace - 330)  # cut short or run on: another take
+            if len(audio) and (best is None or off < best[0]):
+                best = (off, audio)
+            if len(audio) and not off:
+                break
+    if best is None:
+        raise TTSError("Phonon returned no audio")
+    return _write_directed(text, best[1], rate, out, delivery)
+
+
+def _qwen_tts(text: str, voice: str, out: Path, delivery: str = "calm") -> dict:
     if voice.startswith("clone:"):
         ref = VOICES_DIR / f"{voice.split(':', 1)[1]}.wav"
         if not ref.exists():
@@ -1415,15 +1580,10 @@ def _qwen_tts(text: str, voice: str, out: Path) -> dict:
         raise TTSError("Qwen3-TTS returned no audio")
     if _qwen_ran_on(text, audio, rate):  # not cached: the player reads it with another voice
         raise TTSError("Qwen3-TTS didn't finish the line in three tries")
-    audio = _even_out(text, audio, rate)
-    _write_wav(out, audio, rate)
-    # no word timings from this model: the player and the export spread the words over the clip
-    return {"starts": [], "duration": round(len(audio) / rate, 3)}
+    return _write_directed(text, _even_out(text, audio, rate, delivery), rate, out, delivery)
 
 
-def _kokoro_tts(text: str, voice: str, out: Path) -> None:
-    import soundfile as sf
-
+def _kokoro_tts(text: str, voice: str, out: Path, delivery: str = "calm") -> dict:
     kokoro = _load_kokoro()
     # letter names joined by hyphens are spoken as separate words; each caption word's timing is
     # its first piece's
@@ -1431,12 +1591,9 @@ def _kokoro_tts(text: str, voice: str, out: Path) -> None:
     firsts = [sum(len(p) for p in pieces[:i]) for i in range(len(pieces))]
     spoken = " ".join(" ".join(p) for p in pieces)
     with _kokoro_lock:
-        samples, rate, timings = kokoro.create_timed(spoken, voice=voice, speed=1.0, lang="en-us")
-    sf.write(str(out), samples, rate, format="WAV")
-    if not timings:
-        return None
-    starts = _word_starts(kokoro, spoken.split(), timings)
-    return {"starts": [starts[k] for k in firsts], "duration": round(len(samples) / rate, 3)}
+        samples, rate, timings = kokoro.create_timed(spoken, voice=voice, speed=directing.DIRECTIONS[delivery].speed, lang="en-us")
+    starts = _word_starts(kokoro, spoken.split(), timings) if timings else None
+    return _write_directed(text, samples, rate, out, delivery, [starts[k] for k in firsts] if starts else None)
 
 
 def _word_starts(kokoro, words: list[str], timings) -> list[float]:

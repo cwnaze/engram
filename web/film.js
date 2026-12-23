@@ -103,16 +103,16 @@ export async function mountFilm() {
   const film = buildFilm(motion, lesson.video, timings, { checks: ex?.checks || null });
   const card = ex ? checkOverlay(host, ex.checks || {}) : null;
   const captions = lesson.video?.format === "vertical" ? captionOverlay(host, film.words) : null;
-  window.__film = {
+  window.__film = { motion,
     duration: film.duration, beats: film.beats, events: motion.events, checks: ex?.checks || null,
     warnings: motion.warnings, // storyboard actions the engine couldn't show (the export lists them)
     texts: [...motion.objs.values()].filter((o) => o.words).map((o) => ({ id: o.id, text: o.words.map((w) => w.textContent).join(" "), scene: o.scene })),
-    seek(time) { film.tl.seek(time, false); motion.sync(); card?.at(time); captions?.at(time); },
+    seek(time) { motion.stage.clock = time; film.tl.seek(time, false); motion.sync(); card?.at(time); captions?.at(time); },
     layout: () => layoutFindings(motion),
     // the video's thumbnail: its strongest frame (a reveal), the picture eased aside, the words big
     thumbnail(text) {
       const t = thumbTime(film.beats);
-      film.tl.seek(t, false); motion.sync(); card?.at(-1); captions?.at(-1);
+      motion.stage.clock = t; film.tl.seek(t, false); motion.sync(); card?.at(-1); captions?.at(-1);
       const vertical = lesson.video?.format === "vertical";
       document.body.classList.add("thumb", vertical ? "thumb-v" : "thumb-h");
       // make room for the words by moving the camera, not the drawing: the world's own ground
@@ -120,7 +120,7 @@ export async function mountFilm() {
       const { w, h } = motion.frame, cam = motion.cam;
       if (vertical) { cam.y -= (h * 0.12) / cam.s; cam.s *= 0.84; }
       else { cam.x -= (w * 0.2) / cam.s; cam.s *= 0.72; }
-      motion.applyCam();
+      motion.applyCam(); motion.stage.render();
       const words = String(text || "").trim().split(/\s+/);
       const el = document.createElement("div");
       el.className = "thumb-text";

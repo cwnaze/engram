@@ -54,6 +54,10 @@ def usage_tag(tag: str):
         _tag.v = prev
 
 
+def current_tag() -> str:
+    return getattr(_tag, "v", "")
+
+
 _spent: dict[str, float] = {}  # tag -> API-equivalent dollars so far this run
 
 

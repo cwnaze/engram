@@ -211,7 +211,7 @@ def main(argv: list[str] | None = None) -> None:
                     body = "\n".join(b.narration for sc in lesson.visualize for b in sc.beats)
                 log = lambda m, lid=lid: print(f"{lid[:32]}  {m}", file=sys.stderr, flush=True)
                 vid, report = video_mod.make_video(lesson, lesson.source_note or lesson.title, body,
-                                                   rounds=args.rounds, log=log, visual_review=not args.no_review, resume=args.resume)
+                                                   rounds=args.rounds, log=log, visual_review=False if args.no_review else None, resume=args.resume)
                 lesson = lessons.store.get(lid)  # reread: practice may have changed meanwhile
                 lesson.video = vid
                 lessons.store.save(lesson)
@@ -223,7 +223,7 @@ def main(argv: list[str] | None = None) -> None:
         if args.cmd == "lesson" and args.action == "narrate":
             import time
 
-            from .narration import lesson_lines
+            from .narration import directed_lines
 
             ids = list(args.lessons)
             if args.plan:
@@ -239,7 +239,7 @@ def main(argv: list[str] | None = None) -> None:
                 if lesson is None:
                     raise KeyError(lid)
                 start = time.time()
-                counts = tts.render_qwen(lesson_lines(lesson), args.voice, args.gender,
+                counts = tts.render_qwen(directed_lines(lesson), args.voice, args.gender,
                                          log=lambda m, lid=lid: print(f"{lid[:32]}  {m}", file=sys.stderr, flush=True))
                 out.append({"id": lid, **counts, "seconds": round(time.time() - start, 1)})
             return _out(out)

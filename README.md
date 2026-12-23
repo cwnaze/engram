@@ -7,7 +7,7 @@ Every lesson runs in three phases:
 
 | Phase | What happens |
 |---|---|
-| **1 · See it** | A narrated **motion-graphics video** played live on one continuous canvas: a hook, one scene per concept (setup → build → transform → payoff), and a recap. Objects persist and transform instead of being swapped out, scene changes glide the camera across a dot-grid background to a title card for the next scene, equations rearrange term by term, graphs morph as parameters change, and every visual event lands on the word that names it (the voice reports word timings). Whatever is being discussed is highlighted and the rest dims. Before each concept's reveal the video stops and you **commit to a guess** (no feedback: the reveal is the answer, and afterward it shows what you guessed). Each concept ends with a **quick check**, and every answer becomes a practice card (a miss comes back in minutes); miss it and the key part replays, then a different question on the same idea is asked. Leave partway and the lesson resumes where you stopped. |
+| **1 · See it** | A narrated **motion-graphics video** played live on one continuous canvas: a hook, one scene per concept (setup → build → transform → payoff), and a recap. The picture is a real 3D space: a scene can open on solid things seen from the side, then the camera rises until the same ground is a flat 2D diagram. Objects persist and transform instead of being swapped out, scene changes fly the camera to the next scene's ground, equations rearrange term by term, graphs morph as parameters change, and every visual event lands on the word that names it (the voice reports word timings). Whatever is being discussed is highlighted and the rest dims. Before each concept's reveal the video stops and you **commit to a guess** (no feedback: the reveal is the answer, and afterward it shows what you guessed). Each concept ends with a **quick check**, and every answer becomes a practice card (a miss comes back in minutes); miss it and the key part replays, then a different question on the same idea is asked. Leave partway and the lesson resumes where you stopped. |
 | **2 · Do it with me** | Guided problems broken into the steps an expert would take. You do each step. Hints go from a nudge to nearly the answer, every step is checked, and the picture updates as you go. |
 | **3 · On your own** | Retrieval practice with no hints. Cards are graded and scheduled with spaced repetition (SM-2): misses come back in minutes, easy ones in days or weeks. **Review** mixes due cards from every lesson. |
 
@@ -29,12 +29,17 @@ A built-in demo lesson on heap insertion is ready to play right away.
 
 ## The look
 
-Videos default to **Night**: typeset-math serif on a near-black ground, lots of empty space, pastel
-concept colors (teal, gold, coral, lavender) with a soft glow on what's in focus, and past material
-fading to a gray ghost instead of vanishing. Short italic **captions** sit under the picture with
-their key words in color. Seven themes (Night, Paper, Chalkboard, Blueprint, Notebook, Studio, and Warm, an experiment) each come in a
-light and a dark mode: pick the theme in the sidebar and flip it with the sun/moon button beside it (each theme
-remembers its own mode). The YouTube export renders in whichever theme and mode you're watching.
+The app opens in **Atlas**: a drafting table under a lamp, bone ink on petrol, and orange kept for the
+next thing to do. Home answers one question, what to do next, and starts it in one click. Beside it is
+that lesson's **trace**, a figure plotted from the lesson's own id, so each one is different: every phase
+you finish inks another pass of it, and once its cards come due the line thins until you review them.
+A unit is a route of these figures, from faint to firm.
+
+Seven more themes come with it (Night, Paper, Chalkboard, Blueprint, Notebook, Studio, and Warm, an
+experiment), each with a light and a dark mode that styles the app and its videos together. Pick the theme
+at the foot of the sidebar and flip it with the sun/moon button beside it; each theme remembers its own
+mode. The YouTube export renders in whichever theme and mode you're watching. With "reduce motion" on in
+your system settings, the app shows the finished drawings instead of drawing them.
 
 Videos **show the thing, not its name**: when the narration names something concrete (a clock, money,
 a lock, a server, a person), the storyboard draws it as an icon from the [Lucide](https://lucide.dev)
@@ -90,24 +95,28 @@ Each choice here follows the research collected in issue #4, and the stats below
 
 ## How the videos are made
 
-`engram/video.py` follows the production rules in order: Claude writes the narration script first
-(one idea per beat, ~150 words/min), then a motion plan per beat (what builds, transforms, and gets
-highlighted, on which word), then engine actions anchored to those words. The engine
-(`web/motion.js`, GSAP) bakes in the motion rules: firm ease-out entrances and moves (springs only for swaps and the payoff), 3-frame staggers,
-overlapping moves, arcs, anticipation on exits, no linear or plain ease-in-out, a plain dot-grid background
-that pans with the camera.
+A video is one reply. Claude writes the whole thing as a **screenplay** (`engram/script.py`): each line of
+narration with cue marks at the words where something happens, and under it the few actions they fire.
+That takes about half the tokens the same storyboard took as JSON, and the voice, the picture and the
+questions are written together. `engram/direct.py` holds the brief: one example carried from start to
+finish, a real thing first and the symbols after it, plain spoken sentences, a guess before each answer,
+and nothing on screen that isn't being explained.
 
-Before a video ships it's **verified**: `web/film.html` renders it frame-exact in a headless browser,
-every 5th frame at 30fps, and the checker builds the beat-by-beat table (time · what is being
-taught · what moves · synced word) and fails on dead air over 3 s, frames that stop changing
-outside a post-reveal pause, on-screen sentences, missing hook/recap/payoffs, unsynced phrases,
-references to objects that don't exist, and off-safe-area placement. At each rest point it also
-measures the full-size frame (`web/layout.js`): text cut off by the frame, text colliding with
-another object, text under ~30px at 1080p, and text under 3:1 contrast. Claude then reviews contact
-sheets of the filmstrip for what pixels can't measure (clutter, a picture that doesn't match the
-words, a flat or repetitive rhythm), grading each issue blocking, major or minor. Failures go back
-for a revised storyboard, up to two rounds; the loop stops early once only minor issues remain. The report lands in
-`data/film/<lesson>/report.md` next to the contact sheets.
+The engine (`web/motion.js`, GSAP) draws on a canvas that is the ground of a 3D space
+(`web/stage3d.js`, three.js). Seen from straight above it is an exact 2D diagram; tilted, things stand
+on it, cast shadows, and can be lifted, cut open, or laid flat into their own diagram. A scene is set on a table,
+in open space, in a field, in a city or on a dark stage. There are 109 modeled things (`web/props3d.js`),
+and any other Lucide icon is sculpted from its drawing. `web/direction.js` does the camera work: it frames what's there, follows
+what moves, and keeps labels upright and readable.
+
+Before a video ships it's **checked**. `web/film.html` draws the moments where the picture rests in a
+headless browser, and the checker measures them: text cut off, colliding, too small or too faint, a stretch
+where nothing happens, an action that points at something that isn't there. Meanwhile a light model reads the narration alone, as a
+student new to the topic, and marks where it got lost. Only the lines with problems go back to be fixed, and only
+the scenes that changed are drawn again. The report lands in `data/film/<lesson>/report.md`.
+
+On an 8 GB M2 with the default models, three 7 to 8 minute videos took 3 to 4.5 minutes each to write and check, with about 17,000
+to 30,000 tokens of output. Rendering an MP4 took a little longer than the video runs.
 
 ```
 ./engram.sh lesson video <lesson-id> [--rounds 2] [--no-review]   # (re)make a lesson's video
@@ -238,7 +247,7 @@ Repairs are many short patches, so they can go to Gemini first too (`ENGRAM_LLM_
 while the storyboard and the visual review (Antigravity can't see images) stay on Claude.
 `data/usage.jsonl` records each call's step and model, so you can see where the usage goes.
 Storyboard repairs are the biggest cost after the storyboard itself, and most come from the pacing
-check: `ENGRAM_WORD_GAP` (default 9) is the most spoken words allowed without something new on screen (twice that in the beat right after a payoff, which holds the result still).
+check: `ENGRAM_WORD_GAP` (default 22) is the most spoken words allowed without something new on screen (twice that in the beat right after a payoff, which holds the result still).
 Raising it to 12 spends fewer repairs on pacing.
 
 Each backend has a model per tier: the video outline (`plan`), the bulk of the writing (`bulk`), and
@@ -267,6 +276,15 @@ the preset voices of each engine it has ready (an engine whose model fails to lo
 menu until VoiceStudio restarts). Exports use the voice you picked. Audio is cached per sentence and
 voice in `data/audio/`.
 
+**Delivery.** The free local voices (Phonon, Qwen, Kokoro) follow the beat: a script marks a line `hook`, `calm`,
+`curious`, `warm`, `reveal`, `wry` or `grave`, and that sets its pace, the pause between its sentences and how
+long it's left to land (`engram/delivery.py`). It changes timing, not emotion. An unmarked question reads as
+curious and anything else as calm. Every clip is then mastered the same way: rumble cut, a little presence,
+light compression and de-essing, -16 LUFS with a -1.5 dBTP limit. Phonon and Qwen report no word timings, so
+engram works them out by matching the pauses it hears to the punctuation (about 90 ms off on average).
+ElevenLabs follows the delivery only with **Follow the script's delivery** on (`ELEVENLABS_DIRECTED=true`),
+since that records every line again.
+
 VoiceStudio takes 20–45 seconds a line, far too slow to speak a lesson live, so its narration is
 **rendered ahead**. Pick its voice in the **narrator menu next to "Make lesson"** (on a note, a class or a
 unit page), and once the lesson is made, every line is rendered once in the background and reused from
@@ -283,13 +301,14 @@ separately. Once it's installed and running, engram picks it up with no other se
 |---|---|---|
 | **ElevenLabs** | paid | an API key in Settings (Text to Speech, and Voices read for the voice menus). Each new line is listened back to on this computer and re-recorded if a word came out wrong (`ELEVENLABS_CHECK`); its videos play at 1× |
 | **VoiceStudio** | free, open source (AGPL-3.0), runs locally as a separate app | Not included with engram: download and install [VoiceStudio](https://github.com/debpalash/VoiceStudio/releases) yourself (Mac, Windows and Linux builds), then start it. Engram is compatible with it and adds it to the voice menu, within about 30 seconds, whenever it's running (`VOICESTUDIO_URL`, default `http://127.0.0.1:3900`); while it's closed, it isn't listed. Word timings come from transcribing each take, so its WhisperX recognizer should be active (`voicestudio engines select --type asr whisperx`). The first line after launch waits while its models load |
-| **Qwen3-TTS** | free, open source (Apache-2.0), runs locally on Apple Silicon or an NVIDIA GPU | Mac: `./scripts/get-qwen.sh` (two 0.6B models, about 1 GB each, through [mlx-audio](https://github.com/Blaizzy/mlx-audio)). Windows: `scripts\get-qwen.ps1`; Linux: `./scripts/get-qwen.sh` (Qwen's own [qwen-tts](https://github.com/QwenLM/Qwen3-TTS) on PyTorch CUDA 12.8, two 0.6B models, about 2.4 GB each, ~2.6 GB of VRAM; start engram with `uv run --extra qwen python -m engram`). Speaks live, faster than real time once loaded (an M2, or an RTX 5070 Ti at ~0.9x a line's length with CUDA graphs; the first line after picking it waits a few seconds for the model). On a GPU, `./engram.sh lesson narrate <lesson-id ...> [--plan P] --voice ryan` renders a lesson's narration ahead, 8 lines at a time (`QWEN_BATCH`), at ~0.16x real time. A menu of its preset speakers (Ryan and Aiden are its native English ones) and of **cloned voices**: put a 5-15 second clip in `data/voices/<name>.wav` and what it says in `data/voices/<name>.txt`, and it's listed under "Your voices". Built for one consistent narrator across a whole video: each preset speaker gets one reference clip (made the first time it's used, in `data/voices/.anchors/`), every line is cloned from it with a fixed seed, a take whose pitch drifts is redone, and every line is evened out to one loudness and a brisk ~160 words a minute (pitch kept, some natural variation left in). No word timings, so captions are paced by estimate |
-| **Kokoro** | free, open source (Apache-2.0), runs locally | `./scripts/get-kokoro.sh` (about 350 MB). Female `af_heart`, male `am_michael` by default. Reports word timings, so motion lands on the spoken word |
+| **Phonon** | free, open source (Apache-2.0), runs locally on Apple Silicon | `./scripts/get-phonon.sh` (about 200 MB). [Gradium's 31M-parameter model](https://huggingface.co/gradium/phonon-31m-en), the first free voice engram picks on a Mac: on an 8 GB M2 it makes a line in about a tenth of its length, in under 1 GB of memory. Ten voices; female Maeve (British) and male Sterling (American) by default (`PHONON_VOICE_FEMALE`, `PHONON_VOICE_MALE`) |
+| **Qwen3-TTS** | free, open source (Apache-2.0), runs locally on Apple Silicon or an NVIDIA GPU | Mac: `./scripts/get-qwen.sh` (two 0.6B models, about 1 GB each, through [mlx-audio](https://github.com/Blaizzy/mlx-audio)). Windows: `scripts\get-qwen.ps1`; Linux: `./scripts/get-qwen.sh` (Qwen's own [qwen-tts](https://github.com/QwenLM/Qwen3-TTS) on PyTorch CUDA 12.8, two 0.6B models, about 2.4 GB each, ~2.6 GB of VRAM; start engram with `uv run --extra qwen python -m engram`). Speaks live, faster than real time once loaded on a GPU (an RTX 5070 Ti at ~0.9x a line's length with CUDA graphs); on an 8 GB M2 it needs about 5 GB of memory and can fall behind, so use Phonon there. The first line after picking it waits a few seconds for the model. On a GPU, `./engram.sh lesson narrate <lesson-id ...> [--plan P] --voice ryan` renders a lesson's narration ahead, 8 lines at a time (`QWEN_BATCH`), at ~0.16x real time. A menu of its preset speakers (Ryan and Aiden are its native English ones) and of **cloned voices**: put a 5-15 second clip in `data/voices/<name>.wav` and what it says in `data/voices/<name>.txt`, and it's listed under "Your voices". Built for one consistent narrator across a whole video: each preset speaker gets one reference clip (made the first time it's used, in `data/voices/.anchors/`), every line is cloned from it with a fixed seed, a take whose pitch drifts is redone, and every line's pace is pulled part of the way toward ~160 words a minute (pitch kept) |
+| **Kokoro** | free, open source (Apache-2.0), runs locally | `./scripts/get-kokoro.sh` (about 350 MB). Female `af_heart`, male `am_fenrir` by default. Reports word timings, so motion lands on the spoken word |
 | **macOS voice** | free, built in | nothing; uses `say` |
 | **Browser voice** | free | nothing; uses the browser's speech engine |
 
-Kokoro is the best free option: an 82M-parameter neural TTS model that sounds close to the paid voices
-and runs on the CPU. If a voice fails mid-lesson, the player falls back to the browser voice.
+On a Mac, Phonon is the best free option; elsewhere it's Kokoro, an 82M-parameter model that runs on the
+CPU. If a voice fails mid-lesson, the player falls back to the browser voice.
 
 ## Configuration
 
@@ -320,7 +339,8 @@ engram/
   lessons.py   prompt + validation for lesson generation, grading, fresh practice
   schema.py    the lesson format (visualize → guided → practice)
   llm.py       Anthropic API or `claude -p`
-  tts.py       ElevenLabs / VoiceStudio / Qwen3-TTS / Kokoro / say, cached
+  tts.py       ElevenLabs / VoiceStudio / Phonon / Qwen3-TTS / Kokoro / say, cached
+  delivery.py  pace, pauses and mastering for the local voices
   narration.py VoiceStudio narration rendered ahead in the background, one lesson at a time
   srs.py       SM-2 scheduling (exam-aware), progress, sessions, exam attempts in SQLite
   plans.py     study plans, session resolution against the calendar, practice exam grading

@@ -82,7 +82,7 @@ def test_export_lays_out_checks_audio_and_captions(tmp_path, monkeypatch):
         "ask": "Where is the minimum? Pause the video and pick one.", "reveal": "The answer is B, the root.", "why": {"A": "Leaves are larger"}}})
     said = []
 
-    def voice(text, provider, gender, voicestudio_voice=""):
+    def voice(text, provider, gender, voicestudio_voice="", how=""):
         said.append(text)
         n = len(text.split())
         return {"samples": np.full(int(n * 0.3 * export.RATE), 0.1, dtype=np.float32), "duration": round(n * 0.3, 3),
@@ -228,7 +228,8 @@ def test_elevenlabs_says_a_variable_a_as_the_letter():
 
     assert speakable("Ay reflects every vector, so ay times x.", "elevenlabs") == "Eigh reflects every vector, so eigh times x."
     assert speakable("Ay-two and Aye and away", "elevenlabs") == "Eigh-two and Aye and away"
-    assert speakable("Ay reflects", "qwen") == "Ay reflects"
+    assert speakable("Ay reflects", "qwen") == "Eigh reflects"  # it read "Ay" as "eye" too
+    assert speakable("Ay reflects", "phonon") == "Ay reflects"  # Phonon reads it right, and "Eigh" as "eye"
 
 
 def test_elevenlabs_videos_play_at_their_own_pace():

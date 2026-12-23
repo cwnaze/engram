@@ -3,6 +3,7 @@
 // learner sees structure change rather than a new picture popping in.
 
 import { centerText } from "./textcenter.js";
+import { icon } from "./ui/icons.js";
 
 const SVGNS = "http://www.w3.org/2000/svg";
 const MAX_ITEMS = 3;
@@ -395,7 +396,7 @@ function render(v) {
     case "callout": {
       const tone = ["tip", "warning", "key"].includes(v.tone) ? v.tone : "key";
       const el = h("div", `viz v-callout tone-${tone}`);
-      el.append(h("span", "co-icon", { tip: "→", warning: "!", key: "★" }[tone]));
+      const badge = h("span", "co-icon"); badge.append(tone === "warning" ? "!" : icon(tone === "tip" ? "lightbulb" : "key-round")); el.append(badge);
       const p = h("p"); richWords(v.text, p, { stagger: 30 }); el.append(p);
       return { el };
     }

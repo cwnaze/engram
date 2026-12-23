@@ -3,7 +3,7 @@
 /* global gsap */
 import { Motion, estimateWords, actionTimes, spokenStarts, POST_REVEAL, standsAlone } from "./motion.js";
 import { buildFilm, checkOverlay } from "./film.js";
-import { sfx, loadSfx, playSound, soundFor, cardSound } from "./sfx.js";
+import { sfx, loadSfx, playSound, soundFor, cardSound, lift } from "./sfx.js";
 import { toSpeech } from "./speech.js";
 import { api } from "./util.js";
 
@@ -26,11 +26,16 @@ export function runVideo(lesson, root, d) {
 
   const stage = h("div", { class: "video-stage" });
   const motion = new Motion(stage, video);
+  // idle motion and the camera's drift run only while the video does, at its speed
+  motion.reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  motion.stage.still = motion.reduced;
+  const drift = (time, ms) => { if (playing && !motion.reduced) motion.stage.clock += (Math.min(ms, 100) / 1000) * narrator.rate; };
+  gsap.ticker.add(drift);
   // sound effects on the engine's events while it plays (never while it fast-forwards to a seek)
   loadSfx();
   // under speech the sounds duck to a subtle pointer; in a pause they carry the moment
   const talking = () => !narrator.muted && !!narrator.audio && !narrator.audio.paused;
-  const liveSfx = (action, kind, glide) => { const s = soundFor(action, kind); if (s) playSound(s, narrator.rate, talking(), glide); };
+  const liveSfx = (action, kind, glide) => { const s = soundFor(action, kind); if (s) playSound(s, narrator.rate, talking(), glide, narrator.provider); };
   motion.sfx = liveSfx;
   const sfxBtn = h("button", { class: "ctl small", "aria-pressed": String(sfx.enabled), title: "Sound effects", onclick: () => {
     sfx.setEnabled(!sfx.enabled); sfxBtn.setAttribute("aria-pressed", String(sfx.enabled)); sfxBtn.textContent = sfx.enabled ? "♪ Sounds" : "♪ Off";
@@ -66,7 +71,7 @@ export function runVideo(lesson, root, d) {
     const quiet = short || (quietSince && now - quietSince >= QUIET * 1000);
     const want = musicOn && playing && quiet ? 1 : 0;
     level = want > level ? Math.min(1, level + dt / RISE) : Math.max(0, level - dt / FALL);
-    bgm.volume = LEVEL * (1 - Math.cos(Math.PI * level)) / 2; // the same S-curve as the export
+    bgm.volume = LEVEL * lift(narrator.provider) * (1 - Math.cos(Math.PI * level)) / 2; // the same S-curve as the export
     if (want > 0 && bgm.paused && bgm.src) bgm.play().catch(() => {});
     if (want === 0 && level === 0 && !bgm.paused) bgm.pause();
     musicRaf = requestAnimationFrame(music);
@@ -339,6 +344,7 @@ export function runVideo(lesson, root, d) {
   // the voice reads `say` (pronunciation-fixed, same word count) and the caption shows narration
   const spoken = (b) => (b.say && b.say.split(/\s+/).length === b.narration.split(/\s+/).length ? b.say : b.narration);
 
+  flat.forEach((x) => narrator.deliveries.set(spoken(x.b), x.b.delivery || ""));
   const wait = (s) => new Promise((r) => setTimeout(r, (s * 1000) / narrator.rate));
 
   // the play button always shows what a press will do (pause while playing, play while not)
@@ -739,7 +745,7 @@ export function runVideo(lesson, root, d) {
   // ---- the break between parts: the part's key frames, a short cumulative quiz, one question to
   // explain in their own words, then on or stop here. All of it optional; none of it blocks.
   // (Segmenting: Rey et al. 2019; interpolated tests: Szpunar et al. 2013; self-explanation: Bisra et al. 2018)
-  const stills = new Map(); // scene index -> an <svg> of the picture right after its payoff
+  const stills = new Map(); // scene index -> the picture right after its payoff
 
   // the canvas just after a scene's payoff, built off screen the way a seek rebuilds it
   async function still(si) {
@@ -756,7 +762,12 @@ export function runVideo(lesson, root, d) {
       const ff = buildFilm(m, video, timings, { until: { scene: si, beat: bi }, from: standsAlone(video, si) ? si : 0 });
       m.seekQuietly(ff.tl, ff.tl.duration());
       ff.tl.kill(); m.sync();
-      svg = m.svg.cloneNode(true);
+      // the frame's layers at the size they were drawn, scaled to wherever the still is put
+      const [back, front] = m.stage.stills(), shot = (src) => src && h("img", { class: "m-shot", src, alt: "" });
+      svg = h("div", { class: "still-frame" }, shot(back), m.svg.cloneNode(true), shot(front), m.hud.cloneNode(true));
+      const { clientWidth: w, clientHeight: ht } = host;
+      Object.assign(svg.style, { width: `${w}px`, height: `${ht}px` });
+      svg.fit = (box) => new ResizeObserver(() => { svg.style.transform = `scale(${box.clientWidth / w})`; }).observe(box);
       m.destroy();
     } catch { svg = null; }
     host.remove();
@@ -771,7 +782,7 @@ export function runVideo(lesson, root, d) {
       const title = video.parts?.[part - 1]?.title || "";
       const board = h("div", { class: "part-board" }, scenes.map((k) => {
         const frame = h("div", { class: "still" });
-        still(k).then((svg) => { if (svg) frame.replaceChildren(svg); else frame.classList.add("none"); });
+        still(k).then((svg) => { if (svg) { frame.replaceChildren(svg); svg.fit(frame); } else frame.classList.add("none"); });
         return h("figure", {}, frame, h("figcaption", {}, video.scenes[k].heading));
       }));
       // the quiz: each scene's other question (a new angle on what was just checked), plus one from
@@ -884,7 +895,7 @@ export function runVideo(lesson, root, d) {
     if (started && !finished) logEv("leave", { scene: flat[idx]?.si, beat: idx });
     flushEv(); clearInterval(flushTimer); document.removeEventListener("visibilitychange", flushOnHide);
     if (d.rate) narrator.rate = rateBefore;
-    token++; playing = false; closeCheck?.(); narrator.stop(); tl?.kill(); motion.destroy();
+    token++; playing = false; closeCheck?.(); narrator.stop(); tl?.kill(); gsap.ticker.remove(drift); motion.destroy();
     cancelAnimationFrame(musicRaf); bgm.pause(); bgm.removeAttribute("src"); bgm.load(); document.removeEventListener("keydown", onKey);
     document.removeEventListener("fullscreenchange", paintFs); document.removeEventListener("webkitfullscreenchange", paintFs);
     if (fsElement() === player) (document.exitFullscreen || document.webkitExitFullscreen)?.call(document)?.catch?.(() => {});
