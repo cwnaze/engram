@@ -275,7 +275,7 @@ Home puts the next lesson's words beside its figure (1 to 1.25), then what else 
 
 There is no spacing scale in the CSS. Common gaps are 8, 12 and 14px inside components, 16 to 28px between related blocks, and 36 to 56px between sections.
 
-The rail lists courses and nothing below them. The path is always course, unit, lesson, one page each: a course's page is a route of its units, a unit's page a route of its sessions, built from the same parts (`routeWrap`, `facts`, `lessonTrace`), and a course with no units is its own single unit, so it has one page. Search in the rail finds anything by name, and offers to learn what it doesn't find. Learn (`web/ui/learn.js`) is one page that follows a new course through searching, review and writing, then gives way to the course's own page.
+The rail lists courses and nothing below them. The path is always course, unit, lesson, one page each: a course's page is a route of its units, a unit's page a route of its sessions, built from the same parts (`routeWrap`, `facts`, `lessonTrace`), and a course with no units is its own single unit, so it has one page. Making lessons happens on the route too: on its line a circle is a place, and a square is a lecture (or a unit's lectures) you can pick to have made, with the controls at the head of the line. Never list the same lectures again below it. Search in the rail finds anything by name, and offers to learn what it doesn't find. Learn (`web/ui/learn.js`) is one page that follows a new course through searching, review and writing, then gives way to the course's own page.
 
 Prefer full-width ruled rows to cards. Rows have 8 to 14px of vertical padding and a hairline beneath.
 

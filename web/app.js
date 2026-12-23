@@ -611,7 +611,7 @@ function jobStage(j) {
   if (j.status === "done") return "Ready";
   if (j.status === "error") return "Failed";
   if (j.lessons_total) return `${j.lessons_ready} of ${j.lessons_total} lessons ready${/paused/.test(j.stage) ? " · paused for the usage limit" : ""}`;
-  return `${j.stage || "Starting"} · ${fmtElapsed(j.elapsed)}`;
+  return `${j.stage || "Starting"}${j.elapsed == null ? "" : ` · ${fmtElapsed(j.elapsed)}`}`; // a build the command line runs has no clock here
 }
 
 const jobRows = new Map(); // job id -> its row, kept between polls so its bar glides and nothing blinks
@@ -2767,22 +2767,58 @@ function sessionRow(s, planId, showPlan = false, figure = null) {
 }
 
 // The next session to do in a plan: anything scheduled first (they're in time order).
-const nextSession = (plan) => plan.sessions.find((s) => ["today", "overdue", "upcoming"].includes(s.status)) || plan.sessions.find((s) => s.status !== "done");
+const sessionReady = (plan, s) => s.lessons.every((k) => plan.lessons.find((l) => l.key === k)?.status === "ready");
+// what's booked soonest, else the first one whose lessons exist
+const nextSession = (plan) => plan.sessions.find((s) => ["today", "overdue", "upcoming"].includes(s.status)) || plan.sessions.find((s) => s.status !== "done" && sessionReady(plan, s));
 
-const routeWrap = (stops) => h("div", { class: "route-wrap" }, h("i", { class: "route-line", "aria-hidden": "true" }), h("i", { class: "route-ink", "aria-hidden": "true" }), h("ol", { class: "route" }, stops));
+// `bar`: what makes the lectures ticked on the route, at the head of its line
+const routeWrap = (stops, bar = null) => h("div", { class: "route-wrap" }, h("i", { class: "route-line", "aria-hidden": "true" }), h("i", { class: "route-ink", "aria-hidden": "true" }), bar, h("ol", { class: "route" }, stops));
 const lessonTrace = (l, opts) => traceSvg(l.lesson_id, traceOf(state.lessons.find((x) => x.id === l.lesson_id) || { done: l.done }), opts);
 
 // A plan's sessions as stops on its route, under the day each is booked for. A lecture's shows its lesson's figure.
-function sessionStops(plan, next) {
-  const byKey = new Map(plan.lessons.map((l) => [l.key, l]));
+function sessionStops(plan, next, picker) {
+  const byKey = new Map(plan.lessons.map((l) => [l.key, l])), shown = new Set();
   let day = "";
-  return plan.sessions.flatMap((s) => {
-    const l = s.phase === "learn" && s.lessons.length === 1 ? byKey.get(s.lessons[0]) : null;
+  const stops = plan.sessions.flatMap((s) => {
+    const mine = s.phase === "learn" ? s.lessons.map((k) => byKey.get(k)).filter(Boolean) : [];
     const on = s.start ? fmtDay(s.start) : "", first = on && on !== day;
     day = on;
-    return [first ? h("li", { class: "route-day" }, on) : null, h("li", { class: s === next ? "is-next" : "", "data-reveal": "" },
-      sessionRow(s, plan.id, false, l?.lesson_id ? lessonTrace(l, { next: s === next, cls: "s-trace" }) : null))];
+    mine.forEach((l) => shown.add(l.key));
+    return [first ? h("li", { class: "route-day" }, on) : null, mine.length === 1 ? lectureStop(mine[0], { plan, s, next: s === next, picker })
+      : h("li", { class: s === next ? "is-next" : "", "data-reveal": "" }, sessionRow(s, plan.id),
+        mine.length ? h("div", { class: "plan-lessons" }, mine.map((l) => planLessonRow(l, plan.regen, plan.id, picker))) : null)];
   });
+  return [...plan.lessons.filter((l) => !shown.has(l.key)).map((l) => lectureStop(l, { plan, picker })), ...stops]; // a plan with nothing booked still has its lessons
+}
+
+// One lecture as a stop. Not made yet, its place on the line is the box that picks it; made, the row
+// opens it, and can make its video again.
+function lectureStop(l, { plan = null, s = null, next = false, picker = null }) {
+  const title = brief(s?.title || l.section || l.note, hubOfNote(l.note)), news = lectureNews(l, plan?.regen);
+  const when = s?.start ? h("span", { class: "s-time" }, s.source === "calendar" ? h("span", { class: "s-cal", title: "Time comes from your calendar" }, icon("calendar")) : null, fmtTime(s.start)) : null;
+  const label = s?.status === "done" ? "Done" : s?.status === "overdue" ? "Missed" : s?.status === "today" ? "Today" : "";
+  const status = label ? h("span", { class: "s-status" }, label) : null, words = (name, text) => h("span", { class: "s-title" }, name, text ? h("span", { class: "muted small" }, text) : null);
+  const li = (row) => h("li", { class: next ? "is-next" : "", "data-reveal": "" }, row);
+  if (l.status !== "ready") {
+    const pick = picker && l.status !== "generating";
+    return li(h(pick ? "label" : "div", { class: `session-row st-${s?.status || "none"} is-${l.status}${pick ? " pickable" : ""}` },
+      pick ? picker.box(l) : h("span", { class: "s-node", "aria-hidden": "true" }),
+      h("span", { class: "s-kind", "aria-hidden": "true" }, l.status === "generating" ? plotter() : h("i", {})), words(h("strong", {}, title), news.text), when, status));
+  }
+  const kind = s ? phaseInfo("learn", plan).label : "", tag = l.make === "youtube" ? h("span", { class: "yt-tag" }, "YouTube") : null;
+  const remake = plan && !plan.regen ? h("button", { class: "icon-btn remake", type: "button", title: "Make a new video for this lecture", "aria-label": `Make a new video for ${title}`, onclick: () => regenVideos(plan.id, [l]), html: iconHtml("refresh-cw") }) : null;
+  return li(h("div", { class: `session-row st-${s?.status || "none"}${news.state ? ` regen-${news.state}` : ""}` },
+    h("span", { class: "s-node", "aria-hidden": "true" }, s?.status === "done" ? icon("check") : null), lessonTrace(l, { next, cls: "s-trace" }),
+    words(h("a", { class: "s-link", href: s ? `#/session/${plan.id}/${s.id}` : `#/lesson/${l.lesson_id}` }, h("strong", {}, title)), news.text || [kind, s?.minutes ? `${s.minutes} min` : ""].filter(Boolean).join(", ")),
+    tag, when, remake, status));
+}
+
+// where making a lecture, or its new video, stands
+function lectureNews(l, regen) {
+  if (l.status !== "ready") return { state: null, text: l.status === "error" ? `Failed: ${l.error}` : l.status === "generating" ? `${l.stage || "Being made"}, ${l.progress || 0}% of this lesson` : "Not made yet" };
+  const state = !regen?.order.includes(l.key) ? null : regen.done.includes(l.key) ? "done" : regen.skipped?.includes(l.key) ? "skipped" : regen.current === l.key ? "now" : "waiting";
+  return { state, text: state === "done" ? "New video is in" : state === "skipped" ? "New video skipped, the old one stays" : state === "now" ? `${regen.stage || "Starting"}, ${regen.progress || 0}% of this video`
+    : state === "waiting" ? "New video coming" : l.last_error || "" };
 }
 
 // cards due from the lessons that have been started, the same count Review and Home give
@@ -2802,7 +2838,7 @@ function restOfCourse(name, units, plans) {
   const lessons = state.lessons.filter((l) => !l.youtube && !l.short_of && !inUnits.has(l.id) && hubOfNote(l.source_note) === name);
   const notes = (state.tree.find((g) => g.hub === name)?.notes || []).filter((n) => !listed.has(n.name));
   return [
-    lessons.length ? h("section", { class: "course-rest" }, h("h2", {}, "Lessons outside the units"), h("ul", { class: "shelf-list" }, lessons.map((l) => h("li", {}, h("a", { href: `#/lesson/${l.id}`, title: l.summary }, traceSvg(l.id, traceOf(l)), h("span", { class: "truncate" }, l.title)))))) : null,
+    lessons.length ? h("section", { class: "course-rest" }, h("h2", {}, units[0]?.flat ? "Other lessons in this course" : "Lessons outside the units"), h("ul", { class: "shelf-list" }, lessons.map((l) => h("li", {}, h("a", { href: `#/lesson/${l.id}`, title: l.summary }, traceSvg(l.id, traceOf(l)), h("span", { class: "truncate" }, l.title)))))) : null,
     notes.length ? h("section", { class: "course-rest" }, h("h2", {}, units.length ? "Other notes in this course" : "Notes in this course"), h("ul", { class: "shelf-list" }, notes.map((n) => h("li", {}, h("a", { href: hubHref(n.name), title: n.name }, h("span", { class: "truncate" }, brief(n.name, name))))))) : null,
   ];
 }
@@ -2826,7 +2862,7 @@ async function viewUnit(hub, ui) {
   setMain(h("section", { class: "page plan-view" },
     strip([[hub, hubHref(hub)], "Unit"], [], u.title),
     head(u.title, "Nothing is made for this unit yet. Pick the lectures to turn into lessons; when all of them are made, engram writes the unit test too.", { extra: facts([rows.length, `lecture${rows.length === 1 ? "" : "s"}`]) }),
-    h("section", { class: "plan-list-section" }, h("div", { class: "section-head" }, h("h2", {}, "Lessons"), picker.bar), h("div", { class: "plan-lessons" }, rows.map((l) => planLessonRow(l, null, "", picker))))));
+    routeWrap(rows.map((l) => lectureStop(l, { picker })), picker.bar)));
 }
 
 async function viewCourse(name, note) {
@@ -2889,7 +2925,7 @@ async function viewCourse(name, note) {
   const stop = () => { document.removeEventListener("jobs", onJobs); clearInterval(poll); };
 
   // The next thing to do: what's booked soonest, else the first session, in course order, whose lessons exist.
-  const ready = (p, s) => s.lessons.length > 0 && s.lessons.every((k) => p.lessons.find((l) => l.key === k)?.status === "ready");
+  const ready = (p, s) => s.lessons.length > 0 && sessionReady(p, s);
   const booked = have.flatMap((p) => p.sessions.filter((s) => s.start && ["today", "overdue", "upcoming"].includes(s.status)).map((s) => ({ p, s })))
     .sort((a, b) => new Date(a.s.start) - new Date(b.s.start))[0];
   let next = booked || null;
@@ -2902,15 +2938,8 @@ async function viewCourse(name, note) {
   const right = reviews ? seen.reduce((a, c) => a + c.accuracy * c.reviews, 0) / reviews : null;
 
   const picker = coursePicker(name, units, rows, () => { if (at()) redraw(); });
-  const toMake = (l) => l.status !== "ready";
-  const groups = units.map((u, ui) => !flat && !rows[ui].some(toMake) ? null : h("section", { class: "course-unit", "aria-label": u.title },
-    flat ? null : h("div", { class: "course-unit-head" }, picker.unitBox(ui),
-      h("h3", {}, plans[ui] ? h("a", { href: `#/plan/${plans[ui].id}` }, u.title) : u.title),
-      h("span", { class: "muted small" }, `${rows[ui].filter((l) => l.status === "ready").length} of ${rows[ui].length} ready`)),
-    h("div", { class: "plan-lessons" }, rows[ui].filter((l) => flat || toMake(l)).map((l) => planLessonRow(l, l.key ? plans[ui].regen : null, l.key ? plans[ui].id : "", picker)))));
-
-  const stops = flat ? (plans[0] ? sessionStops(plans[0], next?.s) : null)
-    : units.map((u, ui) => h("li", { class: plans[ui] && plans[ui] === next?.p ? "is-next" : "", "data-reveal": "" }, unitStop(u, rows[ui], plans[ui], isDone(plans[ui]), `#/unit/${encodeURIComponent(name)}/${ui + 1}`)));
+  const stops = flat ? (plans[0] ? sessionStops(plans[0], next?.s, picker) : rows[0].map((l) => lectureStop(l, { picker })))
+    : units.map((u, ui) => h("li", { class: plans[ui] && plans[ui] === next?.p ? "is-next" : "", "data-reveal": "" }, unitStop(u, rows[ui], plans[ui], isDone(plans[ui]), `#/unit/${encodeURIComponent(name)}/${ui + 1}`, picker.unitBox(ui))));
   // a course that is one plan has that plan's tools here; a course with units keeps them on each unit
   const tools = flat && plans[0] ? planTools(plans[0], () => { if (at()) redraw(); }) : null;
   const own = new Set(units.map(titleOf)), others = state.plans.filter((p) => hubOf(p) === name && !own.has(p.title));
@@ -2924,32 +2953,27 @@ async function viewCourse(name, note) {
         h("span", { class: "truncate" }, `${doneN ? "Next" : "Start"}: ${next.s.phase === "learn" || flat ? brief(next.s.title, name) : `${next.s.title}, ${units[plans.indexOf(next.p)].title}`}`), icon("arrow-right")) : null, tools?.writeTest, tools?.stopBtn) : null,
       tools?.share?.downloads] }),
     making,
-    stops ? routeWrap(stops) : null,
+    routeWrap(stops, picker.bar),
     others.length ? h("section", { class: "course-others" }, h("h2", {}, "Other plans for this course"), h("div", { class: "wait-list" }, others.map((p) => h("a", { class: "wait-row", href: planHref(p) },
       h("span", { class: "wait-mark" }, icon(p.kind === "exam" ? "clock" : "list")), h("span", { class: "wait-text" }, h("strong", {}, unitName(p)),
         h("span", { class: "muted small" }, [p.exam_days == null ? "" : p.exam_days < 0 ? "Past" : p.exam_days === 0 ? "Exam today" : `Exam in ${p.exam_days} day${p.exam_days === 1 ? "" : "s"}`, `${p.done} of ${p.sessions} sessions done`].filter(Boolean).join(", "))),
       icon("arrow-right", "go"))))) : null,
-    flat ? h("section", { class: "plan-list-section" }, h("div", { class: "section-head" }, h("h2", {}, "Lessons in this course"), picker.bar), groups)
-      : picker.bar ? h("details", { class: "course-make", open: !!picks.get(`course:${name}`)?.size }, h("summary", {}, h("span", {}, "Make lessons for several units at once"), icon("chevron-down", "chev")),
-        h("p", { class: "muted small" }, "Making the last of a unit's lessons also writes its unit test."), picker.bar, groups) : null,
     restOfCourse(name, units, have)));
   const off = inkRoute(main.querySelector(".route-wrap"));
   cleanup = () => { stop(); off(); };
 }
 
-// A unit as one stop on its course's route: where it stands, and a figure for each of its lectures. One
-// that isn't set up yet goes down the page to its lectures.
-function unitStop(u, lessons, plan, done, unmade) {
+// A unit as one stop on its course's route: where it stands, and a figure for each of its lectures. `box`
+// picks all of its lectures that aren't made yet, when there are any.
+function unitStop(u, lessons, plan, done, unmade, box) {
   const readyN = lessons.filter((l) => l.status === "ready").length, late = plan ? plan.sessions.filter((s) => s.status === "overdue").length : 0;
   const sessionsDone = plan ? plan.sessions.filter((s) => s.status === "done").length : 0;
   const label = done ? "Done" : plan?.building || plan?.regen ? "Being made" : late ? `${late} missed` : "";
-  const inside = [h("span", { class: "s-node", "aria-hidden": "true" }, done ? icon("check") : null),
-    h("span", { class: "s-title" }, h("strong", {}, u.title),
+  return h("div", { class: `session-row unit-stop${done ? " st-done" : late ? " st-overdue" : ""}` }, box || h("span", { class: "s-node", "aria-hidden": "true" }, done ? icon("check") : null),
+    h("span", { class: "s-title" }, h("a", { class: "s-link", href: plan ? `#/plan/${plan.id}` : unmade }, h("strong", {}, u.title)),
       h("span", { class: "muted small" }, [`${lessons.length} lecture${lessons.length === 1 ? "" : "s"}`, readyN ? `${readyN} ready` : "none made yet", sessionsDone && !done ? `${sessionsDone} of ${plan.sessions.length} sessions done` : ""].filter(Boolean).join(", "))),
     h("span", { class: "u-figs", "aria-hidden": "true" }, lessons.map((l) => (l.lesson_id ? lessonTrace(l, { cls: "s-trace" }) : h("i", {})))),
-    label ? h("span", { class: "s-status" }, label) : null];
-  const cls = `session-row unit-stop${done ? " st-done" : late ? " st-overdue" : ""}`;
-  return h("a", { class: cls, href: plan ? `#/plan/${plan.id}` : unmade }, inside);
+    label ? h("span", { class: "s-status" }, label) : null);
 }
 
 // Pick lectures anywhere in the course and make them in one go, each in its own unit's plan (set up if it isn't yet).
@@ -2960,7 +2984,7 @@ function coursePicker(hub, units, rows, redraw, key = `course:${hub}`) {
   picks.set(key, picked);
   const boxes = new Map(), unitBoxes = [];
   const tick = (ls, on) => { for (const l of ls) { const k = idOf(l); on ? picked.add(k) : picked.delete(k); const b = boxes.get(k); if (b) b.checked = on; } paint(); };
-  const all = h("input", { type: "checkbox", onchange: () => tick(every, all.checked) });
+  const all = h("input", { type: "checkbox", class: "s-box", onchange: () => tick(every, all.checked) });
   const make = makeSelect(), narr = narratorSelect();
   const go = h("button", { class: "btn primary small", onclick: async () => {
     go.disabled = true;
@@ -2985,26 +3009,28 @@ function coursePicker(hub, units, rows, redraw, key = `course:${hub}`) {
     const n = ls.filter((l) => picked.has(idOf(l))).length;
     box.checked = n > 0 && n === ls.length; box.indeterminate = n > 0 && n < ls.length;
   }
+  let bar = null;
   function paint() {
     mark(all, every);
     unitBoxes.forEach((b, i) => b && mark(b, open[i]));
     go.disabled = !picked.size;
+    bar?.classList.toggle("has-picks", picked.size > 0);
     go.textContent = picked.size ? `Make ${picked.size} lesson${picked.size > 1 ? "s" : ""}` : "Make selected";
   }
   const box = (l) => {
-    const k = idOf(l), b = h("input", { type: "checkbox", checked: picked.has(k), "aria-label": `Pick ${l.section || l.note}`, onchange: () => { b.checked ? picked.add(k) : picked.delete(k); paint(); } });
+    const k = idOf(l), b = h("input", { type: "checkbox", class: "s-box", checked: picked.has(k), "aria-label": `Pick ${l.section || l.note}`, onchange: () => { b.checked ? picked.add(k) : picked.delete(k); paint(); } });
     boxes.set(k, b);
     return b;
   };
   const unitBox = (ui) => {
-    if (!open[ui].length) return h("span", { class: "unit-made", title: "Every lesson here is made or on its way" }, icon("check"));
-    const b = unitBoxes[ui] = h("input", { type: "checkbox", "aria-label": `Pick all of ${units[ui].title}`, onchange: () => tick(open[ui], b.checked) });
+    if (!open[ui].length) return null;
+    const n = open[ui].length, b = unitBoxes[ui] = h("input", { type: "checkbox", class: "s-box", title: `Pick the ${n} lesson${n === 1 ? "" : "s"} not made yet`, "aria-label": `Pick the ${n} not made yet in ${units[ui].title}`, onchange: () => tick(open[ui], b.checked) });
     mark(b, open[ui]);
     return b;
   };
-  paint();
-  const bar = every.length ? h("div", { class: "lesson-picker" },
+  bar = every.length ? h("div", { class: "lesson-picker" },
     h("label", { class: "pick-all" }, all, h("span", {}, `Select all ${every.length} not made yet`)), make, narr, go) : null;
+  paint();
   return { bar, box, unitBox };
 }
 
@@ -3105,11 +3131,8 @@ async function viewPlan(id) {
       h("div", { class: "row gap" }, next ? h("a", { class: "btn primary", href: `#/session/${id}/${next.id}` }, h("span", { class: "truncate" }, `${done ? "Next" : "Start"}: ${brief(next.title, hubOf(plan))}`), icon("arrow-right")) : null, writeTest, stopBtn),
       share?.downloads] }),
     making,
-    routeWrap(sessionStops(plan, next)),
-    plan.secretary && plan.sessions.some((s) => s.source === "calendar") ? h("p", { class: "muted small with-icon" }, icon("calendar"), "Times follow your calendar: move a block there and it moves here.") : null,
-    h("section", { class: "plan-list-section" },
-      h("div", { class: "section-head" }, h("h2", {}, unit ? "Lectures in this unit" : "Lessons in this plan"), picker.bar),
-      h("div", { class: "plan-lessons" }, plan.lessons.map((l) => planLessonRow(l, regen, id, picker))))));
+    routeWrap(sessionStops(plan, next, picker), picker.bar),
+    plan.secretary && plan.sessions.some((s) => s.source === "calendar") ? h("p", { class: "muted small with-icon" }, icon("calendar"), "Times follow your calendar: move a block there and it moves here.") : null));
   const off = inkRoute(main.querySelector(".route-wrap")), stop = cleanup;
   cleanup = () => { stop(); off(); };
 }
@@ -3158,7 +3181,7 @@ function lessonPicker(plan) {
   const picked = new Set(open.filter((l) => picks.get(plan.id)?.has(l.key)).map((l) => l.key));
   picks.set(plan.id, picked);
   const boxes = new Map();
-  const all = h("input", { type: "checkbox", onchange: () => { for (const [k, b] of boxes) { b.checked = all.checked; all.checked ? picked.add(k) : picked.delete(k); } paint(); } });
+  const all = h("input", { type: "checkbox", class: "s-box", onchange: () => { for (const [k, b] of boxes) { b.checked = all.checked; all.checked ? picked.add(k) : picked.delete(k); } paint(); } });
   const make = makeSelect();
   const narr = narratorSelect();
   if (plan.make) make.value = plan.make;
@@ -3169,20 +3192,22 @@ function lessonPicker(plan) {
       watchJobs(); viewPlan(plan.id);
     } catch (e) { toast(e.message); paint(); }
   } });
+  let bar = null;
   function paint() {
     all.checked = picked.size > 0 && picked.size === open.length;
     all.indeterminate = picked.size > 0 && picked.size < open.length;
     go.disabled = !picked.size;
+    bar?.classList.toggle("has-picks", picked.size > 0);
     go.textContent = !picked.size ? "Make selected" : picked.size === plan.lessons.length ? `Make all ${picked.size}` : `Make ${picked.size} lesson${picked.size > 1 ? "s" : ""}`;
   }
   const box = (l) => {
-    const b = h("input", { type: "checkbox", checked: picked.has(l.key), "aria-label": `Pick ${l.section || l.note}`, onchange: () => { b.checked ? picked.add(l.key) : picked.delete(l.key); paint(); } });
+    const b = h("input", { type: "checkbox", class: "s-box", checked: picked.has(l.key), "aria-label": `Pick ${l.section || l.note}`, onchange: () => { b.checked ? picked.add(l.key) : picked.delete(l.key); paint(); } });
     boxes.set(l.key, b);
     return b;
   };
-  paint();
-  const bar = open.length ? h("div", { class: "lesson-picker" },
+  bar = open.length ? h("div", { class: "lesson-picker" },
     h("label", { class: "pick-all" }, all, h("span", {}, `Select all ${open.length} not made yet`)), make, narr, go) : null;
+  paint();
   return { bar, box };
 }
 
@@ -3194,14 +3219,12 @@ function planLessonRow(l, regen = null, planId = "", picker = null) {
     return h(pick ? "label" : "div", { class: `plan-lesson st-${l.status}${pick ? " pickable" : ""}` },
       pick ? picker.box(l) : plotter(),
       h("span", { class: "pl-text" }, h("span", { class: "truncate" }, title),
-        h("span", { class: "muted small" }, l.status === "error" ? `Failed: ${l.error}` : l.status === "generating" ? `${l.stage || "Being made"}, ${l.progress || 0}% of this lesson` : "Not made yet")));
+        h("span", { class: "muted small" }, lectureNews(l, regen).text)));
   }
-  const inRegen = regen && regen.order.includes(l.key);
-  const state = !inRegen ? null : regen.done.includes(l.key) ? "done" : regen.skipped?.includes(l.key) ? "skipped" : regen.current === l.key ? "now" : "waiting";
+  const news = lectureNews(l, regen), state = news.state;
   const remake = planId && !regen ? h("button", { class: "icon-btn remake", title: "Make a new video for this lecture", "aria-label": `Make a new video for ${title}`,
     onclick: (e) => { e.preventDefault(); e.stopPropagation(); regenVideos(planId, [l]); }, html: iconHtml("refresh-cw") }) : null;
-  const note = state === "done" ? "New video is in" : state === "skipped" ? "New video skipped, the old one stays" : state === "now" ? `${regen.stage || "Starting"}, ${regen.progress || 0}% of this video`
-    : state === "waiting" ? "New video coming" : l.last_error || (l.section ? l.note : "");
+  const note = news.text || (l.section ? l.note : "");
   return h("a", { class: `plan-lesson${state ? ` regen-${state}` : ""}`, href: `#/lesson/${l.lesson_id}` },
     l.make === "youtube" ? h("span", { class: "yt-tag" }, "YouTube") : strokes(l.done),
     h("span", { class: "pl-text" }, h("span", { class: "truncate" }, title), note ? h("span", { class: "muted small truncate", title: note }, note) : null),
