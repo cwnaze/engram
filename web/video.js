@@ -355,7 +355,10 @@ export function runVideo(lesson, root, d) {
   // the voice reads `say` (pronunciation-fixed, same word count) and the caption shows narration
   const spoken = (b) => (b.say && b.say.split(/\s+/).length === b.narration.split(/\s+/).length ? b.say : b.narration);
 
-  flat.forEach((x) => narrator.deliveries.set(spoken(x.b), x.b.delivery || ""));
+  flat.forEach((x, i) => {
+    narrator.deliveries.set(spoken(x.b), x.b.delivery || "");
+    narrator.contexts.set(spoken(x.b), [flat[i - 1], flat[i + 1]].map((n) => (n ? spoken(n.b) : "")));
+  });
   const wait = (s) => new Promise((r) => setTimeout(r, (s * 1000) / narrator.rate));
 
   // the play button always shows what a press will do (pause while playing, play while not)

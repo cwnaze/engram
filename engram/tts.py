@@ -681,7 +681,7 @@ def _entry(text: str, provider: str, gender: str, voice: str, delivery: str | No
     if provider in DIRECTED:
         tag = tag + [directing.resolve(text, delivery)]
     if provider == "elevenlabs":  # its model and how it reads are part of the take
-        tag = [settings.elevenlabs_model, elevenlabs_voice_settings(delivery)]
+        tag = [elevenlabs_model(), elevenlabs_voice_settings(delivery)]
     key = hashlib.sha256(json.dumps([provider, voice, said] + tag).encode()).hexdigest()[:32]
     return voice, text, CACHE / f"{key}.{ext}", CACHE / f"{key}.json"
 
@@ -690,7 +690,8 @@ REPORTS = settings.data / "voice-reports.jsonl"
 
 
 def redo(text: str, provider: str, gender: str = "female", voice: str = "", *, caption: str = "",
-         words: list[str] | None = None, lesson: str = "", delivery: str | None = None) -> tuple[Path, dict | None]:
+         words: list[str] | None = None, lesson: str = "", delivery: str | None = None,
+         around: tuple[str, str] = ("", "")) -> tuple[Path, dict | None]:
     """A line someone heard misread: its take is dropped and recorded again (ElevenLabs gives a fresh
     take each time, through the listen-back), and the report is kept in data/voice-reports.jsonl, so
     a word that keeps coming out wrong can get a lasting spelling (see speakable)."""
@@ -702,7 +703,7 @@ def redo(text: str, provider: str, gender: str = "female", voice: str = "", *, c
                             "spoken": said, "caption": caption or text, "words": words or [], "lesson": lesson}) + "\n")
     out.unlink(missing_ok=True)
     side.unlink(missing_ok=True)
-    return synthesize(text, provider, gender, voice, delivery=delivery)
+    return synthesize(text, provider, gender, voice, delivery=delivery, **({"around": around} if any(around) else {}))
 
 
 def cached(text: str, provider: str, gender: str = "female", voice: str = "", delivery: str | None = None) -> bool:
@@ -713,7 +714,7 @@ def cached(text: str, provider: str, gender: str = "female", voice: str = "", de
 
 def synthesize(text: str, provider: str, gender: str = "female", voice: str = "",
                cached_only: bool = False, at: float = 0, now: bool = True, run: int = 0,
-               delivery: str | None = None) -> tuple[Path, dict | None]:
+               delivery: str | None = None, around: tuple[str, str] = ("", "")) -> tuple[Path, dict | None]:
     """Audio for one line, plus word timings when the provider reports them:
     {"starts": [seconds per word of text.split()], "duration": seconds}. `voice` picks one of
     VoiceStudio's voices by id (see voicestudio_voices); one it no longer has falls back to `gender`.
@@ -721,10 +722,11 @@ def synthesize(text: str, provider: str, gender: str = "female", voice: str = ""
     lines in the player's order: `at` is the line's place in the video, `now` that the player is
     waiting on it (a look-ahead is not), `run` the player's position run (see _Turns). `delivery` is the
     beat's (delivery.DIRECTIONS); the local voices follow it, and without one a question reads as
-    curious and anything else as calm."""
+    curious and anything else as calm. `around` is the lines before and after it, for ElevenLabs."""
     if provider not in available() or provider == "browser":
         raise TTSError(f"TTS provider '{provider}' isn't available")
     how = directing.resolve(text, delivery) if provider in DIRECTED else delivery
+    asked = text
     voice, text, out, side = _entry(text, provider, gender, voice, delivery)
     CACHE.mkdir(parents=True, exist_ok=True)
     if out.exists() and out.stat().st_size > 0 and (side.exists() or provider == "say"):
@@ -742,6 +744,11 @@ def synthesize(text: str, provider: str, gender: str = "female", voice: str = ""
     if provider == "kokoro":
         with _below_playback():
             return _make(provider, text, voice, out, side, how)
+    if provider == "elevenlabs":
+        try:
+            return _make(provider, text, voice, out, side, how, around)
+        except ModelRefused:  # kept under the model that reads it, so it's looked up again
+            return synthesize(asked, provider, gender, voice, delivery=delivery, around=around)
     return _make(provider, text, voice, out, side, how)
 
 
@@ -764,12 +771,13 @@ def _below_playback():
         lib.pthread_set_qos_class_self_np(0x15, 0)  # QOS_CLASS_DEFAULT, as the server's threads run
 
 
-def _make(provider: str, text: str, voice: str, out: Path, side: Path, delivery: str | None = None) -> tuple[Path, dict | None]:
+def _make(provider: str, text: str, voice: str, out: Path, side: Path, delivery: str | None = None,
+          around: tuple[str, str] = ("", "")) -> tuple[Path, dict | None]:
     tmp = out.with_suffix(f".tmp.{out.suffix[1:]}")
     if provider in DIRECTED:
         timing = {"phonon": _phonon_tts, "qwen": _qwen_tts, "kokoro": _kokoro_tts}[provider](text, voice, tmp, delivery)
     elif provider == "elevenlabs":
-        timing = _elevenlabs_checked(text, voice, tmp, delivery)
+        timing = _elevenlabs_checked(text, voice, tmp, delivery, around)
     else:
         timing = {"voicestudio": _voicestudio, "say": _say}[provider](text, voice, tmp)
     tmp.replace(out)
@@ -835,6 +843,47 @@ def _el_downgrade(err: str) -> bool:
     return False
 
 
+# What ElevenLabs refused since engram started, so it isn't asked again: its newest model (a plan or a voice
+# without it reads with Multilingual v2 instead), or the lines around a line.
+_el_refused: set[str] = set()
+STEADY_MODEL = "eleven_multilingual_v2"
+
+
+class ModelRefused(TTSError):
+    """ElevenLabs won't read with this model here: ask again with the steady one."""
+
+
+def elevenlabs_model() -> str:
+    model = settings.elevenlabs_model
+    return STEADY_MODEL if model in _el_refused else model
+
+
+def _el_context(model: str, around: tuple[str, str]) -> dict:
+    """The lines before and after, for the request: they aren't read or billed, but the voice then says a
+    line as part of what's being said rather than starting every sentence cold. (v3 can't take them.)"""
+    if model == "eleven_v3" or "context" in _el_refused:
+        return {}
+    before, after = around
+    return {k: v for k, v in (("previous_text", before[-300:]), ("next_text", after[:300])) if v.strip()}
+
+
+def _el_retry(code: int, detail: str, model: str) -> bool:
+    """After an ElevenLabs refusal: whether the same request is worth sending again (it's built without what
+    was refused). Raises for a model or a voice that can't be used."""
+    if _el_downgrade(detail):
+        return True
+    if ("previous_text" in detail or "next_text" in detail) and "context" not in _el_refused:
+        _el_refused.add("context")
+        return True
+    if "voice_not_found" in detail:
+        raise TTSError("That ElevenLabs voice isn't available. Its Default voices (Sarah, George, Matilda, Brian…) retire on "
+                       "December 31, 2026: pick another in Settings › ElevenLabs.")
+    if code in (400, 403, 404, 422) and "model" in detail.lower() and model != STEADY_MODEL:
+        _el_refused.add(model)
+        raise ModelRefused(f"ElevenLabs can't use {model} here: {detail[:160]}")
+    return False
+
+
 # ElevenLabs following the beat's delivery (ELEVENLABS_DIRECTED, off by default since every line would be
 # recorded again): (stability, style, speed)
 ELEVENLABS_DIRECTIONS = {
@@ -848,7 +897,7 @@ def elevenlabs_directed() -> bool:
 
 
 def elevenlabs_voice_settings(delivery: str | None = None) -> dict:
-    """How ElevenLabs voices read: steady (high stability, no added style). An expressive setting
+    """How ElevenLabs voices read. Multilingual v2: steady (high stability, no added style). An expressive setting
     (stability 0.35, style 0.25) swung the pitch up on emphasis; in a side-by-side listen the steadiest
     of three reads sounded best. Each can be overridden in Settings."""
     def num(key, default):
@@ -856,13 +905,18 @@ def elevenlabs_voice_settings(delivery: str | None = None) -> dict:
             return float(os.environ.get(key) or default)
         except ValueError:
             return default
+    model = elevenlabs_model()
+    if model == "eleven_v3":  # it takes only a stability, of 0, 0.5 or 1
+        return {"stability": 0.5}
+    if model.startswith("eleven_v4"):
+        # v4 has two settings, and these are ElevenLabs' own defaults: lower stability wanders, higher goes flat,
+        # and more similarity costs naturalness. How a line is said comes from its words and the lines around it.
+        return {"stability": num("ELEVENLABS_STABILITY", 0.5), "similarity_boost": num("ELEVENLABS_SIMILARITY", 0.75)}
     # "warmer read" (an experiment, off by default): a little more expression, for a positive, warm
     # narrator (Lawson et al. 2021); a stability or style set in Settings still wins
     warm = warm_voice()
     if elevenlabs_directed():
         stability, style, speed = ELEVENLABS_DIRECTIONS[directing.resolve("", delivery)]
-        if settings.elevenlabs_model == "eleven_v3":  # it takes only 0, 0.5 or 1
-            stability = 0.5
         return {"stability": num("ELEVENLABS_STABILITY", stability), "similarity_boost": num("ELEVENLABS_SIMILARITY", 0.8),
                 "style": num("ELEVENLABS_STYLE", style), "speed": speed, "use_speaker_boost": True}
     return {"stability": num("ELEVENLABS_STABILITY", 0.55 if warm else 0.7), "similarity_boost": num("ELEVENLABS_SIMILARITY", 0.8),
@@ -874,7 +928,7 @@ def warm_voice() -> bool:
 
 
 def _with_timestamps(base: str, headers: dict, model: str, name: str, text: str, voice: str, out: Path,
-                     timeout: int = 60, delivery: str | None = None) -> tuple[dict, dict]:
+                     timeout: int = 60, delivery: str | None = None, around: tuple[str, str] = ("", "")) -> tuple[dict, dict]:
     """POST an ElevenLabs-style /with-timestamps request; write the audio, return (timing, response headers)."""
     import base64
 
@@ -883,6 +937,7 @@ def _with_timestamps(base: str, headers: dict, model: str, name: str, text: str,
         body["model_id"] = model
     if "elevenlabs.io" in base:
         body["voice_settings"] = elevenlabs_voice_settings(delivery)
+        body |= _el_context(model, around)
     req = urllib.request.Request(
         f"{base}/v1/text-to-speech/{voice}/with-timestamps?output_format={_el_format() if 'elevenlabs.io' in base else 'mp3_44100_128'}",
         data=json.dumps(body).encode(), headers=headers,
@@ -893,8 +948,8 @@ def _with_timestamps(base: str, headers: dict, model: str, name: str, text: str,
             resp_headers = dict(resp.headers)
     except urllib.error.HTTPError as e:
         detail = e.read()[:300].decode(errors="replace")
-        if "elevenlabs.io" in base and _el_downgrade(detail):
-            return _with_timestamps(base, headers, model, name, text, voice, out, timeout, delivery)
+        if "elevenlabs.io" in base and _el_retry(e.code, detail, model):
+            return _with_timestamps(base, headers, model, name, text, voice, out, timeout, delivery, around)
         raise TTSError(f"{name} error {e.code}: {detail}") from e
     except urllib.error.URLError as e:
         raise TTSError(f"Could not reach {name}: {e.reason}") from e
@@ -914,7 +969,8 @@ def _with_timestamps(base: str, headers: dict, model: str, name: str, text: str,
 ELEVENLABS_RETAKES = 2
 
 
-def _elevenlabs_checked(text: str, voice: str, out: Path, delivery: str | None = None) -> dict | None:
+def _elevenlabs_checked(text: str, voice: str, out: Path, delivery: str | None = None,
+                        around: tuple[str, str] = ("", "")) -> dict | None:
     """An ElevenLabs line, listened back to (listen.py): a take that adds, drops or garbles a word
     is recorded again, up to ELEVENLABS_RETAKES more times, keeping the take with the fewest slips.
     Off unless ELEVENLABS_CHECK=true: the recognizer misheard about one correctly read line in five
@@ -923,11 +979,11 @@ def _elevenlabs_checked(text: str, voice: str, out: Path, delivery: str | None =
     from . import listen
 
     if os.environ.get("ELEVENLABS_CHECK", "false").strip().lower() not in ("true", "1", "yes", "on"):
-        return _elevenlabs(text, voice, out, delivery)
+        return _elevenlabs(text, voice, out, delivery, **({"around": around} if any(around) else {}))
     best = None
     for n in range(1 + ELEVENLABS_RETAKES):
         take = out.with_name(f"{out.stem}.take{n}{out.suffix}")
-        timing = _elevenlabs(text, voice, take, delivery)
+        timing = _elevenlabs(text, voice, take, delivery, **({"around": around} if any(around) else {}))
         slips = listen.check(text, take)
         if not slips:  # right, or nothing here to check with
             take.replace(out)
@@ -955,11 +1011,10 @@ def _el_passage(text: str, voice: str, out: Path, previous: str = "") -> dict:
     ({"chars", "starts", "ends"}, one entry per character of `text`)."""
     import base64
 
-    body = {"text": text, "model_id": settings.elevenlabs_model}
+    body = {"text": text, "model_id": elevenlabs_model()}
     if elevenlabs_voice_settings():
         body["voice_settings"] = elevenlabs_voice_settings()
-    if previous:
-        body["previous_text"] = previous  # the line before, so the first sentence follows on from it
+    body |= _el_context(body["model_id"], (previous, ""))  # so the first sentence follows on from the line before
     req = urllib.request.Request(
         f"https://api.elevenlabs.io/v1/text-to-speech/{voice}/with-timestamps?output_format={_el_format()}",
         data=json.dumps(body).encode(), headers={"xi-api-key": settings.elevenlabs_key, "Content-Type": "application/json"})
@@ -968,7 +1023,7 @@ def _el_passage(text: str, voice: str, out: Path, previous: str = "") -> dict:
             data = json.loads(resp.read())
     except urllib.error.HTTPError as e:
         detail = e.read()[:300].decode(errors="replace")
-        if _el_downgrade(detail):
+        if _el_retry(e.code, detail, body["model_id"]):
             return _el_passage(text, voice, out, previous)
         raise TTSError(f"ElevenLabs error {e.code}: {detail}") from e
     except urllib.error.URLError as e:
@@ -980,6 +1035,13 @@ def _el_passage(text: str, voice: str, out: Path, previous: str = "") -> dict:
 
 
 def synthesize_passage(lines: list[str], gender: str = "female", voice: str = "", previous: str = "") -> tuple[Path, dict]:
+    try:
+        return _passage(lines, gender, voice, previous)
+    except ModelRefused:  # kept under the model that reads it, so it's looked up again
+        return _passage(lines, gender, voice, previous)
+
+
+def _passage(lines: list[str], gender: str, voice: str, previous: str) -> tuple[Path, dict]:
     """ElevenLabs audio for several lines read as one passage, plus where each line sits in it:
     {"text", "spans": [[first char, end char] per line], "chars", "starts", "ends"}. The lines are
     spelled as for a single line (speakable) and joined with spaces. Cached like a line; listened back
@@ -996,7 +1058,7 @@ def synthesize_passage(lines: list[str], gender: str = "female", voice: str = ""
         spans.append([at, at + len(t)])
         at += len(t) + 1
     text = " ".join(said)
-    key = hashlib.sha256(json.dumps(["passage", voice_id, settings.elevenlabs_model, elevenlabs_voice_settings(), said, previous]).encode()).hexdigest()[:32]
+    key = hashlib.sha256(json.dumps(["passage", voice_id, elevenlabs_model(), elevenlabs_voice_settings(), said, previous]).encode()).hexdigest()[:32]
     out, side = CACHE / f"{key}.mp3", CACHE / f"{key}.json"
     if out.exists() and side.exists():
         return out, json.loads(side.read_text(encoding="utf-8"))
@@ -1022,10 +1084,10 @@ def synthesize_passage(lines: list[str], gender: str = "female", voice: str = ""
     return out, info
 
 
-def _elevenlabs(text: str, voice: str, out: Path, delivery: str | None = None) -> dict | None:
+def _elevenlabs(text: str, voice: str, out: Path, delivery: str | None = None, around: tuple[str, str] = ("", "")) -> dict | None:
     headers = {"xi-api-key": settings.elevenlabs_key, "Content-Type": "application/json"}
-    timing, _ = _with_timestamps("https://api.elevenlabs.io", headers, settings.elevenlabs_model, "ElevenLabs",
-                                 text, voice, out, delivery=delivery)
+    timing, _ = _with_timestamps("https://api.elevenlabs.io", headers, elevenlabs_model(), "ElevenLabs",
+                                 text, voice, out, delivery=delivery, around=around)
     return timing
 
 

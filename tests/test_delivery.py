@@ -79,6 +79,7 @@ def test_silence_survives():
 
 
 def test_naming_a_delivery_never_makes_an_elevenlabs_recording_stale(monkeypatch):
+    monkeypatch.setattr(tts, "elevenlabs_model", lambda: tts.STEADY_MODEL)
     monkeypatch.delenv("ELEVENLABS_DIRECTED", raising=False)
     plain = tts._entry("It holds.", "elevenlabs", "female", "")
     assert plain == tts._entry("It holds.", "elevenlabs", "female", "", "reveal")

@@ -130,6 +130,14 @@ def test_export_lays_out_checks_audio_and_captions(tmp_path, monkeypatch):
     assert "Here is a heap" in srt and "Pause the video" in srt and "The answer is B" in srt
     desc = (tmp_path / "exports" / "tiny" / "tiny-heap.txt").read_text(encoding="utf-8")
     assert desc.startswith("Tiny Heap\n\nA heap.")
+    assert desc.rstrip().endswith("This video was generated with Engram: https://github.com/cwnaze/engram")
+
+
+def test_every_description_credits_engram_once():
+    assert export.credited("A heap.\n") == f"A heap.\n\n{export.CREDIT}\n"
+    short = export.credited("A heap.\n\n#shorts\n")
+    assert short.index(export.CREDIT) < short.index("#shorts") and short.rstrip().endswith("#shorts")
+    assert export.credited(short) == short
 
 
 def test_sound_effects_land_on_the_video_events():

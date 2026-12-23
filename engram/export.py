@@ -458,6 +458,20 @@ def srt(cues: list[tuple[float, float, str]]) -> str:
                    for n, (a, b, text) in enumerate(cues, 1))
 
 
+# Every description says what made the video, and where to find it.
+REPO = "https://github.com/cwnaze/engram"
+CREDIT = f"This video was generated with Engram: {REPO}"
+
+
+def credited(desc: str) -> str:
+    """A description with the Engram credit, once, ahead of a short's hashtag."""
+    if REPO in desc:
+        return desc
+    if "#shorts" in desc:
+        return desc.replace("#shorts", f"{CREDIT}\n\n#shorts", 1)
+    return f"{desc.rstrip()}\n\n{CREDIT}\n"
+
+
 def chapters(lesson: Lesson, scene_starts: list[float]) -> str:
     """YouTube chapter lines (the first at 0:00; YouTube needs at least three, 10 s apart)."""
     lines, last = [], -10.0
@@ -680,7 +694,7 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
         played = bed_music.pick(lesson.id)
         if played and bed_music.credit(played):
             desc += f"\nMusic: {bed_music.credit(played)}\n"
-    (out_dir / f"{name}.txt").write_text(desc, encoding="utf-8")
+    (out_dir / f"{name}.txt").write_text(credited(desc), encoding="utf-8")
     skipped = out_dir / f"{name}.skipped.log"
     if warnings:
         skipped.write_text("Storyboard steps the video couldn't show:\n" + "\n".join(
@@ -787,6 +801,9 @@ def _fresh_render(lesson: Lesson, music: bool = False) -> dict | None:
     if plan.get("mix") != _mix() or bool(plan.get("music")) != music:
         return None
     if all(p.is_file() for p in (mp4, srt_, txt)) and mp4.stat().st_mtime >= changed:
+        desc = txt.read_text(encoding="utf-8")
+        if credited(desc) != desc:  # rendered before descriptions carried the credit
+            txt.write_text(credited(desc), encoding="utf-8")
         return {"mp4": str(mp4), "srt": str(srt_), "description": str(txt)}
     return None
 

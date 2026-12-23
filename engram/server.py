@@ -1405,9 +1405,15 @@ class Speak(BaseModel):
     voice: str = ""  # a voice id, for a provider with a menu of voices (VoiceStudio, Qwen); else by gender
     preview: bool = False  # the sidebar's voice preview: VoiceStudio makes it live (slow) instead of only playing rendered lines
     delivery: str = ""  # how its beat is said (calm, curious, reveal ...), for the voices that follow it
+    around: list[str] = []  # the lines before and after it, so ElevenLabs reads it as part of them
     at: float = 0  # the line's place in the video: Qwen makes live lines in this order
     now: bool = True  # the player is waiting on it (false: a look-ahead, dropped if the player skips away)
     run: int = 0  # the player's position run (a new one on each skip): the latest run's lines go first
+
+
+def _around(lines: list[str]) -> tuple[str, str]:
+    before, after = (*lines, "", "")[:2]
+    return before, after
 
 
 @app.post("/api/tts")
@@ -1418,7 +1424,7 @@ def speak(req: Speak):
     try:
         # VoiceStudio is far too slow to speak live: only lines rendered ahead (narration.py) play
         path, timing = tts.synthesize(req.text, provider, "male" if req.gender == "male" else "female", req.voice,
-                                      delivery=req.delivery or None,
+                                      delivery=req.delivery or None, around=_around(req.around),
                                       cached_only=provider == "voicestudio" and not req.preview, at=req.at, now=req.now, run=req.run)
     except tts.NotRendered as e:
         raise HTTPException(409, str(e))
@@ -1435,6 +1441,7 @@ class Redo(BaseModel):
     gender: str = "female"
     voice: str = ""
     delivery: str = ""
+    around: list[str] = []
     caption: str = ""  # the line as shown
     words: list[str] = []  # the words that came out wrong, if they were pointed out
     lesson: str = ""
@@ -1447,7 +1454,8 @@ def redo_line(req: Redo):
         raise HTTPException(400, "That voice can't record lines again")
     try:
         path, timing = tts.redo(req.text, req.provider, "male" if req.gender == "male" else "female", req.voice,
-                                delivery=req.delivery or None, caption=req.caption, words=req.words, lesson=req.lesson)
+                                delivery=req.delivery or None, caption=req.caption, words=req.words, lesson=req.lesson,
+                                around=_around(req.around))
     except tts.TTSError as e:
         raise HTTPException(503, str(e))
     # a new file name each time, so the browser doesn't play the old take from its cache

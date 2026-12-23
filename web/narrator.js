@@ -1,6 +1,7 @@
 // Speaks narration through the chosen provider and drives karaoke-style captions.
 // Server providers (elevenlabs, kokoro, say) return an audio URL; "browser" uses speechSynthesis.
-// Any server failure falls back to the browser voice so a lesson never stalls.
+// A line that fails is tried once more, then read by a local voice (else the browser's), so a lesson never
+// stalls; the chosen voice is only given up for the session when it fails twice running.
 
 import { api, toast } from "./util.js";
 
@@ -23,8 +24,10 @@ export class Narrator {
     // VoiceStudio only plays lines rendered ahead (narration.py). Until one is, it's spoken with this
     // fast provider ("kokoro" or "browser") and asked for again next time, in case it's ready by then.
     this.fast = "browser";
+    this.failed = 0; // lines in a row the chosen voice couldn't make
     this.onMissing = () => {};
     this.timings = new Map(); // `${provider}|${voice or gender}|${text}` -> {starts, duration} from the voice
+    this.contexts = new Map(); // a line -> the lines before and after it, so ElevenLabs reads it as part of them
     this.deliveries = new Map(); // a line -> how its beat says it (calm, curious, reveal ...), for the voices that follow it
     this.rate = 1;
     this.muted = false;
@@ -47,7 +50,7 @@ export class Narrator {
   // a line still being made holds one open: 9 look-aheads held them all, so a finished line's audio
   // file (and the sound effects) waited behind them, and a line that was ready took 35 s to start.
   _ask(text, key, provider, at = 0, now = true) {
-    const send = () => api("/api/tts", { method: "POST", body: { text, provider, gender: this.gender, voice: this.voices[provider] || "", delivery: this.deliveries.get(text) || "", at, now, run: this.run } })
+    const send = () => api("/api/tts", { method: "POST", body: { text, provider, gender: this.gender, voice: this.voices[provider] || "", delivery: this.deliveries.get(text) || "", around: this.contexts.get(text) || [], at, now, run: this.run } })
       .then((r) => { if (r.timing) this.timings.set(key, r.timing); return r.url || null; });
     if (now) return send();
     return new Promise((resolve, reject) => {
@@ -113,7 +116,7 @@ export class Narrator {
   // take here, so the next speak() plays the new one.
   async redo(text, { caption = "", words = [], lesson = "" } = {}) {
     const key = this._key(text);
-    const r = await api("/api/tts/redo", { method: "POST", body: { text, provider: this.provider, gender: this.gender, voice: this.voice, delivery: this.deliveries.get(text) || "", caption, words, lesson } });
+    const r = await api("/api/tts/redo", { method: "POST", body: { text, provider: this.provider, gender: this.gender, voice: this.voice, delivery: this.deliveries.get(text) || "", around: this.contexts.get(text) || [], caption, words, lesson } });
     this.urls.set(key, Promise.resolve(r.url || null));
     if (r.timing) this.timings.set(key, r.timing); else this.timings.delete(key);
     return r;
@@ -149,17 +152,25 @@ export class Narrator {
 
     let url = null;
     if (this.provider !== "browser") {
-      try { url = await this._fetch(text); }
-      catch (e) {
-        toast(`Voice "${this.provider}" failed, using the browser voice. ${e.message}`);
-        this.provider = "browser";
-    this.gender = "female";
-    this.timings = new Map(); // `${provider}|${gender}|${text}` -> {starts, duration} from the voice
-        document.dispatchEvent(new CustomEvent("voicechange", { detail: "browser" }));
+      let key = this._key(text);
+      try {
+        url = await this._fetch(text).catch((e) => { if (!alive()) throw e; return this._fetch(text); });
+        this.failed = 0;
+      } catch (e) {
+        if (!alive()) return;
+        const from = this.provider, to = this.fast === from ? "browser" : this.fast, giveUp = ++this.failed > 1;
+        if (giveUp) {
+          this.failed = 0;
+          this.provider = to;
+          document.dispatchEvent(new CustomEvent("voicechange", { detail: to }));
+        }
+        toast(`${from === "elevenlabs" ? "ElevenLabs" : "The voice"} couldn't read ${giveUp ? "these lines" : "that line"}, so ${to === "browser" ? "the browser's voice" : "a voice on this computer"} ${giveUp ? "takes over" : "read it"}. ${e.message}`, 6000);
+        key = `${to}||${text}`;
+        if (to !== "browser") url = await this._ask(text, key, to).catch(() => null);
       }
       if (!alive()) return;
+      if (url) return this._playAudio(url, words, onWord, alive, this.timings.get(key));
     }
-    if (url) return this._playAudio(url, words, onWord, alive, this.timings.get(this._key(text)));
     if ("speechSynthesis" in window) return this._browser(text, words, onWord, alive);
     return this._timed(words, onWord, alive);
   }

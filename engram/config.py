@@ -133,7 +133,7 @@ def load() -> Settings:
         calendar_url=_env("ENGRAM_CALENDAR_URL"),
         tts=_env("ENGRAM_TTS", "auto"),
         elevenlabs_key=_env("ELEVENLABS_API_KEY"),
-        elevenlabs_model=_env("ELEVENLABS_MODEL", "eleven_multilingual_v2"),
+        elevenlabs_model=_env("ELEVENLABS_MODEL", "eleven_v4"),
         voicestudio_url=_env("VOICESTUDIO_URL", "http://127.0.0.1:3900").rstrip("/"),
         voicestudio_key=_env("VOICESTUDIO_API_KEY"),
         # tts-1 is an alias for VoiceStudio's active engine; or name one (omnivoice, voxcpm2, ...)
