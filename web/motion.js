@@ -186,6 +186,17 @@ export function compileFn(src, params = {}) {
 
 // ---------------------------------------------------------------- the engine
 
+// The slot whose value slides into slot `i` when it's set to `now`, or undefined when the value is new
+// there. Only a neighbor holding that value that is itself written later moves over, `next` (the slots
+// written later in this line) when `i` is being overwritten, `ever` (in this scene) when it's empty. A
+// neighbor nobody writes again keeps its value: in a table being filled, 0 1 then another 1, the second
+// 1 is a new answer, and sliding the first one over left its box blank.
+export function slidesFrom(values, i, now, next, ever) {
+  if (now === "") return undefined;
+  const written = values[i] === "" ? ever : next;
+  return [i - 1, i + 1].find((k) => k >= 0 && k < values.length && values[k] === now && written.has(k));
+}
+
 export class Motion extends Direction {
   constructor(host, video) {
     super();
@@ -1353,6 +1364,7 @@ export class Motion extends Direction {
     // where each is, read as the change starts (the timeline is built ahead of playback)
     const gap = () => { const a = this.pos(from.id) || { x: 0, y: 0 }, b = this.pos(to.id) || a; return { x: a.x - b.x, y: a.y - b.y }; };
     let off = { x: 0, y: 0 };
+    this._cutShort(tl, from.inner, t);
     tl.call(() => { off = gap(); }, null, t);
     tl.fromTo(to.inner, { opacity: 0, scale: k, x: () => off.x, y: () => off.y, transformOrigin: "50% 50%" },
       { opacity: 1, scale: 1, x: 0, y: 0, duration: d, ease: EASE.move, immediateRender: false }, t);
@@ -2119,10 +2131,12 @@ export class Motion extends Direction {
         const was = valueAt(i);
         // a shift (the value next door moving over, as in making room or closing a gap) slides that
         // value into this slot, so the learner watches everything move over one, never a row of flips:
-        // the neighbor holds the same value, and this slot is empty or the neighbor is written next
+        // the neighbor holds the same value and is written over afterward (slidesFrom)
         const later = (this._beat?.src?.actions || []).slice((this._beat?.ai ?? 0) + 1);
-        const from = [i - 1, i + 1].find((k) => k >= 0 && k < arr.vals.length && now !== "" && valueAt(k) === now
-          && (was === "" || later.some((x) => x.do === "set" && x.array === a.array && Number(x.i) === k)));
+        const beats = this.video?.scenes?.[this.scene]?.beats || [], bi = beats.indexOf(this._beat?.src);
+        const writes = (acts) => new Set(acts.filter((x) => x.do === "set" && x.array === a.array).map((x) => Number(x.i)));
+        const from = slidesFrom(arr.vals.map((_, k) => valueAt(k)), i, now, writes(later),
+          writes([...later, ...(bi < 0 ? [] : beats.slice(bi + 1).flatMap((b) => b.actions || []))]));
         if (from != null) {
           this._glide = from < i ? PITCH.up : PITCH.down;
           this._kind = "slide";
@@ -2459,9 +2473,21 @@ export class Motion extends Direction {
     }
   }
 
+  // What `target` was still doing at `t` ends there. An entrance outlasts an exit that starts just after
+  // it, so an equation's "= 2", replaced on the next word, came back once it had left and stayed.
+  _cutShort(tl, target, t) {
+    for (const tw of tl.getTweensOf(target)) {
+      if (tw.targets().length > 1) continue; // it moves other things too
+      const at = tw.startTime();
+      if (at >= t) tw.kill();
+      else if (at + tw.duration() > t) tw.duration(t - at);
+    }
+  }
+
   _exit(tl, o, t) {
     if (o.marks?.length) tl.to(o.marks, { opacity: 0, duration: 8 * FR, ease: "power1.in" }, t); // its payoff mark goes with it
     const target = o.type === "edge" || o.type === "arrow" ? o.g : o.inner;
+    this._cutShort(tl, target, t);
     tl.to(target, { scale: 1.06, duration: 4 * FR, ease: "power1.out", transformOrigin: "50% 50%" }, t); // anticipation
     tl.to(target, { scale: 0, opacity: 0, duration: 10 * FR, ease: EASE.exit }, t + 4 * FR);
   }
