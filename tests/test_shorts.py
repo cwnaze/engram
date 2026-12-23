@@ -124,3 +124,85 @@ def test_everything_for_youtube_bundles_the_video_and_its_shorts(tmp_path, monke
     assert "Category: Education" in upload and "Dynamic thumbnails" in upload
     export.export_youtube("vid-1", "say", "female", {})  # up-to-date renders are reused, not rendered again
     assert rendered == ["vid-1", "s-1"]
+
+
+TEASE = "So what happens when the smallest one leaves? The full lesson shows who takes its place."
+
+
+def test_a_tease_asks_a_question_and_points_at_the_full_lesson():
+    from engram.shorts import PLAN_SYSTEM, tease_fails
+    assert tease_fails(TEASE) == ""
+    assert "question" in tease_fails("The full lesson shows who takes the smallest one's place.")
+    assert "full lesson" in tease_fails("So what happens when the smallest one leaves the heap?")
+    assert "belong" in tease_fails(TEASE + " Tap the link.")
+    assert "words" in tease_fails("Why? Full lesson.")
+    assert "{TEASE}" not in PLAN_SYSTEM and '"tease"' in PLAN_SYSTEM
+
+
+def test_a_new_ending_changes_only_the_last_line(monkeypatch):
+    from engram import shorts
+    replies = iter([
+        "@ 1.9\n(calm) Not the [1]last line.\n1 focus n8",  # the wrong line: sent back
+        "@ 1.10\n(curious) So [1]what happens when the [2]smallest one leaves? The [3]full lesson shows [4]who takes its place.\n"
+        '1 focus n8\n2 focus n6\n3 add caption 480 1350 "full lesson linked below" id=cta\n4 focus n7',
+    ])
+    asked = []
+    monkeypatch.setattr(shorts.llm, "complete", lambda system, prompt, **k: asked.append(prompt) or next(replies))
+    old = short()
+    new = shorts.end_on(old, TEASE)
+    assert len(asked) == 2
+    assert new.scenes[0].beats[:-1] == old.scenes[0].beats[:-1]
+    assert new.scenes[0].beats[-1].narration == TEASE and old.scenes[0].beats[-1].narration == LINES[-1]
+
+
+def test_a_tease_has_to_be_answered_by_the_long_video(monkeypatch):
+    import pytest
+    from engram import shorts
+    from engram.schema import Lesson
+    from tests.test_video import GOOD
+    main = Lesson(id="vid", title="Heaps", summary="s", youtube=True, video=Video.model_validate(GOOD))
+    said = main.video.scenes[0].beats[0].narration
+    item = Lesson(id="s", title="Three on top", summary="d", youtube=True, short_of="vid", video=short())
+    reply = lambda answer: json.dumps({"teases": [{"short": 1, "tease": TEASE, "scene": 1, "answer": answer}]})
+    monkeypatch.setattr(shorts.llm, "complete", lambda *a, **k: reply(said))
+    assert shorts.teases(main, [item])[0]["tease"] == TEASE
+    monkeypatch.setattr(shorts.llm, "complete", lambda *a, **k: reply("words the video never says"))
+    with pytest.raises(shorts.llm.LLMError):
+        shorts.teases(main, [item])
+
+
+def test_rendering_the_shorts_leaves_the_video_and_finished_shorts_alone(tmp_path, monkeypatch):
+    import os
+
+    from engram import export
+    from engram.lessons import LessonStore
+    from engram.schema import Lesson
+    from tests.test_video import GOOD
+
+    store = LessonStore(tmp_path / "lessons")
+    monkeypatch.setattr(export, "store", store)
+    monkeypatch.setattr(export, "EXPORTS", tmp_path / "exports")
+    store.save(Lesson(id="vid", title="Heaps", summary="s", youtube=True, video=Video.model_validate(GOOD), shorts=["a", "b", "gone"]))
+    for i in ("a", "b"):
+        store.save(Lesson(id=i, title=f"Short {i}", summary="d", youtube=True, short_of="vid", video=short()))
+    rendered = []
+
+    def fake_export(lesson_id, *a, **k):
+        d = tmp_path / "exports" / lesson_id
+        d.mkdir(parents=True, exist_ok=True)
+        name = export._slug(store.get(lesson_id).title)
+        for ext in ("mp4", "srt", "txt"):
+            (d / f"{name}.{ext}").write_text(ext)
+        (d / f"{name}.voice.json").write_text(json.dumps({"mix": export._mix(), "music": True}))
+        rendered.append(lesson_id)
+
+    monkeypatch.setattr(export, "export", fake_export)
+    assert export.renders("vid") == {"shorts": {"a": "none", "b": "none"}, "zip": False}
+    fake_export("a")
+    rendered.clear()
+    assert export.export_shorts("vid", "say", "female", {}) == ["b"] and rendered == ["b"]
+    assert export.renders("vid")["shorts"] == {"a": "ready", "b": "ready"}
+    later = (tmp_path / "exports" / "a" / "short-a.mp4").stat().st_mtime + 10
+    os.utime(tmp_path / "lessons" / "a.json", (later, later))  # its ending was rewritten since
+    assert export.renders("vid")["shorts"]["a"] == "changed"
+    assert export.export_shorts("vid", "say", "female", {}) == ["a"]

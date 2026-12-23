@@ -1118,6 +1118,35 @@ def export_lesson(lesson_id: str, req: ExportReq):
     return {"job": job_id, "voice": voice}
 
 
+@app.get("/api/lessons/{lesson_id}/renders")
+def lesson_renders(lesson_id: str, music_shorts: bool | None = None):
+    """Which of a video's shorts are rendered and up to date, and whether its ZIP is."""
+    _lesson(lesson_id)
+    return exporter.renders(lesson_id, music_shorts)
+
+
+@app.post("/api/lessons/{lesson_id}/export/shorts")
+def export_shorts(lesson_id: str, req: ExportReq):
+    """Render a YouTube video's shorts that aren't rendered yet or have changed. The video is left alone."""
+    lesson = _lesson(lesson_id)
+    if not lesson.youtube or not lesson.shorts:
+        raise HTTPException(400, "This video has no shorts to render.")
+    try:
+        exporter.ffmpeg()
+        voice = exporter.pick_provider(req.voice or None)
+    except exporter.ExportError as e:
+        raise HTTPException(400, str(e)) from e
+
+    def work(job):
+        done = exporter.export_shorts(lesson_id, voice, req.gender, job, theme=req.theme, sound_effects=req.sound_effects,
+                                      voicestudio_voice=req.voicestudio_voice, music=req.music, music_shorts=req.music_shorts)
+        return {"id": lesson_id, "title": f"{lesson.title} (shorts)", "shorts": done}
+
+    job_id = _run_job(work, meta={"kind": "export", "title": f"Rendering the shorts: {lesson.title}", "note": lesson.source_note,
+                                  "lesson": lesson_id}, with_status=True)
+    return {"job": job_id, "voice": voice}
+
+
 @app.post("/api/lessons/{lesson_id}/export/everything")
 def export_everything(lesson_id: str, req: ExportReq):
     """A YouTube video and its shorts, ready to upload: every MP4, thumbnail, caption file and

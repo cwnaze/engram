@@ -13,6 +13,7 @@
     ./engram.sh lesson upgrade [<lesson-id> ...] [--overwrite]   add scene checks + narration cues
     ./engram.sh lesson export <lesson-id> [--voice voicestudio] [--gender female|male]
                                                  the video as an MP4 for YouTube (+ .srt, chapters)
+    ./engram.sh lesson endings <id> ...    give a video's shorts (or one short) a last line that opens a question the full lesson answers
 """
 
 from __future__ import annotations
@@ -113,6 +114,8 @@ def main(argv: list[str] | None = None) -> None:
     lv.add_argument("--resume", action="store_true", help="keep repairing the last saved storyboard instead of starting over")
     lx = le.add_parser("export", help="render a lesson's video to an MP4 for YouTube, with captions and chapters")
     lx.add_argument("lesson"); lx.add_argument("--voice", default=None); lx.add_argument("--gender", default="female", choices=["female", "male"])
+    le_ = le.add_parser("endings", help="rewrite only the last line of a video's shorts, so it opens a question the full lesson answers")
+    le_.add_argument("ids", nargs="+")
     ln = le.add_parser("narrate", help="render lessons' narration ahead in a Qwen3-TTS voice, several lines at a time")
     ln.add_argument("lessons", nargs="*", help="lesson ids"); ln.add_argument("--plan", default="", help="every lesson of this plan")
     ln.add_argument("--voice", default="", help="a Qwen3-TTS voice id: ryan, aiden, ... or clone:<name>")
@@ -286,6 +289,19 @@ def main(argv: list[str] | None = None) -> None:
             for i in drawn:
                 pictures.save([*found, *exams][i])
             return _out({"pictures": {(ids[i] if i < len(ids) else exams[i - len(ids)].id): n for i, n in drawn.items()}})
+
+        if args.cmd == "lesson" and args.action == "endings":
+            from .lessons import store
+            from .shorts import new_endings
+
+            for i in args.ids:
+                item = store.get(i)
+                video = store.get(item.short_of) if item and item.short_of else item
+                if not video or not video.video or not video.shorts:
+                    raise ValueError(f"{i} isn't a video with shorts, or one of its shorts")
+                made = new_endings(video, log=lambda m: print(m, file=sys.stderr, flush=True), only=i if item is not video else "")
+                print(json.dumps({"video": video.id, "shorts": made}, ensure_ascii=False))
+            return 0
 
         if args.cmd == "lesson" and args.action == "export":
             from . import export as exporter

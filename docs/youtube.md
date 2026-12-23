@@ -20,6 +20,10 @@ whole video or one scene), **Files and YouTube** (the rendered file, captions, i
 **Cancel**, on anything being made here or in the sidebar, stops it right away, even while the model is writing;
 the video and the render you had stay as they were. Publishing can't be cancelled once it has started.
 
+Under the player, the video, its shorts and the ZIP each have their own row, saying whether it's rendered and up to
+date. **Render the video** makes only the video. **Render the shorts** makes only the shorts that aren't rendered or
+have changed. **Make the ZIP** renders whatever is missing, then packs it all with thumbnails, captions and descriptions.
+
 ## Thumbnails
 
 Each thumbnail is drawn on its own (`engram/covers.py`, `web/thumb.js`) rather than taken from a frame: one idea, a
@@ -51,6 +55,11 @@ running then. Each upload takes the next free slot on the **posting schedule** (
 of the week and times, one set for videos and one for shorts. The default is videos on Sundays at 10:00 and
 one short a day Monday to Saturday at noon. A video's shorts always go after the video, and each short's
 description links to it. A short's page publishes just that short.
+
+Each short answers its own question, then its last line opens a new one that the full lesson answers, so a viewer
+has a reason to follow the link. Set the video as each short's **Related video** in YouTube Studio. For shorts made
+before this, `./engram.sh lesson endings <video-id>` rewrites only that last line and its picture; the lines before
+it, and their recorded voice, stay as they were. Render a short again after changing it.
 
 Every upload is marked as made with AI (`containsSyntheticMedia`), because
 [YouTube asks for that](https://blog.youtube/news-and-events/disclosing-ai-generated-content/) when a person's voice

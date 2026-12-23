@@ -812,6 +812,38 @@ def export_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, th
     return archive
 
 
+def renders(lesson_id: str, music_shorts: bool | None = None) -> dict:
+    """Which of a video's shorts have an up-to-date MP4 ("ready"), an old one ("changed") or none
+    ("none"), and whether its ZIP holds today's renders of everything."""
+    main = store.get(lesson_id)
+    if main is None:
+        raise ExportError("That lesson isn't here.")
+    shorts, newest = {}, 0.0
+    for item in [main, *(s for s in (store.get(i) for i in main.shorts) if s and s.video)]:
+        mp4 = EXPORTS / item.id / f"{_slug(item.title)}.mp4"
+        there = mp4.is_file()
+        newest = max(newest, mp4.stat().st_mtime if there else float("inf"), store._path(item.id).stat().st_mtime)
+        if item is not main:
+            shorts[item.id] = "none" if not there else "ready" if _fresh_render(item, music_on(True, None, music_shorts)) else "changed"
+    archive = bundle_path(main)
+    return {"shorts": shorts, "zip": archive.is_file() and archive.stat().st_mtime >= newest and all(s == "ready" for s in shorts.values())}
+
+
+def export_shorts(lesson_id: str, voice: str | None, gender: str, job: dict, theme: str = "atlas", sound_effects: bool = True,
+                  voicestudio_voice: str = "", music: bool | None = None, music_shorts: bool | None = None) -> list[str]:
+    """Render a video's shorts that have no up-to-date MP4, and nothing else. Returns their ids."""
+    main = store.get(lesson_id)
+    states = renders(lesson_id, music_shorts)["shorts"]
+    todo = [store.get(i) for i in main.shorts if states.get(i, "ready") != "ready"]
+    for index, item in enumerate(todo):
+        label = f"Short {index + 1} of {len(todo)}"
+        job.update(pct=round(100 * index / len(todo)), stage=label)
+        export(item.id, voice, gender, theme=theme, sound_effects=sound_effects, voicestudio_voice=voicestudio_voice, music=music,
+               music_shorts=music_shorts, log=lambda msg, label=label: job.update(stage=f"{label} · {msg}"),
+               progress=lambda pct, index=index: job.update(pct=round((index * 100 + pct) / len(todo))))
+    return [s.id for s in todo]
+
+
 def publish_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, theme: str = "atlas",
                     sound_effects: bool = True, voicestudio_voice: str = "", music: bool | None = None, music_shorts: bool | None = None) -> list[dict]:
     """Render a YouTube video and its shorts that aren't posted yet (or one short, from its own page),

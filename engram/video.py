@@ -1213,9 +1213,10 @@ def _server_url(token: str) -> tuple[str, object | None]:
 
 
 
-def render(video: Video, title: str, out: Path, only: set[int] | None = None) -> dict:
+def render(video: Video, title: str, out: Path, only: set[int] | None = None, since: int = 0) -> dict:
     """Draw every moment the picture comes to rest and measure it. `only` keeps to those scenes (0-based),
-    after a repair that left the others alone."""
+    after a repair that left the others alone; `since` to the beats from that one on (0-based, in each
+    scene), when nothing before it changed."""
     from PIL import Image, ImageChops, ImageDraw, ImageStat
     from playwright.sync_api import sync_playwright
 
@@ -1239,7 +1240,7 @@ def render(video: Video, title: str, out: Path, only: set[int] | None = None) ->
                 raise llm.LLMError(f"the film page failed: {err[:300]}")
             info = page.evaluate("({duration: __film.duration, beats: __film.beats, events: __film.events, texts: __film.texts})")
             frames = []
-            for t in _rest_times([b for b in info["beats"] if only is None or b["scene"] in only]):
+            for t in _rest_times([b for b in info["beats"] if (only is None or b["scene"] in only) and b["beat"] >= since]):
                 llm.check_stop()
                 try:  # the measurements are advisory: a frame that hangs is skipped, not a failed render
                     page.evaluate(f"__film.seek({t})")

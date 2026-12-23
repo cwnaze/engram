@@ -2,15 +2,16 @@
 
 Each short teaches one sharp idea from the video's topic, written fresh for a phone feed (not a
 clip of the long video): 30-45 seconds, a hook in the first two seconds, something new on screen
-every second or two, one payoff, and a last line that loops back into the first. What the rules
-lean on (practitioner guidance; YouTube publishes no thresholds):
+every second or two, one payoff, and a last line that opens a new question the full lesson answers.
+What the rules lean on (practitioner guidance; YouTube publishes no thresholds):
 - most viewers who leave a short leave in its first ~3 seconds, so the opening line and first
   frame carry it; no intro, title card or greeting
 - an open question held until the payoff is what keeps people watching (a curiosity loop), and a
   payoff saved for the very end makes them sit through setup, so it lands around 60-85%
-- a seamless loop invites replays
 - the Shorts feed and long videos are ranked separately: what carries viewers to the long video is
-  the short's Related Video link, so the short says nothing about it out loud (a caption points)
+  the short's Related Video link, and a short that wraps everything up gives no reason to tap it. So
+  the short answers its own question in full, then its last line (the tease) opens the next one, which
+  the long video really does answer, and says where; a caption points at the link
 
 Each short is its own YouTube-only lesson (`short_of` the video it promotes), so preview, revise
 and export work on it the same way as on the video.
@@ -44,6 +45,18 @@ ANGLES = {
     "versus": "two things people mix up, side by side, and the one difference",
 }
 
+TEASE = """\
+It opens one new question that this short leaves unanswered and the long video answers outright, then
+  says the full lesson has it. 10-20 words, one or two sentences, said the way a friend would.
+  - The question grows out of what the viewer just saw: the next thing they'd wonder, the case where it
+    breaks, or what it costs. Name the actual thing ("So what happens when two names land on the same
+    slot? The full lesson shows the fix."), never "want to know more?" or "there's a twist".
+  - The short's own answer stays whole. Never hint that it was wrong or incomplete, or that part of it was held back.
+  - Only promise what the long video's narration really says, and don't give its answer away.
+  - Use only words the short has already explained, or everyday ones.
+  - Word each short's differently: vary the question and how "the full lesson" comes in. No "click", "tap",
+    "link", "subscribe", "like" or "follow"."""
+
 PLAN_SYSTEM = f"""\
 You plan {COUNT} YouTube Shorts (vertical, 30-45 seconds) that promote a long lesson video by teaching
 one sharp idea each from the same topic. They are not clips of the long video: each is written
@@ -63,14 +76,13 @@ For each short:
 - idea: what it teaches, one sentence
 - picture: the one visual that carries it, and how it moves
 - payoff: the moment the answer lands on screen
-- loop: the last spoken line, written so it flows straight back into the hook when the short
-  replays ("...which is exactly why" -> hook)
+- tease: the last spoken line. {TEASE}
 - scene: the scene of the long video that covers this idea (1-based), for the viewer who wants more
 - description: one or two plain sentences for the upload
 Reply with one JSON object and nothing else:
 {"shorts": [{"angle": str, "title": str, "hook": str, "idea": str, "picture": str, "payoff": str,
-             "loop": str, "scene": int, "description": str}]}
-Use American English."""
+             "tease": str, "scene": int, "description": str}]}
+Use American English.""".replace("{TEASE}", TEASE)
 
 FRAME = f"""\
 THE PICTURE
@@ -90,11 +102,11 @@ A SHORT, 30-45 seconds: 85-120 spoken words in 8-14 lines of 4-14 words. Exactly
 carried by one picture that changes.
 - Line 1 is the plan's hook (at most 10 words), and the picture moves on its first word. No greeting, no
   "in this video". It opens a question; hold the answer until the payoff.
-- One payoff, 60-85% of the way through. After it, at most two lines: what it means, then the loop line,
-  which flows straight back into the hook when the short replays.
+- One payoff, 60-85% of the way through. After it, at most two lines: what it means, then the plan's tease,
+  word for word, as the last line. The picture shows the thing the tease asks about, on the word that names it.
 - mistake and puzzle: show the tempting wrong answer working before you break it.
 - The last line also adds one caption pointing at the full lesson ("full lesson linked below"), at most 6
-  words, low in the frame. The voice never mentions it. No "subscribe", "like" or "follow".
+  words, low in the frame. No "subscribe", "like" or "follow".
 - Easy on one watch: one idea per line, plain words, name each picture as it appears, one comparison at most.
 - It stands alone: never mention a course, school, teacher, exam or grade."""
 
@@ -122,6 +134,20 @@ palette: c1=what it stands for
 - Every line has a cue on its first or second word. Actions go right under their line, starting with their
   cue's number. Text with spaces or symbols goes in "quotes".
 - set: table, space, field, city or stage. delivery: hook, calm, curious, warm, reveal, wry, grave."""
+
+TEASER = f"""\
+You write the last spoken line of finished YouTube Shorts that promote a long lesson video. Each short
+teaches one idea and answers its own question. You replace only its final line, so a viewer who liked it
+has an honest reason to watch the full lesson. You get the long video's narration by scene, then each
+short's narration with its old last line marked.
+For each short:
+- tease: the new last line. {TEASE}
+  It follows straight on from the line before it, and no two shorts of a set ask the same thing.
+- scene: the scene of the long video that answers it (1-based)
+- answer: the words of that scene that answer it, copied exactly
+Reply with one JSON object and nothing else, one entry per short in the order given:
+{{"teases": [{{"short": int, "tease": str, "scene": int, "answer": str}}]}}
+Use American English."""
 
 FIXER = direct.FIXER.replace(_TEACH, _TEACH + "\n\n" + SHORT + "\n\n" + FRAME)
 
@@ -192,11 +218,169 @@ def _at_index(phrase: str, narration: str) -> int:
     return -1
 
 
+def _narrated(video_lesson: Lesson) -> str:
+    """The long video's scenes with their narration: a tease may only promise what's really in it."""
+    return "\n".join(f"{i}. {sc.heading}: " + " ".join(b.narration for b in sc.beats)
+                     + (f" (checks: {sc.check.question})" if sc.check else "")
+                     for i, sc in enumerate(video_lesson.video.scenes, 1))
+
+
+def _same(a: str, b: str) -> bool:
+    norm = lambda s: re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+    return norm(a) == norm(b)
+
+
+def tease_fails(tease: str) -> str:
+    """What's wrong with a tease, or ""."""
+    n = len(tease.split())
+    if not 8 <= n <= 24:
+        return f"it's {n} words; write 10-20"
+    if "full lesson" not in tease.lower():
+        return "it doesn't say the full lesson has the answer"
+    if "?" not in tease:
+        return "it asks no question"
+    if m := re.search(r"\b(subscribe|follow|click|tap|link|want to know more|twist)\b", tease, re.I):
+        return f"{m.group(0)!r} doesn't belong in it"
+    return ""
+
+
+def teases(video_lesson: Lesson, items: list[Lesson], asked: list[str] = []) -> list[dict]:
+    """A new last line for each finished short of a video, each checked against the scene that answers it.
+    `asked` is what the set's other shorts already ask."""
+    said = "\n\n".join(f"Short {n}: {s.title}\n" + "\n".join(b.narration for b in s.video.scenes[0].beats[:-1])
+                       + f"\nOLD LAST LINE: {s.video.scenes[0].beats[-1].narration}" for n, s in enumerate(items, 1))
+    scenes = video_lesson.video.scenes
+
+    def usable(data):
+        got = {int(t["short"]): t for t in (data.get("teases") or []) if isinstance(t, dict) and str(t.get("short", "")).isdigit()}
+        wrong = [f"short {n}: no tease" for n in range(1, len(items) + 1) if n not in got]
+        for n, t in sorted(got.items()):
+            if bad := tease_fails(str(t.get("tease") or "")):
+                wrong.append(f"short {n}: {bad}")
+            where = int(t.get("scene") or 0)
+            text = " ".join(b.narration for b in scenes[where - 1].beats) if 1 <= where <= len(scenes) else ""
+            if _at_index(str(t.get("answer") or ""), text) < 0:
+                wrong.append(f"short {n}: \"answer\" isn't copied word for word from scene {where}")
+        if wrong:
+            raise ValueError("; ".join(wrong))
+        return {"teases": [got[n] for n in range(1, len(items) + 1)]}
+
+    prompt = f"The long video: {video_lesson.title}\n{_narrated(video_lesson)}\n\n{said}\n\n"
+    if asked:
+        prompt += "The set's other shorts already end like this; ask something else:\n" + "\n".join(f"- {a}" for a in asked) + "\n\n"
+    prompt += f"Write the {len(items)} last line{'s' if len(items) != 1 else ''}."
+    return _ask_json(TEASER, prompt, effort="medium", tier="bulk", step="script", check=usable)["teases"]
+
+
+def end_on(video: Video, tease: str, wrong: list[str] = []) -> Video:
+    """The short with `tease` as its last line and a picture for it. Every line before it, words and
+    pictures, stays exactly as it was. `wrong` is what the last try's picture got wrong, measured."""
+    sc = video.scenes[0]
+    n = len(sc.beats)
+    ask = (f"palette: {', '.join(f'{k}={v}' for k, v in video.palette.items())}\n\n{script.write_scene(sc, 1)}\n\n"
+           f"Replace line 1.{n}, the last one, and nothing else. Its new words, exactly: {tease}\n"
+           "Its actions show the thing the question asks about: use what's already on screen by its id, bring out or "
+           "change the part the question names on the word that names it, and clear anything in the way. Keep the "
+           "result the short just showed in view unless the question needs its place. Nothing new may touch or cover "
+           "anything on screen or its label: work out where things are by now (moves included) and leave 48px around "
+           "each, or exit what's in the way first. The caption pointing at the full lesson comes in on the words "
+           "\"full lesson\", in clear space below everything else, at x 480 and y 1300-1390."
+           + ("\n\nLine 1." + str(n) + " as you see it is the last try. Drawn, it had these problems; fix them:\n"
+              + "\n".join(f"- {w}" for w in wrong[:8]) if wrong else "")
+           + f"\nReply with only @ 1.{n}.")
+
+    def read(text: str) -> Video:
+        got, _ = script.parse_fix(text)
+        new = got.get((1, n)) or []
+        if set(got) != {(1, n)} or len(new) != 1:
+            raise ValueError(f"reply with @ 1.{n} only, as one line")
+        if not _same(new[0].narration, tease):
+            raise ValueError(f"the line's words must be exactly: {tease}")
+        new[0].teach, new[0].predict = sc.beats[-1].teach or sc.heading, None
+        out = video.model_copy(deep=True)
+        out.scenes[0].beats[-1] = new[0]
+        worse = [f for f in _real(out) if f not in _real(video)]
+        if worse:
+            raise ValueError("; ".join(worse[:6]))
+        return out
+
+    return _ask_script(FIXER, ask, read, step="script")
+
+
+def _real(video: Video) -> list[str]:
+    from .video import static_check
+
+    return [f for f in static_check(video) if not f.startswith(MINOR)]
+
+
+TRIES = 3  # pictures drawn for an ending before the short keeps the one it had
+
+
+def _drawn_wrong(video: Video, film: dict) -> list[str]:
+    """What's wrong with the last line's picture as drawn: overlaps, cut-off or unreadable text."""
+    from .video import layout_check
+
+    last = f"Scene 1 beat {len(video.scenes[0].beats)} "
+    return [f for f in layout_check(film) if f.startswith(last)]
+
+
+def new_endings(video_lesson: Lesson, log=lambda m: None, only: str = "") -> list[dict]:
+    """Give every finished short of a video (or the one named by `only`) a last line that opens a question the full lesson answers.
+    Nothing before it changes, so the voice already recorded for those lines is reused. A short that
+    can't be done is logged and stays as it was."""
+    from .video import FILM, render
+
+    items = [s for s in (store.get(i) for i in video_lesson.shorts) if s and s.video]
+    asked = [s.video.scenes[0].beats[-1].narration for s in items if only and s.id != only]
+    items = [s for s in items if not only or s.id == only]
+    if not items:
+        return []
+    log(f"Writing {len(items)} last line{'s' if len(items) != 1 else ''}")
+    lines = teases(video_lesson, items, asked)
+
+    def one(n: int, short: Lesson, t: dict) -> dict | None:
+        log(f"Short {n} of {len(items)}: {t['tease']}")
+        try:
+            video, wrong = short.video, []
+            for _ in range(TRIES):
+                try:
+                    video = end_on(video, str(t["tease"]), wrong)
+                except llm.LimitError:
+                    raise
+                except llm.LLMError as e:  # actions the engine can't run: say which, and try again
+                    wrong = [str(e)]
+                    continue
+                film = render(video, short.title, FILM / short.id / "film", since=len(video.scenes[0].beats) - 1)
+                wrong = _drawn_wrong(video, film)
+                if not wrong:
+                    break
+                log(f"Short {n} of {len(items)}: drawing the ending again ({wrong[0][:140]})")
+            if wrong:
+                raise llm.LLMError(f"the ending still draws badly after {TRIES} tries: {wrong[0]}")
+        except (llm.LimitError, Stopped):
+            raise
+        except Exception as e:  # one that can't be done never costs the others
+            record_error(e, f"A new ending for short {n}", lesson=short.id, title=short.title)
+            log(f"Short {n} of {len(items)} failed ({str(e)[:200]}); it stays as it was")
+            return None
+        fresh = store.get(short.id) or short
+        fresh.video = video
+        store.save(fresh)
+        return {"id": short.id, "title": short.title, "old": short.video.scenes[0].beats[-1].narration,
+                "new": video.scenes[0].beats[-1].narration, "scene": t["scene"], "answer": t["answer"],
+                "duration": film["duration"], "sheets": film["sheets"]}
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=3) as pool:  # each one draws in its own browser
+        futures = [pool.submit(llm.carry(one), n, short, t) for n, (short, t) in enumerate(zip(items, lines), 1)]
+        return [d for d in (f.result() for f in futures) if d]
+
+
 def plan(video_lesson: Lesson, body: str) -> list[dict]:
     """Six angles on the video's topic, one idea each."""
-    scenes = "\n".join(f"{i}. {sc.heading}" + (f" (checks: {sc.check.question})" if sc.check else "")
-                       for i, sc in enumerate(video_lesson.video.scenes, 1))
-    prompt = (f"The long video: {video_lesson.title}\nIts goal: {video_lesson.summary}\nIts scenes:\n{scenes}\n\n"
+    scenes = _narrated(video_lesson)
+    prompt = (f"The long video: {video_lesson.title}\nIts goal: {video_lesson.summary}\nIts scenes, with what each one says:\n{scenes}\n\n"
               f"<note>\n{body[:6000]}\n</note>\n\nPlan the {COUNT} shorts.")
     def usable(data):
         got = [s for s in (data.get("shorts") or []) if isinstance(s, dict) and s.get("title") and s.get("hook")] \
@@ -222,7 +406,16 @@ def storyboard(spec: dict, video_lesson: Lesson, body: str) -> Video:
         sc.kind, sc.check, sc.part = "short", None, 0
         return video
 
-    return _ask_script(WRITER, prompt, read, step="script")
+    video = _ask_script(WRITER, prompt, read, step="script")
+    tease = str(spec.get("tease") or "")
+    if tease_fails(tease) or _same(video.scenes[0].beats[-1].narration, tease):
+        return video
+    try:  # the writer drifted from the planned ending: write that one line again
+        return end_on(video, tease)
+    except llm.LimitError:
+        raise
+    except llm.LLMError:
+        return video
 
 
 def make(video_lesson: Lesson, body: str, note_name: str, log=lambda m: None) -> list[Lesson]:
