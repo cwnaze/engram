@@ -147,6 +147,19 @@ export class Direction {
     return next;
   }
 
+  // A row of blocks put down where something solid stands by one of its ends: that steps to the row's side
+  // (the coin the row was about stayed there, stuck through the first block).
+  _stepAside(tl, spec, t) {
+    if (spec.type !== "blocks" || spec.on != null || spec.up != null) return;
+    const n = (spec.values || []).length || 1, cell = num(spec.cell, 124), w = n * cell + (n - 1) * num(spec.gap, cell < 60 ? 2 : 14), c = this.toWorld(spec.x, spec.y);
+    for (const o of [...this.objs.values()]) {
+      if (o.type !== "prop" || o.scene !== this.scene || o.removed || o.away || !o.g || o.up3) continue;
+      const p = o.home || this.pos(o.id), dx = p.x - c.x, side = Math.sign(dx), x = num(spec.x, 0) + side * (w / 2 + o.w / 2 + 40);
+      if (Math.abs(dx) < w * 0.25 || Math.abs(dx) > (w + o.w) / 2 - 20 || Math.abs(p.y - c.y) > (cell + o.w * 0.5) / 2 || x < 0 || x > this.frame.w) continue;
+      this.direct(tl, { do: "move", id: o.id, x, y: num(spec.y, 0) + p.y - c.y }, t);
+    }
+  }
+
   // How far over the camera is leaning, counting a shot this beat has asked for but not framed yet.
   _tilt() { if (this._goingFlat) return 0; const next = this._shots?.at(-1)?.[0]; return next ? num(next.tilt, (VIEWS[next.view] || VIEWS.table).tilt) : this.aim?.tilt || 0; }
 
@@ -161,7 +174,7 @@ export class Direction {
     const { w: W, h: H } = this.frame;
     this.up = (this.up || []).filter((o) => !o.removed && o.scene === this.scene);
     // (what's too wide for one side stands in the middle, over everything: "500,000,000,000" ran across the phone beside it)
-    const tall = H > W, side = (o) => { const x = num(o.spec.x, W / 2); return tall || (o.w || 0) > W * 0.36 ? 0 : x < W * 0.4 ? -1 : x > W * 0.6 ? 1 : 0; };
+    const tall = H > W, side = (o) => { const x = num(o.spec.x, W / 2); return tall || (o.w || 0) > W * 0.3 ? 0 : x < W * 0.4 ? -1 : x > W * 0.6 ? 1 : 0; };
     for (const o of made) {
       if (!["text", "caption", "title", "counter", "math"].includes(o.type) || o.spec?.on != null || (!low && on.includes(o.id))) continue;
       // the first gap down from the top that it fits in (counted as if they were packed, it landed on one that
@@ -188,7 +201,9 @@ export class Direction {
     o.count = { v: num(spec.from, 0) }; o.to = num(spec.to ?? spec.value, 0);
     o.text = this._free(this._label(o.inner, this._format(o, o.to), size, `var(--m-${this.c4Name(spec.color) || "ink"})`, 750, "var(--m-display)"));
     o.text.classList.add("m-tabular"); // (set on its style, the font wouldn't survive being copied into a still)
-    o.w = this._textWidth(this._format(o, o.to), size, 750, "var(--m-display)") + 20; o.h = size * 1.15;
+    // as wide as it will get: "8" placed at the side counted up to 1,073,741,824 and ran out of the frame
+    const ahead = (this.video?.scenes?.[this.scene]?.beats || []).flatMap((b) => b.actions || []).filter((x) => x.do === "count" && x.id === spec.id).map((x) => num(x.to, 0));
+    o.w = Math.max(...[o.to, ...ahead].map((v) => this._textWidth(this._format(o, v), size, 750, "var(--m-display)"))) + 20; o.h = size * 1.15;
     if (spec.label) { const t = this._label(o.inner, spec.label, 44, "var(--m-muted)", 600); t.setAttribute("y", size * 0.44 + 40); o.h += 60; o.sub = t; }
     o.say = () => { o.text.textContent = this._format(o, o.count.v); };
     return [o];
@@ -421,7 +436,9 @@ export class Direction {
     // (and looking further up counts as moving: columns growing where low blocks had been lost their tops)
     const moved = Math.max(H > W ? Math.max(Math.abs(to.x - f.x) * 5, Math.abs(to.y - f.y) * 1.6) * f.s : Math.hypot(to.x - f.x, to.y - f.y) * f.s, tilted ? Math.abs((to.h || 0) - (f.h || 0)) * f.s : 0);
     const low = H > W && !tilted && H / 2 + (b.y1 - f.y) * f.s > TALL.bottom + 12; // down into a short's captions
-    if (!out && !low && Math.abs(Math.log(to.s / f.s)) < 0.13 && moved < 130) return;
+    // (words that went up over the picture want their room however little that is: balls stood in "routes, 30 stations")
+    const under = wordy && tilted && this._wordRoom() > 0;
+    if (!out && !low && !under && Math.abs(Math.log(to.s / f.s)) < 0.13 && moved < 130) return;
     this.framed = to; if (tilted) this.aim = to;
     // the moves already on their way go there instead (a second one would play under them, and they'd end last)
     if (more && shot && !tilted) { this.aim = to; for (const m of this._moves) Object.assign(m.vars, to); this._dove = null; return; }

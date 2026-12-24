@@ -925,6 +925,15 @@ export class Motion extends Direction {
         this._trackLabel(group, 1);
         o.w = total + 30; o.h = size * 1.3;
         o.font = [size, spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)"];
+        // a row's name wider than the room left for it stands clear of its boxes ("+ telescope" ran into the first one)
+        if (W > H && spec.on == null && total > 0 && !/#\d+$/.test(o.id)) {
+          const rows = [...this.objs.values()].filter((q) => q.type === "array" && !q.removed && q.scene === this.scene && q.c && Math.abs((this.objs.get(q.slots[0])?.home || q.c).y - p.y) < q.h / 2);
+          for (const q of rows) {
+            const h = this._union(q.slots.map((id) => this.objs.get(id)).filter(Boolean)); if (!h) continue;
+            const half = total / 2 + 26, over = p.x < h.x0 ? h.x0 - half - p.x : p.x > h.x1 ? h.x1 + half - p.x : 0;
+            if (p.x < h.x0 ? over < 0 : over > 0) { p.x += over; gsap.set(o.g, { x: p.x }); }
+          }
+        }
         // words placed to hang off the side of a wide frame go in the middle, or just inside when something's there
         // (the camera went over to fit them in, and the rest of the picture sat off to one side)
         if (W > H && spec.on == null && total > 0 && !/#\d+$/.test(o.id)) {
@@ -2090,6 +2099,7 @@ export class Motion extends Direction {
         const t0 = t;
         if (!this.stage.ok) t = this._extendRow(tl, specs, t); // (the camera keeps a growing row balanced)
         const extended = t !== t0;
+        for (const s of specs) this._stepAside(tl, s, t);
         const made = specs.flatMap((s) => this.create(s));
         this._standUp(tl, made, t, a);
         // a picture brings its own sound (a clock ticks, a coin drops): "icon:<name>" (sfx.py ICON_SOUNDS)
