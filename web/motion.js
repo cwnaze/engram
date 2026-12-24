@@ -2223,6 +2223,17 @@ export class Motion extends Direction {
           this._trackLabel(o.text, 0);
         }
         if (a.label != null && o.text) this._squashLabel(tl, o.text, String(a.label), t);
+        // a number standing beside the picture that becomes words ("15" to "under 2n") keeps to its side:
+        // at the number's size they ran back over the picture and out to the frame's edge
+        if (a.label != null && o.type === "counter" && o.hud && o.side) {
+          const { w: W } = this.frame, px = { S: 58, M: 96, L: 150, XL: 220 }[o.spec.size] || 150, w = this._textWidth(String(a.label), px, 750, "var(--m-display)"), room = W * 0.18;
+          if (w > room) {
+            const k = Math.max(0.36, room / w), cx = o.side < 0 ? W * 0.05 + (w * k) / 2 : W * 0.95 - (w * k) / 2;
+            tl.set(o.text, { fontSize: Math.round(px * k) }, t + FLIP.fold);
+            tl.to(o.g, { x: cx, duration: DUR.small, ease: EASE.move }, t);
+            o.w = w * k + 20; o.home = { ...o.home, x: cx };
+          }
+        }
         // an icon turning into another (a lock opening, a clock becoming an hourglass) flips over
         // like a split-flap card, and brings the new picture's sound
         if (a.icon != null && o.type === "icon") {
