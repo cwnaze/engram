@@ -728,7 +728,10 @@ export class Stage3D {
       if (th.tags && !th.tagEls) th.tagEls = th.tags.map(([text]) => this.m.hudLabel(text, o));
       th.tagEls?.forEach((el, i) => tags.push([el, new T.Vector3(...th.tags[i][1]), [0, 0]]));
       for (const [el, at, [dx, dy]] of tags) {
-        const vis = th.group.visible, p = vis && this.project(at.multiplyScalar(th.group.scale.x || 1).add(new T.Vector3(th.group.position.x, th.group.position.y - (th.anchor ? 0 : th.k.lift / U), th.group.position.z)), pose, fit);
+        const put = (v) => this.project(v.multiplyScalar(th.group.scale.x || 1).add(new T.Vector3(th.group.position.x, th.group.position.y - (th.anchor ? 0 : th.k.lift / U), th.group.position.z)), pose, fit);
+        const top = el === o.name3 && !th.anchor && !th.lies?.e && o.high && (this.m.cam.tilt || 0) < 40 ? at.clone().setY((o.high / U) * (th.k.rise ?? 1)) : null;
+        const vis = th.group.visible, p = vis && put(at);
+        if (p && top) { const q = put(top); if (q) p.y = Math.max(p.y, q.y); } // from overhead a tall thing's top hangs over its foot: its name goes below both
         if (!p) { el.style.visibility = "hidden"; continue; }
         el.style.visibility = ""; el.setAttribute("transform", `translate(${p.x + dx},${p.y + dy})`);
         el.style.opacity = String((Number(gsap.getProperty(o.g, "opacity")) || 0) * (th.k.name ?? 1) * clamp((th.group.scale.x - 0.5) * 2));

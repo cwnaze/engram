@@ -160,7 +160,8 @@ export class Direction {
     if (!low && !leans) return;
     const { w: W, h: H } = this.frame;
     this.up = (this.up || []).filter((o) => !o.removed && o.scene === this.scene);
-    const tall = H > W, side = (o) => { const x = num(o.spec.x, W / 2); return tall ? 0 : x < W * 0.4 ? -1 : x > W * 0.6 ? 1 : 0; };
+    // (what's too wide for one side stands in the middle, over everything: "500,000,000,000" ran across the phone beside it)
+    const tall = H > W, side = (o) => { const x = num(o.spec.x, W / 2); return tall || (o.w || 0) > W * 0.36 ? 0 : x < W * 0.4 ? -1 : x > W * 0.6 ? 1 : 0; };
     for (const o of made) {
       if (!["text", "caption", "title", "counter", "math"].includes(o.type) || o.spec?.on != null || (!low && on.includes(o.id))) continue;
       const y = H * (H > W ? 0.13 : 0.11) + (o.h || 80) / 2 + this.up.filter((x) => x.side === side(o)).reduce((s, x) => s + (x.h || 80) + 26, 0);
@@ -414,7 +415,8 @@ export class Direction {
     const f = this.framed || (tilted ? this.aim : { ...FLAT, s: 1, ...this._mid() });
     const out = !tilted && [[b.x0, f.x - W / 2 / f.s], [b.y0, f.y - H / 2 / f.s]].some(([v, e]) => v < e + 40) || !tilted && [[b.x1, f.x + W / 2 / f.s], [b.y1, f.y + H / 2 / f.s]].some(([v, e]) => v > e - 40);
     // (off to one side shows sooner than off in height, and in a narrow frame sooner still)
-    const moved = H > W ? Math.max(Math.abs(to.x - f.x) * 5, Math.abs(to.y - f.y) * 1.6) * f.s : Math.hypot(to.x - f.x, to.y - f.y) * f.s;
+    // (and looking further up counts as moving: columns growing where low blocks had been lost their tops)
+    const moved = Math.max(H > W ? Math.max(Math.abs(to.x - f.x) * 5, Math.abs(to.y - f.y) * 1.6) * f.s : Math.hypot(to.x - f.x, to.y - f.y) * f.s, tilted ? Math.abs((to.h || 0) - (f.h || 0)) * f.s : 0);
     const low = H > W && !tilted && H / 2 + (b.y1 - f.y) * f.s > TALL.bottom + 12; // down into a short's captions
     if (!out && !low && Math.abs(Math.log(to.s / f.s)) < 0.13 && moved < 130) return;
     this.framed = to; if (tilted) this.aim = to;

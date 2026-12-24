@@ -990,7 +990,14 @@ export class Motion extends Direction {
           o.slots.push(slots[i].id); o.vals.push(val.id);
           made.push(slots[i], val);
         });
-        o.valuePx = valuePx;
+        o.valuePx = valuePx; o.born = this._beat;
+        // rows stacked close make a grid: only the bottom one keeps its index numbers (six rows of them
+        // had no room between the rows, and were pushed all over the picture)
+        if (spec.indices !== false) for (const q of this.objs.values()) {
+          if (q === o || q.type !== "array" || q.removed || q.born !== this._beat || q.scene !== this.scene || q.slots.length !== n || Math.abs(q.c.x - p.x) > 30 || !(p.y > q.c.y) || p.y - q.c.y - (q.h + high) / 2 > 100) continue;
+          q.spec.indices = false;
+          for (const id of q.slots) { const b = this.objs.get(id), l = b?.tagEl && this.labels.findIndex((x) => x.content === b.tagEl); if (!b?.tagEl) continue; if (l >= 0) { this.labels[l].layer.remove(); this.labels.splice(l, 1); } b.tagEl.remove(); b.tagEl = null; }
+        }
         o.inner.style.display = "none"; // the array is its slots; its own group only holds the halo
         return made;
       }
@@ -1118,6 +1125,13 @@ export class Motion extends Direction {
         const lines = spec.lines || [];
         o.w = Math.max(...lines.map((l) => this._textWidth(l, size, 500, "var(--m-mono)")), 200) + 60;
         o.h = lines.length * size * 1.45 + 40;
+        // a panel wider than its place moves clear of what it would cover (it hid a matrix's last column)
+        if (W > H) {
+          const hit = [...this.objs.values()].filter((q) => q !== o && !q.removed && q.g && !q.hud && !q.three && q.scene === this.scene && ["box", "node", "text", "icon"].includes(q.type)).map((q) => this._home(q)).filter((h) => h && h.y1 > p.y - o.h / 2 && h.y0 < p.y + o.h / 2 && h.x1 > p.x - o.w / 2 - 30 && h.x0 < p.x + o.w / 2 + 30);
+          const left = hit.filter((h) => (h.x0 + h.x1) / 2 < p.x), right = hit.filter((h) => (h.x0 + h.x1) / 2 >= p.x);
+          const by = !hit.length || left.length && right.length ? 0 : left.length ? Math.max(...left.map((h) => h.x1)) + 50 - (p.x - o.w / 2) : Math.min(...right.map((h) => h.x0)) - 50 - (p.x + o.w / 2);
+          if (by && Math.abs(by) < o.w * 0.5) { p.x += by; o.c.x = p.x; gsap.set(o.g, { x: p.x }); }
+        }
         el("rect", { x: -o.w / 2, y: -o.h / 2, width: o.w, height: o.h, rx: 18, fill: "var(--m-code-bg)" }, o.inner);
         this._halo(o, "rect");
         const made = [o];
