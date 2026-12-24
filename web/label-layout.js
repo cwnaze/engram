@@ -47,8 +47,14 @@ export function placeLabels(labels, frame, gap) {
       }
     }
     const width = box.right - box.left, height = box.bottom - box.top;
+    // (two set at one size and laid out closer than the gap, but clear of each other, are a list: they keep their
+    // own spacing; pushed a little further apart each time, a column's last letter ended up out beside it)
+    const clear = (b) => {
+      if (Math.abs(b.height - height) > height * 0.15 || b.priority !== box.priority) return gap;
+      return Math.min(gap, Math.max(-0.2 * height, Math.abs(box.top - b.y0) - height - 0.5)); // (half a pixel for rounding)
+    };
     const fits = (x, y) => occupied.every((b) => x >= b.right + gap || x + width <= b.left - gap ||
-      y >= b.bottom + gap || y + height <= b.top - gap);
+      y >= b.bottom + clear(b) || y + height <= b.top - clear(b));
     let left = box.left, top = box.top, best = 0;
     // (a block of code stays on its dark ground, which doesn't move: other labels make way for it)
     if (box.parts[0].item.key.type !== "code" && !fits(left, top)) {
@@ -75,7 +81,7 @@ export function placeLabels(labels, frame, gap) {
       if (hide !== !!only.hidden) { only.hidden = hide; only.layer.setAttribute("opacity", hide ? "0" : "1"); }
       if (hide) continue;
     }
-    occupied.push({ left, top, right: left + width, bottom: top + height });
+    occupied.push({ left, top, right: left + width, bottom: top + height, height, y0: box.top, priority: box.priority });
     for (const { item, m, shift } of box.parts) {
       const x = left - box.left + shift, y = top - box.top, det = m.a * m.d - m.b * m.c;
       const dx = (m.d * x - m.c * y) / det, dy = (m.a * y - m.b * x) / det;

@@ -161,7 +161,17 @@ export class Direction {
   }
 
   // How far over the camera is leaning, counting a shot this beat has asked for but not framed yet.
-  _tilt() { if (this._goingFlat) return 0; const next = this._shots?.at(-1)?.[0]; return next ? num(next.tilt, (VIEWS[next.view] || VIEWS.table).tilt) : this.aim?.tilt || 0; }
+  _tilt() { if (this._goingFlat) return 0; const next = this._shots?.at(-1)?.[0]; return next ? num(next.tilt, (VIEWS[this._viewOf(next)] || VIEWS.table).tilt) : this.aim?.tilt || 0; }
+
+  // The view a shot gets. In a short, a drawing with nothing solid in it (and nothing solid still to come) is
+  // looked at straight on: leaning over it turned its circles into flat ovals on a dark floor.
+  _viewOf(a) {
+    const view = VIEWS[a.view] ? a.view : "table";
+    if (view === "top" || this.frame.h <= this.frame.w) return view;
+    const ids = a.focus || a.ids || [], seen = ids.length ? ids.flatMap((id) => this._resolve(id)) : [...this.objs.values()].filter((o) => o.scene === this.scene && !o.removed && !o.hud);
+    const flat = seen.length > 0 && seen.every((o) => !o?.three && o?.type !== "row3"), beats = this.video?.scenes?.[this.scene]?.beats || [], bi = beats.findIndex((b) => b.actions?.includes(a));
+    return flat && bi >= 0 && !beats.slice(bi).some((b) => (b.actions || []).some((x) => (x.do === "add" ? x.objs || [x.obj] : x.do === "become" ? [x.obj] : []).some((o) => TYPES_3D.has(o?.type)))) ? "top" : view;
+  }
 
   // Words added while the camera is low would lie on the ground, foreshortened, behind whatever stands
   // on it. They go up on the screen instead, in a stack at the top, and stay readable.
@@ -169,7 +179,7 @@ export class Direction {
   // lying at its feet, huge and cut off ("calls?").
   _standUp(tl, made, t, a = null) {
     const low = this._tilt() > 20, acts = this._beat?.src?.actions || [], next = acts.includes(a) ? acts.slice(acts.indexOf(a) + 1).find((x) => x.do === "shot") : null;
-    const on = next?.focus || next?.ids || [], leans = on.length > 0 && num(next.tilt, (VIEWS[next.view] || VIEWS.table).tilt) > 20;
+    const on = next?.focus || next?.ids || [], leans = on.length > 0 && num(next.tilt, (VIEWS[this._viewOf(next)] || VIEWS.table).tilt) > 20;
     if (!low && !leans) return;
     const { w: W, h: H } = this.frame;
     this.up = (this.up || []).filter((o) => !o.removed && o.scene === this.scene);
@@ -362,8 +372,9 @@ export class Direction {
     // a shot of things this beat is still adding is framed once they're there to be framed
     const acts = this._beat?.src?.actions || [], mine = acts.indexOf(a);
     if (!now && mine >= 0 && acts.slice(mine + 1).some((x) => x.do === "add")) { (this._shots ||= []).push([a, t]); return t + 0.3; }
-    let view = VIEWS[a.view] ? a.view : "table"; const ids = (a.focus || a.ids || []).filter((id) => this._resolve(id).length);
+    let view = this._viewOf(a); const ids = (a.focus || a.ids || []).filter((id) => this._resolve(id).length);
     if ((a.focus || a.ids || []).length && !ids.length) this._warn(a, `not on screen: ${(a.focus || a.ids).join(", ")}`);
+    if (view === "top" && a.view !== "top") a = { ...a, tilt: 0, turn: 0 };
     if (view === "low" && a.tilt == null && this._rowBehind(ids)) view = "table";
     const b = this._extent(ids, t + 0.4), to = view === "top" && !ids.length ? this._flatSeat(b) : this._seat(view, b, a);
     const from = this.aim || { tilt: 0 }, swing = Math.abs(to.tilt - from.tilt) / 57 + Math.abs(to.az - (from.az || 0)) / 90;

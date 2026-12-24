@@ -68,3 +68,9 @@ test("what replaces words that are leaving takes their place", () => {
   assert.equal(next.dx, 0);
   assert.equal(next.dy, 0);
 });
+
+test("a column of letters keeps its own even spacing", () => {
+  const letters = Array.from({ length: 6 }, (_, i) => label(100, 10.1 + i * 27.3, 20, {}, 1));
+  placeLabels(letters, frame, 12);
+  for (const l of letters) assert.deepEqual([l.dx, l.dy], [0, 0]);
+});

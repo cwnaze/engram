@@ -1528,6 +1528,13 @@ export class Motion extends Direction {
       words.push(w);
     });
     o.words = words;
+    // longer than it was, beside a circle or a box: it grows away from it ("waits 0" becoming "waits for none" ran back over the 0)
+    const p = o.home || this.pos(o.id), more = (total + 30 - o.w) / 2;
+    if (more > 4 && p && !o.hud && o.type === "text") {
+      const by = [...this.objs.values()].filter((q) => ["node", "box", "icon"].includes(q.type) && !q.removed && q.scene === this.scene).map((q) => this._home(q)).filter((h) => h && h.y1 > p.y - o.h / 3 && h.y0 < p.y + o.h / 3);
+      const left = by.some((h) => h.x1 < p.x - o.w / 2 + 24 && h.x1 > p.x - o.w / 2 - more - 10), right = by.some((h) => h.x0 > p.x + o.w / 2 - 24 && h.x0 < p.x + o.w / 2 + more + 10);
+      if (left !== right) { const dx = left ? more : -more; o.home = { x: p.x + dx, y: p.y }; tl.to(o.g, { x: `+=${dx}`, duration: d, ease: EASE.move }, t); }
+    }
     o.w = total + 30;
   }
 
