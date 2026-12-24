@@ -66,8 +66,10 @@ export function runVideo(lesson, root, d) {
     musicBtn.disabled = true; musicBtn.show(false, "None added");
     musicBtn.title = "No music tracks in assets/music";
   };
-  // eased on an S-curve: in over RISE once it's wanted, out over FALL (a pause should sound like a pause)
-  const LEVEL = short ? 0.07 : 0.15, QUIET = 2.5, RISE = 1.5, FALL = 0.6; // as engram/music.py (SHORT, GAP, QUIET, RISE, FALL)
+  // it swells in over RISE and fades out over FALL, as in engram/music.py. The player can't see the voice
+  // coming, so a video's music waits out the pauses the export skips, and fades under the first words;
+  // pressing pause stops it sooner (a pause should sound like a pause)
+  const LEVEL = short ? 0.07 : 0.11, QUIET = 4.2, RISE = short ? 1.5 : 3.5, FALL = short ? 0.6 : 1.6;
   let last = 0, level = 0, quietSince = 0; // level: 0..1 along the fade, eased into the volume
   const music = (now) => {
     // this player was replaced or taken off the page: its music stops for good
@@ -76,8 +78,8 @@ export function runVideo(lesson, root, d) {
     if (talking()) quietSince = 0; else if (!quietSince) quietSince = now;
     const quiet = short || (quietSince && now - quietSince >= QUIET * 1000);
     const want = musicOn && playing && quiet ? 1 : 0;
-    level = want > level ? Math.min(1, level + dt / RISE) : Math.max(0, level - dt / FALL);
-    bgm.volume = LEVEL * lift(narrator.provider) * (1 - Math.cos(Math.PI * level)) / 2; // the same S-curve as the export
+    level = want > level ? Math.min(1, level + dt / RISE) : Math.max(0, level - dt / (playing ? FALL : 0.6));
+    bgm.volume = LEVEL * lift(narrator.provider) * ((1 - Math.cos(Math.PI * level)) / 2) ** (short ? 1 : 2); // the export's curves
     if (want > 0 && bgm.paused && bgm.src) bgm.play().catch(() => {});
     if (want === 0 && level === 0 && !bgm.paused) bgm.pause();
     musicRaf = requestAnimationFrame(music);

@@ -681,7 +681,7 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
                                                             line["starts"] if "." in line["key"] and not line["key"].startswith(("ask", "reveal")) else [])]
             _soundtrack(lines, duration, info.get("events") or [], info["checks"] or {}, sound_effects, lesson.id, exe, wav, speed, music=music, short=short)
             plan = json.dumps({
-                "duration": duration, "speed": speed, "sound_effects": sound_effects, "music": music, "short": short, "mix": _mix(), "events": info.get("events") or [],
+                "duration": duration, "speed": speed, "sound_effects": sound_effects, "music": music, "short": short, "mix": _mix(music, short), "events": info.get("events") or [],
                 "checks": info["checks"] or {}, "voice": {"provider": provider, "gender": gender, "id": voicestudio_voice}, "framing": SHORT_FRAMING if short else 0, "cuts": VOICE_CUTS,
                 "lines": [{k: line[k] for k in ("key", "text", "caption", "start", "duration", "delivery") if k in line} for line in lines]})
 
@@ -755,13 +755,13 @@ def bundle_path(lesson: Lesson) -> Path:
     return EXPORTS / lesson.id / f"{_slug(lesson.title)}.youtube.zip"
 
 
-def _mix() -> str:
+def _mix(music: bool = True, short: bool = True) -> str:
     """Which sound effects and music an export's soundtrack was mixed from: a render made with
-    older ones isn't reused."""
+    older ones isn't reused. (Music that isn't in it doesn't count.)"""
     from . import music as bed_music
     from . import sfx
 
-    return f"sfx{sfx.VERSION}-music{bed_music.VERSION}"
+    return f"sfx{sfx.VERSION}" + (f"-music{bed_music.VERSION if short else bed_music.VIDEO_VERSION}" if music else "")
 
 
 # How a short's picture sits in its frame (web/direction.js _anchor). Raised when that changes, so the
@@ -787,7 +787,9 @@ def _fresh_render(lesson: Lesson, music: bool = False) -> dict | None:
         plan = json.loads(_plan_path(mp4).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if plan.get("mix") != _mix() or bool(plan.get("music")) != music:
+    short = bool(lesson.short_of)
+    made = str(plan.get("mix")) if music else str(plan.get("mix")).split("-music")[0]
+    if made != _mix(music, short) or bool(plan.get("music")) != music:
         return None
     if lesson.short_of and plan.get("framing", 0) != SHORT_FRAMING:
         return None

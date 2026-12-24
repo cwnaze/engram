@@ -4,8 +4,8 @@ SOURCES.md), each with a gentle dip in the voice's range so it doesn't crowd the
 Music under an explanation costs learning (Moreno & Mayer 2000, the coherence principle), so the two
 kinds of video use it differently:
 - a video: music only where no one is speaking (the opening, a quick check's thinking time, the end).
-  It eases in after a few seconds of quiet and is gone before the voice comes back, so a breath
-  between sentences never brings it up.
+  It swells slowly into a long quiet and is gone before the voice comes back. A pause too short for
+  that stays silent: music that came and went in four seconds sounded like a mistake.
 - a short: a quiet, steady bed under the whole thing, about 20 dB below the voice. Viewers expect one,
   and a short has little explaining in it. On by default; videos have it off unless turned on.
 
@@ -20,13 +20,14 @@ from .config import ROOT
 
 DIR = ROOT / "assets" / "music"
 KINDS = {".mp3", ".m4a", ".aac", ".wav", ".ogg", ".flac"}
-VERSION = "2"  # bump when the tracks or how they're mixed change: older renders aren't reused
+VERSION = "2"  # bump when the tracks or a short's bed change: older renders aren't reused
+VIDEO_VERSION = "3"  # the same for how a video's music is mixed (only videos with music on count)
 
 TARGET_RMS = 0.1  # every track is prepared at this loudness (and brought to it again when mixed)
 SHORT = 0.07  # a short's bed: ~0.007 RMS against a voice around 0.07, about 20 dB under it
-GAP = 0.15  # a video's quiet stretches: fuller, ~14 dB under the voice, since nothing competes with it
-QUIET = 2.5  # seconds without speech before the music comes up in a video (shorter pauses stay silent)
-RISE, FALL = 1.5, 0.6  # seconds to ease in after the quiet starts; to ease out, ending as the voice begins
+GAP = 0.11  # a video's quiet stretches: a little fuller, ~16 dB under the voice, since nothing competes with it
+QUIET = 6.0  # a quiet shorter than this (seconds) stays silent in a video: there's no room to come and go gently
+RISE, FALL = 3.5, 3.0  # seconds to swell in after the quiet starts; to fade out, ending as the voice begins
 TEMPO = 1.0  # played as recorded
 FADE_IN, FADE_OUT = 3.0, 5.0  # seconds, at the start and end of the video
 # kept for the player: the same numbers drive web/video.js
@@ -58,6 +59,12 @@ def _ease(x):
     import numpy as np
 
     return ((1 - np.cos(np.pi * x)) / 2).astype(np.float32)
+
+
+def _swell(x):
+    """A video's fade: the S-curve squared. Loudness is heard by ratio, so a plain S-curve is most of
+    the way up in its first moments; this one stays faint at the quiet end, where a fade is noticed."""
+    return _ease(x) ** 2
 
 
 def _speech(n: int, rate: int, lines: list[dict]):
@@ -95,10 +102,10 @@ def envelope(n: int, rate: int, lines: list[dict] | None = None, short: bool = F
             g[i:j] = 0
             k = max(0, i - fall)  # out before the voice
             if i > k:
-                g[k:i] = np.minimum(g[k:i], GAP * _ease(np.linspace(1, 0, i - k, dtype=np.float32)))
+                g[k:i] = np.minimum(g[k:i], GAP * _swell(np.linspace(1, 0, i - k, dtype=np.float32)))
             e = min(n, j + rise)  # back up after it
             if e > j:
-                g[j:e] = np.minimum(g[j:e], GAP * _ease(np.linspace(0, 1, e - j, dtype=np.float32)))
+                g[j:e] = np.minimum(g[j:e], GAP * _swell(np.linspace(0, 1, e - j, dtype=np.float32)))
     fi, fo = min(n, int(FADE_IN * rate)), min(n, int(FADE_OUT * rate))
     g[:fi] *= _ease(np.linspace(0, 1, fi, dtype=np.float32))
     g[n - fo :] *= _ease(np.linspace(1, 0, fo, dtype=np.float32))

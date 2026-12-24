@@ -8,15 +8,17 @@ RATE = 24000
 def test_a_video_has_music_only_where_no_one_is_speaking():
     """Silent under the voice, silent in a breath between sentences, up in a longer quiet (a check's
     thinking time, the end), and already gone when the voice comes back."""
-    lines = [{"start": 1.0, "duration": 3.0}, {"start": 4.5, "duration": 3.0}, {"start": 15.0, "duration": 2.0}]
-    g = music.envelope(25 * RATE, RATE, lines)
+    lines = [{"start": 1.0, "duration": 3.0}, {"start": 4.5, "duration": 3.0}, {"start": 17.0, "duration": 2.0}, {"start": 22.8, "duration": 1.0}]
+    g = music.envelope(36 * RATE, RATE, lines)
     at = lambda s: float(g[int(s * RATE)])
-    for t in (2.0, 4.2, 6.0, 15.5, 16.9):  # under the voice, and the half-second breath at 4-4.5
+    for t in (2.0, 4.2, 6.0, 17.5, 18.9, 21.0):  # under the voice, in a breath (4-4.5), and in a pause too short to come and go in (19-22.8)
         assert at(t) == 0
-    assert abs(at(10.0) - music.GAP) < 1e-6  # the 7.5 s quiet: up, at its level
-    assert at(14.99) < 0.01  # gone as the voice starts again
-    assert abs(at(19.5) - music.GAP) < 1e-6  # after the last line
-    assert at(24.99) < 0.001  # eased out at the end
+    assert abs(at(12.0) - music.GAP) < 1e-6  # the 9.5 s quiet: up, at its level
+    assert at(16.99) < 0.001  # gone as the voice starts again
+    assert abs(at(28.0) - music.GAP) < 1e-6  # after the last line
+    step = np.abs(np.diff(g[:: RATE // 10])).max()
+    assert step < music.GAP * 0.1  # it never jumps: under a tenth of the way in any tenth of a second
+    assert at(35.99) < 0.001  # eased out at the end
     assert music.GAP <= 0.2  # well under the voice even with nothing to compete with
 
 
