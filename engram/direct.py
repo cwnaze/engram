@@ -135,7 +135,7 @@ CAMERA  shot top|high|table|low|close|wide [IDS...] turn=20   look from there, f
      (its top stays put when it stretches). move ID up=PX raises or lowers it there: that's how a thing bounces or falls.
 CHANGE  move ID X Y (an arrow goes by its tail) | aim ARROW X Y (its tip swings there; a vector3 takes to=[x,y,z]) | morph ID label= model= color= text= icon= | exit ID.. | focus ID.. (dims the rest) | unfocus
      insert ARRAY I VALUE (the rest slide over) | remove ARRAY I | set ARRAY I VALUE | swap ARRAY I J | swap A B
-     pointer ID TARGET (moves it) | math ID terms=[..] (same ids move, others come and go) | relayout TREE root={..}
+     pointer ID TARGET (moves it; its label goes along, so give label= when the old one is no longer true) | math ID terms=[..] (same ids move, others come and go) | relayout TREE root={..}
      param ID a=2 or fn="cos(3*x)" (the curve bends into it) | count ID TO | form SWARM shape=bars values=[3,5,9] up=true w= h=
          (also shape=curve fn= , shape=word text="30%", shape=clusters values=)
      payoff ID (once per concept scene, on the word where the answer lands)

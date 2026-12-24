@@ -145,30 +145,80 @@ def storyboard(note_name: str, body: str, lesson: Lesson, context: str = "", log
     return fill(one_payoff(clear_diagrams(scope_ids(whole_terms(video)))))
 
 
+SIZE_K = {"S": 0.4, "M": 0.64, "L": 1.0, "XL": 1.5}
+
+
+def _words_box(o: dict) -> tuple[float, float, float, float] | None:
+    """About how much room a number, a formula or some words take: x0, y0, x1, y1."""
+    x, y, kind = o.get("x"), o.get("y"), o.get("type")
+    if not all(isinstance(v, (int, float)) for v in (x, y)) or o.get("on") is not None:
+        return None
+    k = SIZE_K.get(o.get("size"), 1.0)
+    if kind == "counter":
+        w = max(90 * k * len(f"{o.get('prefix', '')}{o.get('to', 0)}{o.get('suffix', '')}"), 24 * len(str(o.get("label", ""))))
+        return x - w / 2, y - 90 * k, x + w / 2, y + 90 * k + (60 if o.get("label") else 0)
+    if kind == "math":
+        w = 34 * k * len(re.sub(r"\\[A-Za-z]+|[{}^_ ]", "", "".join(str(t.get("tex", "")) for t in o.get("terms") or [])))
+        return x - w / 2, y - 70 * k, x + w / 2, y + 70 * k
+    if kind == "text" and o.get("size") in ("M", "L", "XL"):
+        w = 62 * k * len(str(o.get("text", "")))
+        return x - w / 2, y - 60 * k, x + w / 2, y + 60 * k
+    return None
+
+
+def clear_markers(video: Video) -> Video:
+    """A number or some words over the very thing a pointer marks sat right on the pointer's own label ("size"
+    on "front"). They keep their side and stand clear of it. In place."""
+    if video.format == "vertical":
+        return video
+    for sc in video.scenes:
+        at: dict[str, tuple] = {}  # id -> x, y, half its height
+        words: dict[str, dict] = {}
+        marks: dict[str, tuple] = {}  # pointer id -> target, side
+        for a in (a for b in sc.beats for a in b.actions):
+            for o in _made(a):
+                x, y, i = o.get("x"), o.get("y"), str(o.get("id"))
+                if o.get("type") == "pointer":
+                    marks[i] = (str(o.get("target")), o.get("side"))
+                if not all(isinstance(v, (int, float)) for v in (x, y)) or o.get("on") is not None:
+                    continue
+                if o.get("type") == "node":
+                    at[i] = (x, y, o.get("r") or 58)
+                elif o.get("type") == "box":
+                    at[i] = (x, y, (o.get("h") or 120) / 2)
+                elif o.get("type") == "array":
+                    n, cell = len(o.get("values") or []), o.get("cell") or 124
+                    at.update({f"{i}[{k}]": (x + (k - (n - 1) / 2) * (cell + 14), y, cell / 2) for k in range(n)})
+                elif _words_box(o):
+                    words[i] = o
+            i = str(a.get("id"))
+            if a.get("do") == "pointer" and a.get("target"):
+                marks[i] = (str(a["target"]), a.get("side") or marks.get(i, ("", ""))[1])
+            elif a.get("do") == "exit":
+                for d in (at, words, marks):
+                    d.pop(i, None)
+            elif a.get("do") == "move":
+                words.pop(i, None)
+                if i in at and all(isinstance(a.get(k), (int, float)) for k in ("x", "y")):
+                    at[i] = (a["x"], a["y"], at[i][2])
+            for target, side in marks.values():
+                if target not in at:
+                    continue
+                x, y, half = at[target]
+                y0, y1 = (y + half + 10, y + half + 110) if side == "bottom" else (y - half - 110, y - half - 10)
+                for o in words.values():
+                    b = _words_box(o)
+                    if b[0] < x + 60 and b[2] > x - 60 and b[1] < y1 and b[3] > y0 and (o["y"] > y if side == "bottom" else o["y"] < y):
+                        o["y"] = round(o["y"] + (y1 + 24 - b[1] if side == "bottom" else y0 - 24 - b[3]))
+    return video
+
+
 def clear_diagrams(video: Video) -> Video:
     """A number or a formula set down on top of a graph goes beside it instead, on the side it was nearer
     (the camera takes in whatever is there). In place."""
     if video.format == "vertical":
         return video
-    size = {"S": 0.4, "M": 0.64, "L": 1.0, "XL": 1.5}
-
-    def box(o: dict) -> tuple[float, float, float, float] | None:
-        x, y, kind = o.get("x"), o.get("y"), o.get("type")
-        if not all(isinstance(v, (int, float)) for v in (x, y)) or o.get("on") is not None:
-            return None
-        k = size.get(o.get("size"), 1.0)
-        if kind == "counter":
-            w = max(90 * k * len(f"{o.get('prefix', '')}{o.get('to', 0)}{o.get('suffix', '')}"), 24 * len(str(o.get("label", ""))))
-            return x - w / 2, y - 90 * k, x + w / 2, y + 90 * k + (60 if o.get("label") else 0)
-        if kind == "math":
-            w = 34 * k * len(re.sub(r"\\[A-Za-z]+|[{}^_ ]", "", "".join(str(t.get("tex", "")) for t in o.get("terms") or [])))
-            return x - w / 2, y - 70 * k, x + w / 2, y + 70 * k
-        if kind == "text" and o.get("size") in ("M", "L", "XL"):
-            w = 62 * k * len(str(o.get("text", "")))
-            return x - w / 2, y - 60 * k, x + w / 2, y + 60 * k
-        return None
-
-    for sc in video.scenes:
+    for sc in clear_markers(video).scenes:
         made = [o for b in sc.beats for a in b.actions for o in _made(a)]
         graphs = []
         for o in made:
@@ -185,12 +235,12 @@ def clear_diagrams(video: Video) -> Video:
             graphs.append((min(min(p[0], p[2]) for p in lines) - 40, min(min(p[1], p[3]) for p in lines) - 40,
                            max(max(p[0], p[2]) + max(40, 20 + p[4] if abs(p[2] - p[0]) < 60 else 0) for p in lines), max(max(p[1], p[3]) for p in lines) + 40))
         for o in made:
-            if at := box(o):
+            if at := _words_box(o):
                 for g in graphs:
                     if at[0] < g[2] and at[2] > g[0] and at[1] < g[3] and at[3] > g[1]:
                         half, x = (at[2] - at[0]) / 2, o["x"]
                         o["x"] = round(g[0] - half - 50 if x < (g[0] + g[2]) / 2 else g[2] + half + 50)
-                        at = box(o)
+                        at = _words_box(o)
     return video
 
 
@@ -705,13 +755,47 @@ def _unique_ids(video: Video) -> list[str]:
     return done
 
 
+AWAY = re.compile(r"^Scene (\d+) beat (\d+): \S+ uses '([^']+)', which is in scene \d+'s region")
+
+
+def bring_along(video: Video) -> list[str]:
+    """A scene that goes on with something from an earlier one, without moving it over, left it in the old
+    scene's part of the canvas: the camera backed off to fit both, and the row was a strip in the corner. It
+    comes along on the first word of the line that needs it, to where it stood. In place."""
+    done: list[str] = []
+    seen = set()
+    for _ in range(20):
+        hit = next(((int(m[1]), int(m[2]), m[3]) for f in static_check(video) for m in [AWAY.match(f)] if m and (m[1], m[3]) not in seen), None)
+        if not hit:
+            break
+        si, bi, ref = hit
+        seen.add((str(si), ref))
+        spot = None  # the thing it's part of, while it's on screen: [id, x, y]
+        for n, sc in enumerate(video.scenes[:si], 1):
+            for a in (a for k, b in enumerate(sc.beats, 1) if n < si or k < bi for a in b.actions):
+                for o in _made(a):
+                    if ref in _ids_made(o) and o.get("type") not in ("edge", "arrow", "pointer") and o.get("on") is None:
+                        spot = [o["id"], o.get("x"), o.get("y")]
+                if spot and a.get("id") == spot[0]:
+                    if a.get("do") in ("exit", "become"):
+                        spot = None if a["do"] == "exit" or ref not in _ids_made(a.get("obj") or {}) else spot
+                    elif a.get("do") == "move" and a.get("on") is None:
+                        spot = [spot[0], a.get("x", spot[1]), a.get("y", spot[2])]
+        beat = video.scenes[si - 1].beats[bi - 1]
+        if not spot or not all(isinstance(v, (int, float)) for v in spot[1:]) or not beat.narration.split():
+            continue
+        beat.actions.insert(0, {"do": "move", "at": beat.narration.split()[0], "id": spot[0], "x": spot[1], "y": spot[2]})
+        done.append(f"scene {si} beat {bi}: {spot[0]} comes along from the scene before")
+    return done
+
+
 def auto_fix(video: Video) -> tuple[Video, list[str]]:
     """Mechanical fixes applied before a video ships, whatever the repair rounds left behind.
     An object added under an id that's still on screen gets its own id (_unique_ids). A line whose
     ends end up in different scenes would streak across the canvas between them, so it exits on the
     same word that moves its end away."""
     video = video.model_copy(deep=True)
-    done = _unique_ids(video)
+    done = _unique_ids(video) + bring_along(video)
     for _ in range(20):  # each exit can expose the next stretched line
         hit = next((m for f in static_check(video) for m in [STRETCH.match(f)] if m), None)
         if not hit:
@@ -1121,6 +1205,10 @@ def static_check(video: Video) -> list[str]:
                                 edges[m] = (a_, b_)
                         for m in made:
                             home[m] = si
+                if do == "pointer" and a.get("target") and a.get("id"):  # the engine makes it where it points, on its first use there
+                    known.add(a["id"])
+                    live[a["id"]] = si
+                    home[a["id"]] = home.get(a["target"], si)
                 refs = list(a.get("ids") or []) + [a.get(k) for k in ("id", "a", "b", "array", "target") if a.get(k)]
                 if do == "move" and a.get("on") is not None and axes_ids.get(a["on"]) is None:
                     fails.append(f"{where}: {a.get('id')!r} is placed on {a['on']!r}, which isn't an axes object added before it.")
@@ -1149,7 +1237,7 @@ def static_check(video: Video) -> list[str]:
                     # a pointer may step one slot past either end of an array (an index out of bounds,
                     # drawn as an empty slot): "a[8]" of an 8-box array is fine, "a[12]" isn't
                     past = re.match(r"^(.*)\[(-?\d+)\]$", str(r)) if do in ("pointer", "focus") else None
-                    if past and f"{past[1]}[0]" in known and (int(past[2]) == -1 or f"{past[1]}[{int(past[2]) - 1}]" in known):
+                    if past and r not in known and f"{past[1]}[0]" in known and (int(past[2]) == -1 or f"{past[1]}[{int(past[2]) - 1}]" in known):
                         continue
                     if do != "add" and r not in known:
                         fails.append(f"{where}: {do} refers to {r!r}, which hasn't been added yet.")
@@ -1244,7 +1332,7 @@ def render(video: Video, title: str, out: Path, only: set[int] | None = None, si
             err = page.evaluate("window.__filmError")
             if err:
                 raise llm.LLMError(f"the film page failed: {err[:300]}")
-            info = page.evaluate("({duration: __film.duration, beats: __film.beats, events: __film.events, texts: __film.texts})")
+            info = page.evaluate("({duration: __film.duration, beats: __film.beats, events: __film.events, texts: __film.texts, warnings: __film.warnings || []})")
             frames = []
             for t in _rest_times([b for b in info["beats"] if (only is None or b["scene"] in only) and b["beat"] >= since]):
                 llm.check_stop()
@@ -1565,6 +1653,8 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
     for attempt in range(rounds + 1):
         # keep every storyboard: the expensive part shouldn't be lost to a render problem
         (out / f"storyboard-{first + attempt}.json").write_text(video.model_dump_json(indent=1, exclude_none=True), encoding="utf-8")
+        for f in bring_along(video):
+            log(f"auto-fixed: {f}")
         fails = static_check(video)
         # the first draft also gets a new student's read-through of its narration, run while it renders
         reading = None
@@ -1611,6 +1701,8 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
                 log(f"clarity read-through skipped: {e}")
         measured, table = verify(video, film)
         fails += measured + layout_check(film)
+        fails += [f"Scene {w['scene']}: {w['do']} {w.get('id')} (\"{w.get('at')}\") was skipped: {w['why']}. Check its fields against the engine reference."
+                  for w in film.get("warnings", []) if w.get("broke")]
         checked = list(fails)  # measured the same way every round (the optional review isn't), so rounds compare
         over = llm.spent() > settings.video_budget
         if over:

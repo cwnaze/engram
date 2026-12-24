@@ -427,3 +427,60 @@ def test_quick_check_answers_become_cards_and_a_miss_gets_a_new_question(tmp_pat
     c.post("/api/lessons/heap/checks/1/variant")
     assert len(asked) == 1
     assert c.post("/api/lessons/heap/checks", json={"scene": 1, "right": True, "variant": True}).json()["interval_days"] >= 0.5
+
+
+def test_a_trees_nodes_go_by_their_own_names():
+    from engram.video import static_check
+
+    tree = {"type": "tree", "id": "t", "x": 480, "y": 560, "root": {"id": "a", "label": "8", "children": [None, {"id": "b_3", "label": "9"}]}}
+    math = {"type": "math", "id": "m", "x": 960, "y": 900, "terms": [{"id": "a", "tex": "x"}]}
+    v = Video.model_validate({"scenes": [{"heading": "a", "kind": "hook", "beats": [{"narration": "one two three.", "actions": [
+        {"do": "add", "at": "one", "objs": [tree, math, {"type": "pointer", "id": "p", "target": "t.a"}]},
+        {"do": "pointer", "at": "two", "id": "p", "target": "t.b"},
+        {"do": "focus", "at": "three.", "ids": ["t.a", "t.a-b", "m.a", "t.zz", "t"]}]}]}]})
+    acts = v.scenes[0].beats[0].actions
+    assert acts[0]["objs"][2]["target"] == "a" and acts[1]["target"] == "b_3"  # renamed for its scene
+    assert acts[2]["ids"] == ["a", "a-b_3", "m.a", "t.zz", "t"]  # an equation's part keeps its name
+    assert [f for f in static_check(v) if "hasn't been added" in f] == ["Scene 1 beat 1: focus refers to 't.zz', which hasn't been added yet."]
+    assert Video.model_validate_json(v.model_dump_json()) == v
+
+
+def test_a_pointer_can_start_by_pointing():
+    from engram.video import static_check
+
+    v = Video.model_validate({"scenes": [{"heading": "a", "kind": "hook", "beats": [{"narration": "one two three.", "actions": [
+        {"do": "add", "at": "one", "obj": {"type": "array", "id": "r", "x": 960, "y": 540, "values": [1, 2]}},
+        {"do": "pointer", "at": "two", "id": "p", "target": "r[1]", "label": "here"}, {"do": "exit", "at": "three.", "id": "p"}]}]}]})
+    assert not any("hasn't been added" in f for f in static_check(v))
+
+
+def test_what_a_scene_goes_on_with_comes_along():
+    from engram.video import auto_fix, static_check
+
+    v = Video.model_validate({"scenes": [
+        {"heading": "a", "kind": "hook", "beats": [{"narration": "one two.", "actions": [
+            {"do": "add", "at": "one", "obj": {"type": "blocks", "id": "row", "x": 960, "y": 540, "values": [7, 4]}},
+            {"do": "add", "at": "one", "obj": {"type": "text", "id": "gone", "x": 300, "y": 300, "text": "x"}},
+            {"do": "move", "at": "two.", "id": "row", "x": 900, "y": 500}, {"do": "exit", "at": "two.", "id": "gone"}]}]},
+        {"heading": "b", "kind": "recap", "beats": [{"narration": "first the row.", "actions": [{"do": "focus", "at": "row.", "ids": ["row[1]"]}]},
+                                                    {"narration": "then flat.", "actions": [{"do": "become", "at": "flat.", "id": "row", "obj": {"type": "array", "id": "arr"}}, {"do": "focus", "at": "flat.", "ids": ["gone"]}]}]}]})
+    assert sum("not on screen" in f for f in static_check(v)) == 3
+    fixed, notes = auto_fix(v)
+    assert fixed.scenes[1].beats[0].actions[0] == {"do": "move", "at": "first", "id": "row", "x": 900, "y": 500}  # where it stood
+    assert len(notes) == 1 and [f for f in static_check(fixed) if "not on screen" in f][0].startswith("Scene 2 beat 2: focus uses 'gone'")  # what left stays gone
+    assert auto_fix(fixed)[1] == []
+
+
+def test_a_count_stands_clear_of_the_marker_under_it():
+    from engram import video as V
+
+    v = Video.model_validate({"scenes": [{"heading": "a", "kind": "hook", "beats": [{"narration": "one two three.", "actions": [
+        {"do": "add", "at": "one", "objs": [{"type": "node", "id": "a", "x": 660, "y": 540}, {"type": "node", "id": "b", "x": 960, "y": 540},
+                                            {"type": "pointer", "id": "f", "target": "a", "side": "top"}]},
+        {"do": "pointer", "at": "two", "id": "f", "target": "b"},
+        {"do": "add", "at": "three.", "objs": [{"type": "counter", "id": "n", "x": 960, "y": 260, "to": 2, "label": "size"},
+                                               {"type": "counter", "id": "far", "x": 1500, "y": 260, "to": 2, "label": "size"}]}]}]}]})
+    n, far = V.clear_diagrams(v).scenes[0].beats[0].actions[2]["objs"]
+    assert n["y"] < 220 and far["y"] == 260
+    was = n["y"]
+    assert V.clear_diagrams(v).scenes[0].beats[0].actions[2]["objs"][0]["y"] == was  # done once

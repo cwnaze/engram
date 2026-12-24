@@ -142,6 +142,52 @@ class Part(BaseModel):
     rubric: str = ""  # what a good answer says, for the grader
 
 
+def _tree_names(scenes: list[MotionScene]) -> None:
+    """The engine knows a tree's nodes by their own ids ("a"). A script that says "t.a", the way an equation's
+    parts are named, pointed at nothing: the pointer walking the tree never showed, and one node's highlight lit
+    the whole tree. Every such name becomes the node's own. In place."""
+    acts = [a for sc in scenes for b in sc.beats for a in b.actions if isinstance(a, dict)]
+    objs = {id(a): [o for o in [a.get("obj"), *(a.get("objs") or [])] if isinstance(o, dict)] for a in acts}
+    nodes: dict[str, set[str]] = {}
+
+    def walk(tree, node):
+        if isinstance(node, dict):
+            nodes.setdefault(str(tree), set()).add(str(node.get("id", node.get("label"))))
+            for c in node.get("children") or []:
+                walk(tree, c)
+
+    for a in acts:
+        for o in objs[id(a)]:
+            if o.get("type") == "tree":
+                walk(o.get("id"), o.get("root"))
+        if a.get("do") == "relayout":
+            walk(a.get("id"), a.get("root"))
+    if not nodes:
+        return
+
+    def own(tree, n):  # a node renamed for its scene is "a_9" (video.scope_ids)
+        return n if n in nodes[tree] else next((x for x in sorted(nodes[tree]) if x.startswith(f"{n}_") and x[len(n) + 1:].isdigit()), None)
+
+    def name(v):
+        tree, dot, part = v.partition(".") if isinstance(v, str) else ("", "", "")
+        if not dot or tree not in nodes:
+            return v
+        if whole := own(tree, part):
+            return whole
+        x, dash, y = part.partition("-")  # an edge, "parent-child"
+        x, y = own(tree, x), own(tree, y.removeprefix(f"{tree}."))
+        return f"{x}-{y}" if dash and x and y else v
+
+    for a in acts:
+        for d, keys in [(a, ("id", "a", "b", "target", "on")), *((o, ("from", "to", "on", "follow", "target")) for o in objs[id(a)])]:
+            for k in keys:
+                if isinstance(d.get(k), str):
+                    d[k] = name(d[k])
+        for k in ("ids", "focus"):
+            if isinstance(a.get(k), list):
+                a[k] = [name(x) for x in a[k]]
+
+
 class Video(BaseModel):
     """A lesson's motion-graphics video: one continuous canvas, one region per scene."""
     palette: dict[str, str] = {}  # c1..c4 -> the concept each color means, for the whole video
@@ -149,6 +195,11 @@ class Video(BaseModel):
     # landscape: a 1920x1080 lesson video. vertical: a 1080x1920 short (YouTube Shorts, Reels)
     format: Literal["landscape", "vertical"] = "landscape"
     parts: list[Part] = []  # by part number - 1 (see MotionScene.part)
+
+    @model_validator(mode="after")
+    def _node_names(self):
+        _tree_names(self.scenes)
+        return self
 
     @property
     def frame(self) -> tuple[int, int]:

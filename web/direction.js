@@ -158,7 +158,8 @@ export class Direction {
 
   _format(o, v) {
     const s = o.spec, dec = num(s.decimals, 0);
-    return `${s.prefix || ""}${Number(v).toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec })}${s.suffix || ""}`;
+    const n = Number(v).toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec });
+    return `${s.prefix || ""}${/^-[0.]+$/.test(n) ? n.slice(1) : n}${s.suffix || ""}`; // (on its way up from -1 it read "-0")
   }
   _createCounter(spec, p) {
     const o = this._base(spec, p), size = { S: 58, M: 96, L: 150, XL: 220 }[spec.size] || 150;

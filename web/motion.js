@@ -1127,7 +1127,7 @@ export class Motion extends Direction {
   _textWidth(text, size, weight = 650, font = "var(--m-font)", italic = false) {
     this.measure.style.font = `${italic ? "italic " : ""}${this._weight(weight)} ${size}px ${getComputedStyle(this.svg).getPropertyValue(font.slice(4, -1)) || "sans-serif"}`;
     text = plainOf(text);
-    this.measure.textContent = text;
+    this.measure.textContent = String(text).replace(/ /g, "\u00a0"); // (runs of spaces closed up, so a code line with two ran to its box's edge)
     return this.measure.getBoundingClientRect().width || text.length * size * 0.55;
   }
 
@@ -1990,7 +1990,10 @@ export class Motion extends Direction {
       this._glide = PITCH.level;
       this._steps = null;
       this._kind = null; // an action can name its own sound kind (a focus that's a traversal step)
-      const done = this.act(tl, a, t);
+      // one step the engine can't draw is skipped and reported (video.py asks for a fix): it used to
+      // take the whole video down, and a repaired script was thrown out for the broken one before it
+      let done = t;
+      try { done = this.act(tl, a, t); } catch (e) { this._warn(a, `the engine couldn't draw it (${e.message})`); this.warnings.at(-1).broke = true; }
       const glide = this._glide;
       if (this._steps) { // one click per step, each where that step lands
         this._steps.forEach((at) => {
@@ -2174,7 +2177,7 @@ export class Motion extends Direction {
         const blank = (k) => { const x = this.objs.get(arr.vals[k]); return !x || String(x.value ?? plainOf(x.spec?.text)) === ""; };
         const wave = 4 * FR;
         if (a.do === "insert") {
-          if (!blank(arr.vals.length - 1)) t = this._growArray(tl, arr, t);
+          if (i >= arr.vals.length || !blank(arr.vals.length - 1)) t = this._growArray(tl, arr, t); // (put past the end, it needs a slot of its own)
           const last = arr.vals.length - 1;
           let k = 0;
           for (let j = last; j > i; j--) this._slideValue(tl, arr, j - 1, j, t + wave * k++);
@@ -2423,9 +2426,20 @@ export class Motion extends Direction {
       }
       case "pointer": {
         const p = this.objs.get(a.id);
-        if (!p || p.type !== "pointer") { this._warn(a, p ? `a ${p.type} isn't a pointer` : "no pointer by that id"); return t; }
+        if (p && !p.removed && p.type !== "pointer") { this._warn(a, `a ${p.type} isn't a pointer`); return t; }
         this._slotPast(tl, a.target, t);
         if (!this._resolve(a.target).length) this._warn(a, `its target ${a.target} isn't on screen`);
+        // its first use, or it left with what it pointed at, or it's still back in another scene: it
+        // arrives here (told only to move, a pointer nobody had added never showed at all)
+        const there = this._resolve(a.target)[0];
+        if (!p || p.removed || there && there.scene !== p.scene) {
+          const was = p?.type === "pointer" ? p.spec : {};
+          return this._enter(tl, this.create({ type: "pointer", id: a.id, target: a.target, label: a.label ?? was.label, side: a.side ?? was.side, color: a.color ?? was.color }), t);
+        }
+        // its label goes along unless it's told a new one; "root" is true of one node only, so it stays behind
+        const said = p.text.__said ?? p.text.textContent, tree = [...this.objs.values()].find((o) => o.type === "treeref" && !o.removed && o.members.includes(a.target));
+        const label = a.label ?? (/^(the )?root$/i.test(said) && tree && tree.members[0] !== a.target ? "" : said);
+        if (String(label) !== said) this._squashLabel(tl, p.text, String(label), t);
         this._movePointer(tl, p, a.target, t);
         // a pointer that follows this one ("j follows i, one to the right") moves with it, the pair
         // side by side, even off the end of the array (where it points at an empty slot)
@@ -2524,7 +2538,10 @@ export class Motion extends Direction {
   _stowBehind(tl, si, at) {
     // an object a later scene still refers to (moves, focuses, morphs) stays as it is
     this._refs ||= sceneRefs(this.video || { scenes: [] });
-    const later = (o) => this._refs.slice(si).some((r) => mentions(r.used, o.id));
+    const uses = this._refs.slice(si), named = (id) => uses.some((r) => mentions(r.used, id));
+    // a tree's nodes go by their own ids, so naming the tree names them all
+    const kept = new Set([...this.objs.values()].filter((o) => o.type === "treeref" && !o.removed && named(o.id)).flatMap((o) => o.members || []));
+    const later = (o) => kept.has(o.id) || named(o.id);
     const behind = [...this.objs.values()].filter((o) => o.g && o.scene < si && o.type !== "treeref" && !o.stowed && !later(o));
     if (!behind.length) return;
     for (const o of behind) o.stowed = true;
@@ -2602,10 +2619,11 @@ export function sceneRefs(video) {
     return { made, used };
   });
 }
-// whether an id (or a part of it, "m6.rhs" of "m6") is among the strings used
+// whether an id is among the strings used, or another part of the same thing is: "m6.rhs" of "m6", and
+// "row[5]" when only "row" or "row[4]" is named (the blocks nobody named were hidden from a row that went on)
 export function mentions(used, id) {
-  const base = String(id).split(".")[0];
-  for (const u of used) if (u === id || u === base || u.split(".")[0] === base) return true;
+  const whole = (x) => String(x).split(/[[#:.]/)[0], base = whole(id);
+  for (const u of used) if (u === id || whole(u) === base) return true;
   return false;
 }
 // Whether the picture in scene `si` can be built from that scene on: no object an earlier scene made

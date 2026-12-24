@@ -363,6 +363,13 @@ JSON object and nothing else: {"title": str, "summary": str}.
 Use American English."""
 
 
+def _split_brief(name: str, teaches: list[str]) -> str:
+    """What one of a long note's several videos is told it's for. Never the note's own name: from "Lists, Stacks,
+    and Queues" the video about linked lists was titled with stacks and queues, which another video teaches."""
+    return (f"Topic: {name}\nThis is one of several made from a long note. It teaches these lectures and nothing else; the "
+            "title and summary name only what they teach, not what the others cover:\n" + "".join(f"- {t}\n" for t in teaches))
+
+
 PART_WORDS = 1900  # of notes in one video: what its nine minutes hold (direct.length)
 DRILL = re.compile(r"\b(practice|problem.solving|exercises|review questions)\b", re.I)  # lectures that teach nothing new
 
@@ -511,7 +518,7 @@ def _generate_youtube(vault: Vault, note_name: str, section: str, focus: str, co
             pass
     if lesson is None:
         log("Naming the video")
-        prompt = f"Note: {note_name}\n" + (f"Section: {section}\n" if section else "") + \
+        prompt = (_split_brief(section, teaches) if teaches else f"Note: {note_name}\n" + (f"Section: {section}\n" if section else "")) + \
             (f"The video should focus on: {focus}\n" if focus else "") + f"\n<note>\n{body}\n</note>"
         with llm.usage_tag(f"{note_name} › {section}" if section else note_name):
             named = _ask_json(YOUTUBE_SYSTEM, prompt, tier="light", step="youtube")
@@ -657,8 +664,8 @@ def _generate(vault: Vault, note_name: str, section: str, focus: str, context: s
         if section not in titles:
             raise ValueError(f"no heading {section!r} in {note_name}; headings: {'; '.join(titles[:40])}")
         body = extract_section(body, section)
-    prompt = f"Note: {note_name}\n"
-    if section:
+    prompt = _split_brief(section, teaches) if teaches else f"Note: {note_name}\n"
+    if section and not teaches:
         prompt += f"Section: {section}\n"
     if focus:
         prompt += f"The learner wants to focus on: {focus}\n"
