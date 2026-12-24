@@ -1605,6 +1605,18 @@ def generate_plan(plan_id: str):
                             meta={"kind": "unit" if p.kind == "unit" else "plan", "title": p.title, "plan": plan_id, "keys": keys})}
 
 
+@app.post("/api/plans/{plan_id}/fill")
+def fill_plan(plan_id: str):
+    """Find the lectures no video of this plan teaches, and add videos for them, ready to be made."""
+    p = _plan(plan_id)
+
+    def work(job):
+        new = plans.fill_plan(plan_id, log=lambda m: job.__setitem__("stage", m))
+        return {"added": [l.section for l in plans.get(plan_id).lessons if l.key in new]}
+
+    return {"job": _run_job(work, with_status=True, meta={"kind": "fill", "title": f"Finding missing lectures: {p.title}", "plan": plan_id})}
+
+
 class Regen(BaseModel):
     keys: list[str] = []  # just these lessons; empty means every lesson in the plan
 
@@ -1631,18 +1643,6 @@ def write_exam(plan_id: str):
 
 class Done(BaseModel):
     done: bool = True
-@app.post("/api/plans/{plan_id}/fill")
-def fill_plan(plan_id: str):
-    """Find the lectures no video of this plan teaches, and add videos for them, ready to be made."""
-    p = _plan(plan_id)
-
-    def work(job):
-        new = plans.fill_plan(plan_id, log=lambda m: job.__setitem__("stage", m))
-        return {"added": [l.section for l in plans.get(plan_id).lessons if l.key in new]}
-
-    return {"job": _run_job(work, with_status=True, meta={"kind": "fill", "title": f"Finding missing lectures: {p.title}", "plan": plan_id})}
-
-
 
 
 @app.post("/api/plans/{plan_id}/sessions/{session_id}/done")

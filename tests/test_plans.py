@@ -292,7 +292,7 @@ def test_stopping_a_unit_puts_its_lessons_back(unit_vault, monkeypatch):
     monkeypatch.setattr(plans, "Vault", lambda *a, **k: unit_vault)
     started = threading.Event()
 
-    def slow(vault, note, section, focus, context, log, video=True):
+    def slow(vault, note, section, focus, context, log, video=True, teaches=()):
         started.set()
         while True:  # a long video: logs a step now and then until stopped
             log("Rendering and checking the video (round 1)")

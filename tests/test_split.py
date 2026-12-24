@@ -1,13 +1,16 @@
 """A note with more than one video's worth becomes several videos, and no lecture is left out."""
+import json
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
 
 from engram import lessons, llm, plans, shorts, vault, video
-from engram.schema import Plan, Video
+from engram.schema import Lesson, Plan, Video
 from tests.test_recovery import made  # noqa: F401 (a plan with every model call faked)
 from tests.test_video import GOOD
 
+ROOT = Path(__file__).parent.parent
 TOPICS = ["L1 — Arrays", "L2 — Linked Lists", "L3 — Stacks", "L4 — Queues", "L5 — Practice Questions"]
 BODY = "# Lists\n" + "\n".join(f"## {t}\n" + f"{t.split()[-1].lower()}word " * 900 for t in TOPICS)
 
@@ -60,7 +63,7 @@ def test_limits_are_not_mistaken_for_a_bad_split(monkeypatch):
 
 @pytest.fixture
 def long_note(made, monkeypatch):  # noqa: F811
-    made.vault.read = lambda name: {"body": BODY, "sections": [], "lectures": TOPICS}
+    made.vault.read = lambda name: {"body": BODY, "sections": [{"title": t} for t in TOPICS], "lectures": TOPICS}
     made.left = {}
     monkeypatch.setattr(lessons, "untaught", lambda v, body, lectures: {t: "all" for t in lectures if t in made.left})
     monkeypatch.setattr(lessons, "split_note", lambda body, lectures, beside=(): [
@@ -116,3 +119,40 @@ def test_untaught_needs_an_answer_for_every_lecture(monkeypatch):
     assert lessons.untaught(Video.model_validate(GOOD), BODY, TOPICS[2:]) == {TOPICS[2]: "push and pop"}
     with pytest.raises(ValueError):
         lessons.untaught(Video.model_validate(GOOD), BODY, TOPICS[1:])
+
+
+FULL = json.loads((ROOT / "examples" / "demo-heap-insertion.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("make", ["full", "questions", "youtube"])
+@pytest.mark.parametrize("entry", [
+    {"note": "Lists"}, {"note": "Lists", "section": "L3 — Stacks"},
+    {"note": "Lists", "section": "Stacks and Queues", "teaches": ["L3 — Stacks", "L4 — Queues"]}], ids=["whole note", "lecture", "split"])
+def test_everything_can_be_made_in_every_format(long_note, monkeypatch, make, entry):
+    from engram import clarity
+
+    asked, ask = [], lessons._ask_json
+    monkeypatch.setattr(lessons, "_ask_json", lambda system, prompt, cls=None, **k: (asked.append(prompt), Lesson.model_validate(FULL))[1]
+                        if system == lessons.SYSTEM else ask(system, prompt, **k))
+    monkeypatch.setattr(clarity, "proofread", lambda *a, **k: None)
+    monkeypatch.setattr(video, "storyboard", lambda *a, **k: Video.model_validate(GOOD))
+    make_video = video.make_video
+
+    def with_folder(work, *a, **k):
+        (video.FILM / work.id).mkdir(parents=True, exist_ok=True)
+        return make_video(work, *a, **k)
+    monkeypatch.setattr(video, "make_video", with_folder)
+    plans.create(Plan.model_validate({"id": "u-2", "title": "Unit 2", "kind": "unit", "make": "youtube", "lessons": [{**entry, "make": make}]}))
+    out = plans.generate_pending("u-2", jobs=1, log=lambda m: None, keys=["l1"])
+    p = plans.get("u-2")
+    assert out["errors"] == 0 and p.lessons[0].status == "ready", p.lessons[0].error
+    lesson = long_note.store.get(p.lessons[0].lesson_id)
+    assert lesson.youtube == (make == "youtube") and bool(lesson.video) == (make != "questions")
+    assert bool(lesson.practice) == (make != "youtube")
+    if "teaches" in entry:
+        assert lesson.teaches == entry["teaches"] and lesson.source_section == ""
+        assert all("stacksword" in a and "arraysword" not in a for a in asked)
+    elif "section" in entry:
+        assert lesson.source_section == entry["section"] and len(p.lessons) == 1
+    else:  # a whole long note: its videos split, in the format that was picked
+        assert [l.make for l in p.lessons[1:]] == ([] if make == "questions" else [make] * 3)

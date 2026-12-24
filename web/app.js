@@ -3051,7 +3051,7 @@ async function viewCourse(name, note) {
   const seen = have.map((p) => p.cards).filter((c) => c.accuracy != null && c.reviews), reviews = seen.reduce((a, c) => a + c.reviews, 0);
   const right = reviews ? seen.reduce((a, c) => a + c.accuracy * c.reviews, 0) / reviews : null;
 
-  const picker = coursePicker(name, units, rows, () => { if (at()) redraw(); });
+  const picker = coursePicker(name, units, rows, () => { if (at()) redraw(); }, `course:${name}`, have.find((p) => p.make));
   const stops = flat ? (plans[0] ? sessionStops(plans[0], next?.s, picker) : rows[0].map((l) => lectureStop(l, { picker })))
     : units.map((u, ui) => h("li", { class: plans[ui] && plans[ui] === next?.p ? "is-next" : "", "data-reveal": "" }, unitStop(u, rows[ui], plans[ui], isDone(plans[ui]), `#/unit/${encodeURIComponent(name)}/${ui + 1}`, picker.unitBox(ui))));
   // a course that is one plan has that plan's tools here; a course with units keeps them on each unit
@@ -3091,7 +3091,7 @@ function unitStop(u, lessons, plan, done, unmade, box) {
 }
 
 // Pick lectures anywhere in the course and make them in one go, each in its own unit's plan (set up if it isn't yet).
-function coursePicker(hub, units, rows, redraw, key = `course:${hub}`) {
+function coursePicker(hub, units, rows, redraw, key = `course:${hub}`, plan = null) {
   const idOf = (l) => `${l.note}\u0000${l.section}`;
   const open = rows.map((ls) => ls.filter((l) => l.status === "pending" || l.status === "error")), every = open.flat();
   const picked = new Set(every.map(idOf).filter((k) => picks.get(key)?.has(k)));
@@ -3100,6 +3100,7 @@ function coursePicker(hub, units, rows, redraw, key = `course:${hub}`) {
   const tick = (ls, on) => { for (const l of ls) { const k = idOf(l); on ? picked.add(k) : picked.delete(k); const b = boxes.get(k); if (b) b.checked = on; } paint(); };
   const all = h("input", { type: "checkbox", class: "s-box", onchange: () => tick(every, all.checked) });
   const make = makeSelect(), narr = narratorSelect();
+  if (plan?.make) make.value = plan.make; // a course made as videos goes on as videos
   const go = h("button", { class: "btn primary small", onclick: async () => {
     go.disabled = true;
     const n = picked.size;

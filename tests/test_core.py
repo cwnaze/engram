@@ -143,7 +143,7 @@ def test_generate_waits_out_the_limit_and_resumes(tmp_path, monkeypatch):
     monkeypatch.setattr(lessons, "wait_until", lambda when: None)
     calls, logs = [], []
 
-    def fake(vault, note, section, focus, context, log, draft, video=True):
+    def fake(vault, note, section, focus, context, log, draft, video=True, teaches=()):
         calls.append(draft)
         if len(calls) == 1:
             draft.write_text("{}", encoding="utf-8")  # the practice half got saved before the limit hit

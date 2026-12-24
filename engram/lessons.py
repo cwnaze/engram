@@ -253,15 +253,20 @@ def _ask_json(system: str, prompt: str, model_cls=None, *, effort: str | None = 
     raise llm.LLMError(f"Claude's reply didn't match the lesson format: {last_err[:300]}")
 
 
+def lesson_draft(note_name: str, section: str = "", focus: str = "", context: str = "", teaches: list[str] = ()) -> Path:
+    key = hashlib.sha1("\0".join((note_name, section, focus, context, *teaches)).encode()).hexdigest()[:12]
+    return DRAFTS / f"lesson-{key}.json"
+
+
 def generate(vault: Vault, note_name: str, section: str = "", focus: str = "", context: str = "", log=lambda m: None,
-             video: bool = True) -> Lesson:
+             video: bool = True, teaches: list[str] = ()) -> Lesson:
     """Make a lesson, and if the Claude usage limit hits partway, wait for it to reset and carry on
     from what's saved (the written practice half and every storyboard) instead of starting over.
-    Without `video`, only the guided problems and practice questions (add_video makes it later)."""
+    Without `video`, only the guided problems and practice questions (add_video makes it later).
+    `teaches`: the lectures of the note it's for, when the note takes several (split_note)."""
     # named by what's being made, so a restarted server picks the same draft (and its saved
     # storyboards) back up instead of starting over
-    key = hashlib.sha1("\0".join((note_name, section, focus, context)).encode()).hexdigest()[:12]
-    draft = DRAFTS / f"lesson-{key}.json"
+    draft = lesson_draft(note_name, section, focus, context, teaches)
     last = ""
 
     def step(m: str) -> None:
@@ -272,7 +277,7 @@ def generate(vault: Vault, note_name: str, section: str = "", focus: str = "", c
     while True:
         try:
             with llm.usage_tag(f"{note_name} › {section}" if section else note_name):
-                lesson = _generate(vault, note_name, section, focus, context, step, draft, video)
+                lesson = _generate(vault, note_name, section, focus, context, step, draft, video, teaches)
             draft.unlink(missing_ok=True)
             return lesson
         except llm.LimitError as e:
@@ -642,12 +647,12 @@ def wait_until(when: datetime) -> None:
 
 
 def _generate(vault: Vault, note_name: str, section: str, focus: str, context: str, log, draft: Path,
-              video: bool = True) -> Lesson:
+              video: bool = True, teaches: list[str] = ()) -> Lesson:
     note = vault.read(note_name)
     if note is None:
         raise KeyError(note_name)
-    body = strip_for_prompt(note["body"])
-    if section:
+    body = material(note["body"], teaches=teaches)
+    if section and not teaches:  # with `teaches`, the section is this lesson's name, not a heading
         titles = [s["title"] for s in note["sections"]]
         if section not in titles:
             raise ValueError(f"no heading {section!r} in {note_name}; headings: {'; '.join(titles[:40])}")
@@ -668,7 +673,7 @@ def _generate(vault: Vault, note_name: str, section: str, focus: str, context: s
         from .video import _tagged, storyboard
 
         pool = ThreadPoolExecutor(max_workers=1)
-        topic = Lesson(title=section or note_name, summary=focus, source_section="", youtube=True)
+        topic = Lesson(title=section or note_name, summary=focus, source_section="", teaches=list(teaches), youtube=True)
         ahead = pool.submit(_tagged(storyboard), note_name, body, topic, context)
         pool.shutdown(wait=False)
     if resumed:  # the practice half was written before the limit hit
@@ -678,7 +683,7 @@ def _generate(vault: Vault, note_name: str, section: str, focus: str, context: s
         lesson = _ask_json(SYSTEM, prompt, Lesson, tier="bulk", step="lesson")
         lesson.id = slug(lesson.title)
         lesson.source_note = note_name
-        lesson.source_section = section
+        lesson.source_section, lesson.teaches = "" if teaches else section, list(teaches)
         draft.parent.mkdir(parents=True, exist_ok=True)
         draft.write_text(lesson.model_dump_json(), encoding="utf-8")
         from . import clarity
@@ -700,7 +705,7 @@ def _generate(vault: Vault, note_name: str, section: str, focus: str, context: s
     lesson.video, _ = make_video(lesson, note_name, body, context, log=log, resume=resumed, board=ahead.result if ahead else None)
     lesson.visualize = []
     lesson.source_note = note_name
-    lesson.source_section = section
+    lesson.source_section, lesson.teaches = "" if teaches else section, list(teaches)
     return lesson
 
 

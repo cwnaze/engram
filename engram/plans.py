@@ -389,7 +389,7 @@ def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool 
                 _live_write(plan_id)
 
             lessons_mod.check_stop()  # stopped before this lesson's turn came
-            if what == "youtube":
+            if what != "questions":  # anything with a video: one holds only so much
                 while True:
                     try:
                         grown.extend(split_entry(vault, plan_id, key, log=stage))
@@ -405,7 +405,7 @@ def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool 
                 lesson = lessons_mod.generate_youtube(vault, spec.note, spec.section, spec.focus, context, log=stage,
                                                       shorts=True, shorts_failed=shorts_failed, teaches=spec.teaches)
             else:
-                lesson = lessons_mod.generate(vault, spec.note, spec.section, spec.focus, context, log=stage, video=what == "full")
+                lesson = lessons_mod.generate(vault, spec.note, spec.section, spec.focus, context, log=stage, video=what == "full", teaches=spec.teaches)
             lessons_mod.store.save(lesson)
             with editing(plan_id) as p:  # noted before anything else can fail, so a retry finds it
                 next(l for l in p.lessons if l.key == key).lesson_id = lesson.id
@@ -485,7 +485,7 @@ def _add_videos(plan_id: str, key: str, videos: list[dict]) -> list[str]:
             if not teaches:
                 continue
             k = _next_id("l", [l.key for l in plan.lessons])
-            plan.lessons.insert(at, PlanLesson(key=k, note=entry.note, section=v["title"], teaches=teaches, make="youtube"))
+            plan.lessons.insert(at, PlanLesson(key=k, note=entry.note, section=v["title"], teaches=teaches, make=make_of(plan, entry)))
             for s in plan.sessions:
                 if s.phase != "learn" and key in s.lessons and not s.exam_id:
                     s.lessons.insert(s.lessons.index(key) + 1 + len(new), k)
@@ -502,7 +502,8 @@ def split_entry(vault: Vault, plan_id: str, key: str, log=lambda m: None) -> lis
     takes the first and the plan gains the rest, made when they're picked (or with the whole plan)."""
     plan = get(plan_id)
     entry = next(l for l in plan.lessons if l.key == key)
-    if entry.section or entry.teaches or entry.focus or entry.lesson_id or lessons_mod.youtube_draft(entry.note, context=plan.context).exists():
+    if entry.section or entry.teaches or entry.focus or entry.lesson_id \
+            or any(d(entry.note, context=plan.context).exists() for d in (lessons_mod.youtube_draft, lessons_mod.lesson_draft)):
         return []
     note = vault.read(entry.note)
     lectures = (note or {}).get("lectures") or []
