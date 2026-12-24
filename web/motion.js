@@ -29,6 +29,9 @@ const STAGGER = 3 * FR;
 // a label's words, chiming as they're said, step up the key from the chime's own note: C D E G A
 // (equal-tempered ratios; engram/sfx.py word_chime is the C)
 const WORD_NOTES = [1, 1.122462, 1.259921, 1.498307, 1.681793];
+// a pointer with no label shows its id only when that's a name a viewer would know it by, never the
+// script's own shorthand ("cur", "p1")
+const MARKER = /^([ijk]|lo|hi|low|high|mid|left|right|front|back|top|head|tail|root|slow|fast|start|end|min|max|pivot)$/i;
 const STEP = 0.2; // seconds between the clicks of something built step by step (an array's boxes, a tree's nodes)
 const HALF_HEAD = 3.5; // half an arrowhead's length, in stroke widths (7-wide marker, 10-unit viewBox)
 // Overshoot on everything reads as generated and makes nothing feel heavier than anything else, so
@@ -1024,7 +1027,7 @@ export class Motion extends Direction {
         const inner = el("g", { class: "m-inner" }, g);
         const up = spec.side !== "bottom";
         const arrow = el("path", { d: up ? "M-16,-6 L16,-6 L0,14 z" : "M-16,6 L16,6 L0,-14 z", fill: colorVar(c || "c2") }, inner);
-        const t = this._free(this._label(inner, spec.label || spec.id, TEXT.S * 0.85, colorVar(c || "c2"), 750));
+        const t = this._free(this._label(inner, spec.label || (MARKER.test(spec.id) ? spec.id : ""), TEXT.S * 0.85, colorVar(c || "c2"), 750));
         this._trackLabel(t, 2);
         t.setAttribute("y", up ? -34 : 34);
         gsap.set(inner, { scale: 0, opacity: 0, transformOrigin: "50% 50%" });
@@ -2058,7 +2061,16 @@ export class Motion extends Direction {
         a = this._onAxes(a);
         const group = this._group(a.id);
         const p = this.toWorld(a.x, a.y);
-        const from = group?.c || this.pos(this._resolve(a.id)[0]?.id);
+        const line = this._resolve(a.id)[0];
+        if (line?.type === "arrow") { // drawn where it is, so it's slid by how far its tail goes (its group stands at
+          // the canvas's corner: measured from there, one low in the frame counted as another scene's and was thrown out of view)
+          const dx = p.x - line.a.x, dy = p.y - line.a.y, far = Math.hypot(dx, dy) > W; line.a = { x: p.x, y: p.y }; line.b = { x: line.b.x + dx, y: line.b.y + dy };
+          line.scene = this.scene;
+          if (far) tl.set(line.g, { x: p.x - line.tail.x, y: p.y - line.tail.y }, t);
+          else tl.to(line.g, { x: p.x - line.tail.x, y: p.y - line.tail.y, duration: size, ease: EASE.move }, t);
+          return t + size;
+        }
+        const from = group?.c || this.pos(line?.id);
         for (const s of this.objs.values()) { // put into a slot: what the slot showed (its number) makes way
           const m = !s.removed && s.type === "box" && s.scene === this.scene && /^(.*)\[(\d+)\]$/.exec(s.id), at = m && this._home(s);
           if (!at || Math.hypot((at.x0 + at.x1) / 2 - p.x, (at.y0 + at.y1 - (s.tagEl ? 56 : 0)) / 2 - p.y) > 24 || String(a.id).startsWith(m[1])) continue;
@@ -2092,11 +2104,6 @@ export class Motion extends Direction {
         }
         const o = this._resolve(a.id)[0];
         if (!o) { this._warn(a, "nothing by that id is on screen"); return t; }
-        if (o.type === "arrow") { // drawn where it is, so it's slid by how far its tail goes
-          const dx = p.x - o.a.x, dy = p.y - o.a.y; o.a = { x: p.x, y: p.y }; o.b = { x: o.b.x + dx, y: o.b.y + dy };
-          tl.to(o.g, { x: p.x - o.tail.x, y: p.y - o.tail.y, duration: size, ease: EASE.move }, t);
-          return t + size;
-        }
         o.home = { x: p.x, y: p.y }; // where it stands after the move, for layout checks
         return this._arcMove(tl, o, p.x, p.y, t, size, a.arc ?? 0.22);
       }
