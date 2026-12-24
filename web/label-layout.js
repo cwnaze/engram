@@ -21,7 +21,7 @@ export function placeLabels(labels, frame, gap) {
     if (x >= frame.right || x + r.width <= frame.left || y >= frame.bottom || y + r.height <= frame.top) continue;
     let group = groups.get(key);
     if (!group) {
-      group = { left: x, top: y, right: x + r.width, bottom: y + r.height, priority, parts: [] };
+      group = { left: x, top: y, right: x + r.width, bottom: y + r.height, priority, code: key.type === "code", parts: [] };
       groups.set(key, group);
     }
     group.left = Math.min(group.left, x);
@@ -32,7 +32,7 @@ export function placeLabels(labels, frame, gap) {
   }
 
   const occupied = [];
-  for (const box of [...groups.values()].sort((a, b) => a.priority - b.priority)) {
+  for (const box of [...groups.values()].sort((a, b) => (b.code - a.code) || a.priority - b.priority)) {
     if (box.parts[0].item.key.type === "math" && box.parts.length > 1) {
       // During a rearrangement, or when a changed glyph overhangs its advance,
       // keep terms on their own baseline and reserve their actual painted width.
@@ -50,7 +50,8 @@ export function placeLabels(labels, frame, gap) {
     const fits = (x, y) => occupied.every((b) => x >= b.right + gap || x + width <= b.left - gap ||
       y >= b.bottom + gap || y + height <= b.top - gap);
     let left = box.left, top = box.top;
-    if (!fits(left, top)) {
+    // (a block of code stays on its dark ground, which doesn't move: other labels make way for it)
+    if (box.parts[0].item.key.type !== "code" && !fits(left, top)) {
       // A nearest free rectangle touches an obstacle or the frame on at least one axis.
       const xs = [left, frame.left, frame.right - width], ys = [top, frame.top, frame.bottom - height];
       for (const b of occupied) {

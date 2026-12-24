@@ -40,3 +40,12 @@ test("overhanging math terms retain a common baseline and clear adjacent caption
   assert.equal(next.dy, first.dy);
   assert.ok(caption.dx || caption.dy);
 });
+
+test("code stays on its ground, and a label over it makes way", () => {
+  const src = { type: "code" };
+  const lines = [label(100, 80, 200, src, 0), label(100, 110, 200, src, 0)];
+  const name = label(120, 80, 60, {}, 0);
+  placeLabels([name, ...lines], frame, 8);
+  assert.ok(lines.every((l) => l.dx === 0 && l.dy === 0));
+  assert.ok(name.dx || name.dy);
+});

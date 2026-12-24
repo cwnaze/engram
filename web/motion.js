@@ -1515,6 +1515,7 @@ export class Motion extends Direction {
       // loses it for as long as something else is in focus
       if (o.type === "caption") { tl.to(o.g, { opacity: 1, duration: 9 * FR, ease: "power2.out" }, t); continue; }
       const on = targets.has(o);
+      if (o.aside && !on) continue; // faded out for a low shot (see _setAside)
       const edgeOn = (o.type === "edge") && targets.has(this.objs.get(o.from)) && targets.has(this.objs.get(o.to));
       tl.to(o.g, { opacity: !targets.size || on || edgeOn ? 1 : this.dim, duration: 9 * FR, ease: "power2.out" }, t);
       // a text's glow is a blurred copy of its letters: at full strength it smeared small type

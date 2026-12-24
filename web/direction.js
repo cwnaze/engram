@@ -324,9 +324,45 @@ export class Direction {
     const d = this.reduced ? 0.01 : num(a.duration, clamp(1.05 + swing * 0.95, 1.0, 2.6));
     this.aim = to; this.shotView = view; this.shotIds = ids; this._shotIn = this._beat;
     this.camAimed = view !== "top" || ids.length > 0; this.framed = view === "top" ? to : null;
+    this._setAside(tl, ids, to, t + (to.tilt ? 0.1 : d * (from.tilt ? 0.6 : 0.3)));
     this._glide = view === "top" ? [1.08, 0.95] : [0.95, 1.1];
     tl.to(this.cam, { ...to, duration: d, ease: "power3.inOut", onUpdate: () => this.applyCam() }, t);
     return t + d * 0.82; // it's settled enough to go on
+  }
+
+  // What a shot of particular things leaves out of the picture fades out for it, and comes back with the next
+  // shot. Seen from overhead: whatever the frame's edge would cut through (a code panel standing half in view
+  // over the tree being shown). In a short, from low down: a row lying flat behind the solid thing being shown
+  // (unreadable, hidden behind it with one box sticking out at the side).
+  _setAside(tl, ids, to, t) {
+    const { w: W, h: H } = this.frame, named = new Set(ids.flatMap((id) => this._resolve(id)).flatMap((o) => this._group(o.id)?.parts || [o]));
+    for (const o of this.aside || []) if (!o.removed) { o.aside = false; tl.to(o.g, { opacity: 1, duration: 0.4, ease: "power1.out" }, t); }
+    this.aside = []; if (!named.size) return;
+    const mine = [...this.objs.values()].filter((o) => o.g && o.type !== "treeref" && o.scene === this.scene && !o.removed && !o.three && !o.hud && !o.away && o.type !== "caption");
+    const out = new Set();
+    if (to.tilt >= 60 && H > W && [...named].every((o) => o.three)) mine.forEach((o) => out.add(o));
+    else if (!to.tilt) {
+      const x0 = to.x - W / 2 / to.s, x1 = to.x + W / 2 / to.s, y0 = to.y - H / 2 / to.s, y1 = to.y + H / 2 / to.s;
+      for (const o of mine) {
+        if (named.has(o) || out.has(o) || ["edge", "pointer", "arrow"].includes(o.type)) continue;
+        const h = this._home(o); if (!h || h.x0 >= x0 && h.x1 <= x1 && h.y0 >= y0 && h.y1 <= y1) continue;
+        const whole = /^(.*?)(\[\d+\]|#\d+|:\d+)$/.exec(o.id)?.[1] ?? o.id; // a row, or a block of code, goes as one
+        for (const m of this._group(whole)?.parts || [o]) if (!named.has(m)) out.add(m);
+      }
+      // joined things go or stay together: a tree standing apart goes whole, and one we're in close on keeps its edges
+      const joined = mine.filter((o) => o.type === "edge").map((e) => [this._held(e.from, e.A), this._held(e.to, e.B)]), seen = new Set();
+      for (const o of [...out]) {
+        if (seen.has(o)) continue;
+        const all = new Set([o]);
+        for (let n = 0; n !== all.size;) { n = all.size; for (const [p, q] of joined) if (all.has(p) || all.has(q)) { all.add(p); all.add(q); } }
+        const close = all.size > 1 && [...all].some((x) => named.has(x));
+        for (const x of all) { seen.add(x); if (close) out.delete(x); else if (all.size > 1 && mine.includes(x)) out.add(x); }
+      }
+      const gone = new Set([...out].map((o) => o.id));
+      for (const o of mine) if (!named.has(o) && (o.type === "edge" ? gone.has(o.from) || gone.has(o.to) : o.type === "pointer" && gone.has(o.at ?? o.target))) out.add(o);
+    }
+    this.aside = [...out].filter((o) => !named.has(o));
+    for (const o of this.aside) { o.aside = true; tl.to(o.g, { opacity: 0, duration: 0.35, ease: "power1.in" }, t); }
   }
 
   // After each beat's actions: the picture is framed to what's in it. Small things in a big empty frame
@@ -623,11 +659,13 @@ export class Direction {
     let done = t;
     if (was.length && !solid) {
       this._glide = [1.15, 0.85];
+      // seen from overhead already, there's no camera to wait for: the flat one is there on its word
+      const lag = !this.aim?.tilt && !this.reduced ? 0.4 : 1;
       done = a.stay ? t : this._shot(tl, { do: "shot", view: "top", focus: a.focus || [] }, t);
-      for (const x of was) { this._set3(x, tl, t + 0.35, { rise: 0.004, name: 0, explode: 0, lift: 0 }, 1.15, "power2.inOut"); tl.to(x.inner, { opacity: 0, duration: 0.02 }, t + 1.5); }
-      this._enter(tl, made, t + 0.95);
+      for (const x of was) { this._set3(x, tl, t + 0.35 * lag, { rise: 0.004, name: 0, explode: 0, lift: 0 }, 1.15 * lag, "power2.inOut"); tl.to(x.inner, { opacity: 0, duration: 0.02 }, t + 1.5 * lag); }
+      this._enter(tl, made, t + 0.95 * lag);
       if (!a.stay && !a.focus) this.camAimed = false;
-      return Math.max(done, t + 2.1);
+      return Math.max(lag < 1 ? t : done, t + 2.1 * lag);
     }
     if (solid && !was.length) {
       this._glide = [0.9, 1.22];
