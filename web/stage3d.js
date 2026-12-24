@@ -256,7 +256,9 @@ export class Stage3D {
     th.body.add(g); th.model = g; th.idle = g.userData.idle; th.high = z.h * k; th.scale = k;
     th.shadow = [z.w * k, z.d * k];
     o.w = z.w * k * U; o.h = Math.max(z.d * k * U, o.w * 0.5); o.high = th.high * U;
-    if (modelOf(s.model || s.icon || "")?.startsWith("icon:")) { g.rotation.order = "YXZ"; th.lies = { foot: g.children.at(-1), h: z.h * k }; }
+    // (a clock or a phone too: from straight above, a standing one is only its top edge)
+    if (["clock", "phone"].includes(modelOf(s.model || s.icon || ""))) { g.rotation.order = "YXZ"; th.lies = { h: z.h * k }; }
+    else if (modelOf(s.model || s.icon || "")?.startsWith("icon:")) { g.rotation.order = "YXZ"; th.lies = { foot: g.children.at(-1), h: z.h * k }; }
     th.parts = g.children.map((c) => ({ c, at: c.position.clone() }));
     const mid = new T.Vector3(0, z.h / 2, 0);
     for (const p of th.parts) { const q = new T.Box3().setFromObject(p.c).getCenter(new T.Vector3()).divideScalar(k); q.applyAxisAngle(new T.Vector3(0, 1, 0), -g.rotation.y); p.out = q.clone().sub(mid); p.out.y = Math.max(0, q.y) * 0.8; p.out.x *= 0.9; p.out.z *= 0.9; }
@@ -582,7 +584,7 @@ export class Stage3D {
     th.aim?.();
     if (th.lies) { // a cut-out seen from above would be an edge on a disk: it lies back to show its face
       const f = Math.min(1, Math.max(0, 1 - (this.m.cam.tilt || 0) / 32)), e = f * f * (3 - 2 * f), g = th.model;
-      g.rotation.x = -e * Math.PI / 2; g.position.set(0, e * 0.045 * th.scale, (e * th.lies.h) / 2); th.lies.foot.scale.setScalar(Math.max(0.001, 1 - e));
+      g.rotation.x = -e * Math.PI / 2; g.position.set(0, e * 0.045 * th.scale, (e * th.lies.h) / 2); th.lies.e = e; th.lies.foot?.scale.setScalar(Math.max(0.001, 1 - e));
     }
     if (th.grow) th.grow.scale.setScalar(Math.max(0.001, (k.draw ?? 1) * (k.long ?? 1)));
     if (th.yaws) { th.grow.rotation.y = k.yaw; const [ax, ay, az] = th.yaws, c = Math.cos(k.yaw), s = Math.sin(k.yaw); th.anchor = [(ax * c + az * s) * k.long, ay, (az * c - ax * s) * k.long]; }
@@ -722,7 +724,7 @@ export class Stage3D {
   _names(pose, fit) {
     for (const th of this.things.values()) {
       const o = th.o, tags = [];
-      if (o.name3) tags.push([o.name3, th.anchor ? new T.Vector3(...th.anchor) : new T.Vector3(0, 0, (o.h / 2 || 60) / U), th.anchor ? [26, -26] : [0, 46]]);
+      if (o.name3) tags.push([o.name3, th.anchor ? new T.Vector3(...th.anchor) : new T.Vector3(0, 0, Math.max((o.h / 2 || 60) / U, ((th.lies?.e || 0) * (th.lies?.h || 0)) / 2)), th.anchor ? [26, -26] : [0, 46]]);
       if (th.tags && !th.tagEls) th.tagEls = th.tags.map(([text]) => this.m.hudLabel(text, o));
       th.tagEls?.forEach((el, i) => tags.push([el, new T.Vector3(...th.tags[i][1]), [0, 0]]));
       for (const [el, at, [dx, dy]] of tags) {

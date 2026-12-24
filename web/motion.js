@@ -925,6 +925,16 @@ export class Motion extends Direction {
         this._trackLabel(group, 1);
         o.w = total + 30; o.h = size * 1.3;
         o.font = [size, spec.type === "title" ? 750 : 650, spec.type === "title" ? "var(--m-display)" : "var(--m-font)"];
+        // words placed to hang off the side of a wide frame go in the middle, or just inside when something's there
+        // (the camera went over to fit them in, and the rest of the picture sat off to one side)
+        if (W > H && spec.on == null && total > 0 && !/#\d+$/.test(o.id)) {
+          const r = region(this.scene), half = o.w / 2, mid = r.x + W / 2;
+          if (p.x - half < r.x + 40 || p.x + half > r.x + W - 40) {
+            const taken = [...this.objs.values()].some((q) => { if (q === o || q.removed || !q.g || q.scene !== this.scene || ["treeref", "caption", "edge"].includes(q.type)) return false; const h = this._home(q); return h && h.x1 > mid - half - 40 && h.x0 < mid + half + 40 && h.y1 > p.y - o.h / 2 - 30 && h.y0 < p.y + o.h / 2 + 30; });
+            const x = taken ? Math.min(Math.max(p.x, r.x + 40 + half), r.x + W - 40 - half) : mid;
+            if (total + 80 < W) gsap.set(o.g, { x });
+          }
+        }
         this._halo(o, "rect");
         return [o];
       }
@@ -2042,6 +2052,17 @@ export class Motion extends Direction {
       const [p, q] = [a.a, a.b].map((id) => /^(.+)[[#](\d+)\]?$/.exec(String(id ?? ""))), row = p && q && p[1] === q[1] && this.objs.get(p[1]);
       if (row && (row.type === "array" || row.type === "row3" && this.objs.get(row.slots[0])?.type !== "bar")) a = { ...a, array: p[1], i: Number(p[2]), j: Number(q[2]) };
     }
+    // a row making room or closing a gap finishes before its next change starts: serving a queue's front and putting
+    // two more at its back on the same word, all at once, left a number stuck between two boxes
+    const row = ["insert", "remove", "swap", "set"].includes(a.do) && this.objs.get(a.array), shifts = a.do === "insert" || a.do === "remove";
+    if (!row) return this._do(tl, a, t);
+    if (row.busy?.tl === tl && (shifts || row.busy.shifts)) t = Math.max(t, row.busy.until);
+    const end = this._do(tl, a, t);
+    row.busy = { tl, shifts, until: end };
+    return end;
+  }
+
+  _do(tl, a, t) {
     const size = DUR[a.size] || DUR.standard;
     const directed = this.direct(tl, a, t); // shots, light and the 3D things' own actions (direction.js)
     if (directed != null) return directed;
@@ -2486,7 +2507,8 @@ export class Motion extends Direction {
         const said = p.text.__said ?? p.text.textContent, tree = [...this.objs.values()].find((o) => o.type === "treeref" && !o.removed && o.members.includes(a.target));
         // "index 0" says which slot it's at, so its number goes along
         const slot = /\[(\d+)\]$/.exec(a.target)?.[1], was = /\[(\d+)\]$/.exec(p.at ?? p.target)?.[1], named = /^(index|slot|spot|locker) (\d+)$/i.exec(said);
-        const label = a.label ?? (named && slot != null && named[2] === was ? `${named[1]} ${slot}` : /^(the )?root$/i.test(said) && tree && tree.members[0] !== a.target ? "" : said);
+        const count = /^(check|guess|try|probe) (\d+)$/i.exec(said); // "check 1" moved on is check 2
+        const label = a.label ?? (count ? `${count[1]} ${Number(count[2]) + 1}` : named && slot != null && named[2] === was ? `${named[1]} ${slot}` : /^(the )?root$/i.test(said) && tree && tree.members[0] !== a.target ? "" : said);
         if (String(label) !== said) this._squashLabel(tl, p.text, String(label), t);
         this._movePointer(tl, p, a.target, t);
         // a pointer that follows this one ("j follows i, one to the right") moves with it, the pair
