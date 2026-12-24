@@ -29,6 +29,7 @@ export const VIEWS = {
 const LIGHT = { table: [-38, 52], space: [-70, 34], field: [-64, 25], city: [-48, 36], stage: [-14, 70] };
 // a short: the middle its storyboard is written around, and the clear space its pictures have (engram/shorts.py)
 const TALL = { x: 480, y: 760, top: 130, bottom: 1310 };
+const CLEAR = 1350; // the lowest a short's picture reaches before the camera makes room (its captions start at 1385)
 const FROM = { left: -90, right: 90, back: 0, front: 180, top: null };
 
 export class Direction {
@@ -246,6 +247,50 @@ export class Direction {
     if (H <= W) return [0, room / 2];
     const lo = (room ? room + 40 : TALL.top) + h / 2, hi = TALL.bottom - h / 2;
     return [0, (lo > hi ? (lo + hi) / 2 : clamp(H / 2, lo, hi)) - H / 2];
+  }
+
+  // A short, as each frame is drawn: whatever would reach down into the burned-in captions (a thing on its
+  // way somewhere, one near the lens beside what the shot is of, a camera still catching up) has the
+  // camera hold the picture that much higher, and a little further back when there's no room above.
+  // Only this frame's camera changes: gives back a function that puts it as it was.
+  _clearCaptions() {
+    const { w: W, h: H } = this.frame, c = this.cam;
+    if (H <= W || !this.stage.ok) return null;
+    const m = this.svg.getScreenCTM(); if (!m || !(m.a > 0)) return null;
+    const pose = this.stage._pose(), fit = { W, H }, get = gsap.getProperty, V = pose.at.constructor;
+    const seen = (o) => { // how much of it can be seen now: 0 before it arrives and once it has left
+      if (!o.g?.isConnected) return 0;
+      const shape = o.words?.[0] || o.shape || o.inner || o.g; let k = getComputedStyle(shape).visibility === "hidden" ? 0 : 1;
+      for (let n = shape; k && n && n !== this.world && n !== this.hud; n = n.parentElement) k *= Number(getComputedStyle(n).opacity);
+      if (o.three?.group) k *= o.three.group.visible ? clamp(o.three.group.scale.x * 2, 0, 1) : 0;
+      return clamp(k * 3, 0, 1);
+    };
+    let low = CLEAR, high = H / 2, words = 90;
+    for (const o of this.objs.values()) {
+      if (["edge", "row3", "caption"].includes(o.type)) continue;
+      const k = seen(o); if (!k) continue;
+      const r = (o.shape || o.inner || o.g).getBoundingClientRect(), flat = r.width && r.height;
+      let x0 = (r.left - m.e) / m.a, x1 = (r.right - m.e) / m.a, y0 = (r.top - m.f) / m.d, y1 = (r.bottom - m.f) / m.d;
+      if (o.hud) { if (flat && y1 < H * 0.42) words = Math.max(words, 90 + (y1 + 16 - 90) * k); continue; } // the words standing at the top
+      // where it is on the ground: the drawing is measured lying flat
+      if (flat) { x0 = c.x + (x0 - W / 2) / c.s; x1 = c.x + (x1 - W / 2) / c.s; y0 = c.y + (y0 - H / 2) / c.s; y1 = c.y + (y1 - H / 2) / c.s; }
+      else if (o.three) { const x = Number(get(o.g, "x")) || 0, y = Number(get(o.g, "y")) || 0, w = (o.w || 120) / 2, h = (o.h || 120) / 2; x0 = x - w; x1 = x + w; y0 = y - h; y1 = y + h + (o.name3 ? 60 : 0); }
+      else continue;
+      const at = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(([x, y]) => this.stage.project(new V(x / U, 0, y / U), pose, fit));
+      if (at.some((p) => !p)) continue;
+      const xs = at.map((p) => p.x), ys = at.map((p) => p.y), top = Math.min(...ys), under = Math.max(...ys);
+      if (Math.max(...xs) < 0 || Math.min(...xs) > W || top > H || under < 0) continue; // out of the picture
+      const in_ = k * clamp((H - top) / 200, 0, 1); // (coming in from below, it counts bit by bit)
+      const deep = CLEAR + (under - CLEAR) * in_; if (deep > low) { low = deep; this.lowest = o; } high = Math.min(high, H / 2 + (top - H / 2) * in_);
+    }
+    const over = low - CLEAR; if (over <= 0) return null;
+    let lift = Math.min(420, over < 40 ? (over * over) / 80 : over - 20), k = 1; // eased in, so the picture never jerks
+    words = Math.min(words, high);
+    if (lift > high - words) { k = clamp((low - lift - words) / (low - high), 0.6, 1); lift = H / 2 + (low - H / 2) * k - (low - lift); }
+    const was = { x: c.x, y: c.y, h: c.h, s: c.s }, by = lift / (c.s * k);
+    c.s *= k; c.x -= pose.up.x * by; c.y -= pose.up.z * by; if (!pose.flat) c.h = (c.h || 0) - pose.up.y * by;
+    this.lifted = lift; this.applyCam();
+    return () => Object.assign(c, was);
   }
 
   // The middle of a scene as storyboards lay it out: a short's is written around (480, 760).

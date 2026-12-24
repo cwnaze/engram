@@ -352,6 +352,7 @@ export class Motion extends Direction {
       if (o.type === "edge") this._syncEdge(o);
       else if (o.type === "pointer") this._syncPointer(o);
     }
+    const lower = this._clearCaptions(); // (a short) nothing slides behind the captions
     this._placeTags();
     const view = this.svg.getScreenCTM();
     // labels keep LABEL_GAP of clear space between them (8 px let them all but touch: the frame read as cluttered)
@@ -359,6 +360,7 @@ export class Motion extends Direction {
       left: view.e, top: view.f, right: view.e + W * view.a, bottom: view.f + H * view.d,
     }, LABEL_GAP * view.a);
     this.stage.render();
+    lower?.();
   }
 
   // A node's or box's tag goes on the side no line touches. Below is the default; when an edge or
