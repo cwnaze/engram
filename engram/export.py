@@ -685,12 +685,17 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
                 "checks": info["checks"] or {}, "voice": {"provider": provider, "gender": gender, "id": voicestudio_voice}, "framing": SHORT_FRAMING if short else 0, "cuts": VOICE_CUTS,
                 "lines": [{k: line[k] for k in ("key", "text", "caption", "start", "duration", "delivery") if k in line} for line in lines]})
 
+            # the sound is on disk now: a long video's clips are hundreds of megabytes to hold while it renders
+            voiced.clear()
+            for line in lines:
+                line.pop("samples", None)
+
             # 4. frames straight into the encoder, the film's clock sampled `speed` times faster
             frames = int(duration / speed * FPS) + 1
             log(f"Rendering {frames} frames")
             # into a file of its own: the last good MP4 stays until this one is whole (a cancel, a crash)
             enc = _encoder([exe, "-y", "-v", "error", "-f", "image2pipe", "-framerate", str(FPS), "-c:v", "mjpeg", "-i", "-",
-                            "-i", str(wav), "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+                            "-i", str(wav), "-c:v", "libx264", "-threads", "4", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
                             "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", "-f", "mp4", str(part)])
             try:
                 for f in range(frames):

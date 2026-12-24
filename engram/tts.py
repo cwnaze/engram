@@ -519,9 +519,9 @@ def voices() -> dict:
 
 
 def warm() -> None:
-    """Load the local models in the background so the first line doesn't wait for them."""
-    avail = available()
-    if "kokoro" in avail:
+    """Load the local voice in use in the background, so the first line doesn't wait for it. (Only that
+    one: Kokoro alone holds 450 MB, and it was loaded at every start whatever the voice was.)"""
+    if default_provider() == "kokoro":
         threading.Thread(target=lambda: _load_kokoro(), daemon=True).start()
     if settings.tts == "qwen":
         warm_qwen()
