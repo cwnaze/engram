@@ -566,7 +566,7 @@ def _soundtrack(lines: list[dict], duration: float, events: list, checks: dict, 
         track[i : i + len(s)] += s[: max(0, len(track) - i)]
     if sound_effects:  # the player's sounds, on the same events
         _mix_sfx(track, events or [], checks or {}, seed)
-    if music:  # a short: a quiet bed under it all; a video: only where no one is speaking
+    if music:  # a quiet bed under it all
         from . import music as bed_music
 
         b = bed_music.bed(seed, len(track), RATE, lines, _decode, short=short)
@@ -584,10 +584,9 @@ def _plan_path(mp4: Path) -> Path:
 
 
 def music_on(short: bool, music: bool | None = None, music_shorts: bool | None = None) -> bool:
-    """Whether a render gets the music bed: as asked for its kind, else on for a short (a bed is
-    expected there and there's little to explain) and off for a video (music.py)."""
+    """Whether a render gets the music bed: as asked for its kind, else on: a quiet bed (music.py)."""
     asked = music_shorts if short else music
-    return short if asked is None else bool(asked)
+    return True if asked is None else bool(asked)
 
 
 def export(lesson_id: str, provider: str | None = None, gender: str = "female", log=print,
@@ -738,8 +737,7 @@ def export(lesson_id: str, provider: str | None = None, gender: str = "female", 
         from . import music as bed_music
 
         played = bed_music.pick(lesson.id)
-        if played and bed_music.credit(played):
-            desc += f"\nMusic: {bed_music.credit(played)}\n"
+        desc = _music_credit(desc, bed_music.credit(played) if played else "")
     (out_dir / f"{name}.txt").write_text(credited(desc), encoding="utf-8")
     skipped = out_dir / f"{name}.skipped.log"
     if warnings:
@@ -950,9 +948,19 @@ def publish_youtube(lesson_id: str, voice: str | None, gender: str, job: dict, t
     return [e for e in youtube.queue() if e["id"] in ids]
 
 
+def _music_credit(desc: str, credit: str) -> str:
+    """The description with the track's credit line, in place of any earlier one, ahead of a short's hashtag."""
+    desc = re.sub(r"\n+Music: [^\n]*", "", desc)
+    if not credit:
+        return desc
+    body, tag, _ = desc.rstrip("\n").partition("\n\n#shorts")
+    return f"{body}\n\nMusic: {credit}{tag}\n"
+
+
 def revoice(lesson_id: str, name: str, provider: str | None = None, gender: str = "female", voice: str = "",
-            log=print, progress=lambda pct: None) -> dict:
-    """Swap the voice of an exported MP4 without rendering its picture again: record every line in the
+            log=print, progress=lambda pct: None, music: bool | None = None) -> dict:
+    """Swap the voice of an exported MP4 (or, given the voice it already has, only its `music`)
+    without rendering its picture again: record every line in the
     new voice, fit each one into the slot the old one had (its pace nudged, pitch kept), remix the
     sound effects on the same events and copy the video stream as it is."""
     out_dir = EXPORTS / lesson_id
@@ -964,6 +972,7 @@ def revoice(lesson_id: str, name: str, provider: str | None = None, gender: str 
     plan = json.loads(plan_file.read_text(encoding="utf-8"))
     exe = ffmpeg()
     provider = pick_provider(provider)
+    music, short = bool(plan.get("music")) if music is None else music, bool(plan.get("short"))
     speed = float(plan.get("speed", 1.0))  # the picture's own speed
     # the new voice, scene by scene (ElevenLabs reads each scene as a passage); the checks' lines alone
     takes, scene, previous = {}, [], ""
@@ -1001,7 +1010,7 @@ def revoice(lesson_id: str, name: str, provider: str | None = None, gender: str 
     wav, tmp = out_dir / f"{mp4.stem}.revoice.wav", out_dir / f"{mp4.stem}.revoice.mp4"
     try:
         _soundtrack(lines, plan["duration"], plan["events"], plan["checks"], plan["sound_effects"], lesson_id, exe, wav, speed,
-                    music=plan.get("music", False), short=plan.get("short", False))
+                    music=music, short=short)
         run = subprocess.run([exe, "-y", "-v", "error", "-i", str(mp4), "-i", str(wav), "-map", "0:v", "-map", "1:a",
                               "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(tmp)],
                              capture_output=True)
@@ -1013,7 +1022,13 @@ def revoice(lesson_id: str, name: str, provider: str | None = None, gender: str 
         tmp.unlink(missing_ok=True)
     cues = sorted((a / speed, b / speed, text) for a, b, text in cues)
     mp4.with_suffix(".srt").write_text(srt(cues), encoding="utf-8")
-    plan["voice"] = {"provider": provider, "gender": gender, "id": voice}
+    from . import music as bed_music
+
+    txt = mp4.with_suffix(".txt")
+    if txt.exists():
+        played = bed_music.pick(lesson_id) if music else None
+        txt.write_text(_music_credit(txt.read_text(encoding="utf-8"), bed_music.credit(played) if played else ""), encoding="utf-8")
+    plan.update(voice={"provider": provider, "gender": gender, "id": voice}, music=music, mix=_mix(music, short), cuts=VOICE_CUTS)
     plan_file.write_text(json.dumps(plan), encoding="utf-8")
     progress(100)
     log(f"New voice on {mp4.name}")

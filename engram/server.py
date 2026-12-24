@@ -1083,7 +1083,7 @@ class ExportReq(BaseModel):
     again: bool = False  # a video's shorts: render the finished ones too
     theme: str = "atlas"  # the theme to render in (export.THEMES), optionally with its mode: "notebook-dark"
     sound_effects: bool = True  # whooshes, ticks and chimes on the video's events
-    music: bool | None = None  # music in videos (music.py): only where no one speaks; off unless asked for
+    music: bool | None = None  # a quiet music bed under videos (music.py): on unless turned off
     music_shorts: bool | None = None  # a quiet music bed under shorts: on unless turned off
 
 

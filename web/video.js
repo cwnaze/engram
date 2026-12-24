@@ -47,8 +47,8 @@ export function runVideo(lesson, root, d) {
   };
   const sfxBtn = flip("Sound effects", sfx.enabled, () => { sfx.setEnabled(!sfx.enabled); sfxBtn.show(sfx.enabled); });
   // the music (assets/music, see engram/music.py): the track the export would mix for this lesson.
-  // A short has a quiet, steady bed under it all; a video only where no one has spoken for a few
-  // seconds (music under an explanation costs learning: Moreno & Mayer 2000, the coherence principle)
+  // A quiet, steady bed under it all; a video's swells a little in a long quiet. (Music under an
+  // explanation can cost learning, Moreno & Mayer 2000, so a video starts with it off.)
   const short = !!lesson.short_of;
   const musicKey = short ? "engram.music.short" : "engram.music";
   const bgm = new Audio();
@@ -66,20 +66,21 @@ export function runVideo(lesson, root, d) {
     musicBtn.disabled = true; musicBtn.show(false, "None added");
     musicBtn.title = "No music tracks in assets/music";
   };
-  // it swells in over RISE and fades out over FALL, as in engram/music.py. The player can't see the voice
-  // coming, so a video's music waits out the pauses the export skips, and fades under the first words;
-  // pressing pause stops it sooner (a pause should sound like a pause)
-  const LEVEL = short ? 0.07 : 0.11, QUIET = 4.2, RISE = short ? 1.5 : 3.5, FALL = short ? 0.6 : 1.6;
-  let last = 0, level = 0, quietSince = 0; // level: 0..1 along the fade, eased into the volume
+  // the levels are engram/music.py's (SHORT, UNDER, GAP). The player can't see the voice coming, so the
+  // swell waits out the pauses the export skips, and settles under the first words; pressing pause
+  // stops the music sooner (a pause should sound like a pause)
+  const LOW = short ? 0.055 : 0.045, HIGH = short ? 0.055 : 0.11, QUIET = 4.2, RISE = 3.5, FALL = 1.6;
+  let last = 0, level = 0, up = 0, quietSince = 0; // level, up: 0..1 along the fade in and the swell
+  const swell = (x) => ((1 - Math.cos(Math.PI * x)) / 2) ** 2;
   const music = (now) => {
     // this player was replaced or taken off the page: its music stops for good
     if (liveBgm !== bgm || (player && !player.isConnected)) { bgm.pause(); return; }
     const dt = Math.min(0.1, (now - (last || now)) / 1000); last = now;
     if (talking()) quietSince = 0; else if (!quietSince) quietSince = now;
-    const quiet = short || (quietSince && now - quietSince >= QUIET * 1000);
-    const want = musicOn && playing && quiet ? 1 : 0;
-    level = want > level ? Math.min(1, level + dt / RISE) : Math.max(0, level - dt / (playing ? FALL : 0.6));
-    bgm.volume = LEVEL * lift(narrator.provider) * ((1 - Math.cos(Math.PI * level)) / 2) ** (short ? 1 : 2); // the export's curves
+    const quiet = quietSince && now - quietSince >= QUIET * 1000, want = musicOn && playing ? 1 : 0;
+    up = quiet ? Math.min(1, up + dt / RISE) : Math.max(0, up - dt / FALL);
+    level = want > level ? Math.min(1, level + dt / 2.5) : Math.max(0, level - dt / 0.6);
+    bgm.volume = Math.min(1, (LOW + (HIGH - LOW) * swell(up)) * lift(narrator.provider) * swell(level)); // the export's curves
     if (want > 0 && bgm.paused && bgm.src) bgm.play().catch(() => {});
     if (want === 0 && level === 0 && !bgm.paused) bgm.pause();
     musicRaf = requestAnimationFrame(music);
@@ -379,7 +380,7 @@ export function runVideo(lesson, root, d) {
     logStart();
     paintPlay();
     // Safari only lets audio start inside a click: start the bed here (silent; it rises in the loop)
-    if (musicOn && bgm.src && bgm.paused) { bgm.playbackRate = 0.9; bgm.play().catch(() => {}); }
+    if (musicOn && bgm.src && bgm.paused) { bgm.play().catch(() => {}); }
     if (closeCheck) { if (yt) narrator.resume(); return; }
     if (speaking && tl && tl.paused()) { tl.resume(); narrator.resume(); }
     else playFrom(resumeAt);
