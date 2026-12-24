@@ -56,6 +56,7 @@ export class Direction {
       p = { x: w.x, y: w.y };
       if (spec.type === "point3") { const a = spec.at3 || spec.xyz || [spec.x, spec.y, spec.z]; p = { x: w.x + num(a[0], 0) * sp.unit, y: w.y - num(a[1], 0) * sp.unit }; spec = { ...spec, z3: (num(a[2], 0) * sp.unit) / U }; }
     }
+    if (!sp) p = this._besideProps(spec, p);
     const o = this._base(spec, p);
     o.z3 = spec.z3 || 0;
     this.stage.create(o);
@@ -64,6 +65,26 @@ export class Direction {
     if (o.name3) o.k3.name = 0;
     if (!this.stage.ok) this._flatStandIn(o, spec);
     return [o];
+  }
+
+  // Two props laid out one below the other in a tall frame stand one behind the other once the camera leans, and
+  // the near one hid the far one's feet and name (a wallet sat on a safe). The far one goes left, the near one right.
+  _besideProps(spec, p) {
+    const { w: W, h: H } = this.frame;
+    if (H <= W || spec.type !== "prop" || spec.x == null || spec.y == null || spec.up != null) return p;
+    const live = new Map(); let shift = 0;
+    for (const a of (this.video?.scenes?.[this.scene]?.beats || []).flatMap((b) => b.actions || [])) {
+      if (a.do === "exit" || a.do === "move" || a.do === "become") live.delete(a.id);
+      if (a.do !== "add") continue;
+      for (const o of a.objs || [a.obj]) if (o?.type === "prop" && o.x != null && o.y != null && o.on == null && o.up == null) live.set(o.id, o);
+      const all = [...live.values()];
+      if (all.length < 2 || all.length > 3 || !all.some((o) => o.id === spec.id && o.x === spec.x && o.y === spec.y)) continue;
+      const row = all.sort((q, s) => q.y - s.y), far = row[0], near = row.at(-1), size = (num(far.size, 300) + num(near.size, 300)) / 2;
+      if (row.some((o) => Math.abs(o.x - far.x) > size * 0.3) || near.y - far.y < size * 0.8 || near.y - far.y > size * 2.4) continue;
+      const by = Math.min(size * 0.56, W / 2 - size / 2 - 20);
+      if (spec.id === far.id) shift = -by; else if (spec.id === near.id) shift = by;
+    }
+    return shift ? { ...p, x: p.x + shift } : p;
   }
 
   // No WebGL on this machine: its picture or its name, drawn flat, so the lesson still makes sense.
@@ -621,7 +642,7 @@ export class Direction {
           for (const x of xs) { x.up3 = num(a.up, 0); tl.to(x.k3, { up: x.up3, duration: 0.95, ease: "power2.inOut" }, t); }
           this._glide = [1, 1.1]; if (a.x == null) return t + 0.95;
         }
-        const p = this.toWorld(a.x, a.y), from = o.c || o.home || this.pos(o.id), dx = p.x - from.x, dy = p.y - from.y;
+        const p = this.toWorld(a.x, a.y), from = (Number.isFinite(o.c?.x) && o.c) || o.home || this.pos(o.id), dx = p.x - from.x, dy = p.y - from.y;
         const far = Math.hypot(dx, dy) > this.frame.w, hop = far ? 0 : clamp(Math.hypot(dx, dy) * 0.22, 30, 170), d = 0.95;
         for (const x of o.type === "row3" ? [o, ...xs] : xs) {
           const at = x.home || this.pos(x.id); x.home = { x: at.x + dx, y: at.y + dy }; x.scene = this.scene;
@@ -730,7 +751,7 @@ export class Direction {
   // solid), so the viewer sees they are the same thing. A row of blocks and an array inherit each other.
   _become(tl, a, o, t) {
     if (!o) { this._warn(a, "nothing by that id is on screen"); return t; }
-    const parts = this._group(o.id)?.parts || [o], at = o.c || o.home || this.pos(o.id), r = this.home(this.scene);
+    const parts = this._group(o.id)?.parts || [o], at = (Number.isFinite(o.c?.x) && o.c) || o.home || this.pos(o.id), r = this.home(this.scene); // (an icon's c is its color)
     const spec = { x: at.x - r.x, y: at.y - r.y, color: o.spec?.color, ...(a.obj || {}) };
     if (o.type === "row3" && spec.type === "array") Object.assign(spec, { values: spec.values || [...o.vals], cell: spec.cell || o.cell });
     if (o.type === "array" && spec.type === "blocks") Object.assign(spec, { values: spec.values || o.vals.map((v) => { const x = this.objs.get(v); return String(x?.value ?? x?.spec?.text ?? ""); }), cell: spec.cell || o.cell });

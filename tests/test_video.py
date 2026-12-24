@@ -491,3 +491,10 @@ def test_a_label_shows_the_symbol_not_how_it_is_said():
         {"do": "add", "at": "O(n),", "objs": [{"type": "text", "id": "bad", "x": 1, "y": 1, "text": "{O(n)|O-of-n}"},
                                               {"type": "text", "id": "set", "x": 1, "y": 9, "text": "{x|x is even}"}]}]}]}]})
     assert [o["text"] for o in v.scenes[0].beats[0].actions[0]["objs"]] == ["O(n)", "{x|x is even}"]
+
+
+def test_a_quote_written_as_a_list_loses_its_brackets():
+    from engram.schema import MotionBeat, MotionScene, Video
+    v = Video(scenes=[MotionScene(heading="h", beats=[
+        MotionBeat(narration='Find Aman inside ["has a man."]'), MotionBeat(narration='Read a["key"] twice.')])])
+    assert [b.narration for b in v.scenes[0].beats] == ['Find Aman inside "has a man."', 'Read a["key"] twice.']

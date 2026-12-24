@@ -143,6 +143,7 @@ class Part(BaseModel):
     rubric: str = ""  # what a good answer says, for the grader
 
 
+_LISTED = re.compile(r'\["([^"\[\]]*\s[^"\[\]]*)"\]')
 _SAID = re.compile(r"\{([^{}|\s][^{}|]*)\|([A-Za-z][A-Za-z' -]*)\}")
 
 
@@ -159,6 +160,8 @@ def _shown_words(scenes: list[MotionScene]) -> None:
     for sc in scenes:
         for b in sc.beats:
             b.actions = [clean(a) for a in b.actions]
+            # words quoted as a one-item list ('inside ["has a man."]') showed the brackets in the captions
+            b.narration, b.say = _LISTED.sub(r'"\1"', b.narration), _LISTED.sub(r'"\1"', b.say)
 
 
 def _tree_names(scenes: list[MotionScene]) -> None:

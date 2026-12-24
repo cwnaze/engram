@@ -900,6 +900,30 @@ export class Motion extends Direction {
     }
   }
 
+  // Named pictures moved into a column closer than they are tall are drawn small enough to stand over their own
+  // names (a clock sat on the telescope's "5 kg, $10").
+  _stackIcons(tl, o, t) {
+    const acts = this._beat?.src?.actions || [], after = acts.slice(acts.findIndex((x) => x.do === "move" && x.id === o.id) + 1);
+    const plain = (q) => q.type === "icon" && !q.removed && q.scene === this.scene && q.spec?.on == null && q.art;
+    if (!plain(o)) return;
+    for (const q of this.objs.values()) {
+      if (q === o || !plain(q) || after.some((x) => x.do === "exit" && x.id === q.id)) continue;
+      const go = after.find((x) => x.do === "move" && x.id === q.id && x.on == null && x.x != null && x.y != null);
+      const at = go ? this.toWorld(go.x, go.y) : q.home || this.pos(q.id); if (!at) continue;
+      const over = at.y < o.home.y ? q : o, dy = Math.abs(at.y - o.home.y), size = (o.size + q.size) / 2;
+      if (!over.text || Math.abs(at.x - o.home.x) > size * 0.6 || dy < size * 0.6) continue;
+      const fit = dy - 84; // the upper one's name, and a little air
+      if (fit >= size || fit < 60) continue;
+      for (const m of [o, q]) {
+        if (m.size <= fit) continue;
+        const k = fit / (m.size0 ||= m.size); m.size = m.w = m.h = fit;
+        tl.to(m.art, { scale: k, svgOrigin: "0 0", duration: DUR.standard, ease: EASE.move }, t);
+        if (m.text) tl.to(m.text, { attr: { y: fit / 2 + 40 }, duration: DUR.standard, ease: EASE.move }, t);
+        m.span = { ...m.span, y0: -fit / 2, y1: fit / 2 + (m.text ? 66 : 0) };
+      }
+    }
+  }
+
   create(spec) {
     spec = this._onAxes(spec);
     if (!spec || !spec.id || !spec.type) return [];
@@ -2234,7 +2258,7 @@ export class Motion extends Direction {
           else tl.to(line.g, { x: p.x - line.tail.x, y: p.y - line.tail.y, duration: size, ease: EASE.move }, t);
           return t + size;
         }
-        const from = group?.c || this.pos(line?.id);
+        const from = group?.c || line?.home || this.pos(line?.id); // (where it was last sent: measured from where it was made, it went too far by that much)
         for (const s of this.objs.values()) { // put into a slot: what the slot showed (its number) makes way
           const m = !s.removed && s.type === "box" && s.scene === this.scene && /^(.*)\[(\d+)\]$/.exec(s.id), at = m && this._home(s);
           if (!at || Math.hypot((at.x0 + at.x1) / 2 - p.x, (at.y0 + at.y1 - (s.tagEl ? 56 : 0)) / 2 - p.y) > 24 || String(a.id).startsWith(m[1])) continue;
@@ -2243,7 +2267,7 @@ export class Motion extends Direction {
         if (from) this._glide = this._direction(p.y - from.y, p.x - from.x);
         // brought over from another scene's part of the canvas: it appears where it's going (flying
         // across the whole world swept it in from the edge of the frame)
-        const far = from && Math.hypot(p.x - from.x, p.y - from.y) > W;
+        const far = from && Math.hypot(p.x - from.x, p.y - from.y) > W && (group?.parts[0] || line)?.scene !== this.scene;
         if (far) {
           const dx = p.x - from.x, dy = p.y - from.y;
           const parts = group ? group.parts : this._resolve(a.id).slice(0, 1);
@@ -2270,6 +2294,7 @@ export class Motion extends Direction {
         if (!o) { this._warn(a, "nothing by that id is on screen"); return t; }
         o.home = { x: p.x, y: p.y }; // where it stands after the move, for layout checks
         if (o.type === "node") this._makeRoom(tl, o, t);
+        if (o.type === "icon") this._stackIcons(tl, o, t);
         return this._arcMove(tl, o, p.x, p.y, t, size, a.arc ?? 0.22);
       }
       case "swap": {
