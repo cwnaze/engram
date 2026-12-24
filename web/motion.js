@@ -1599,8 +1599,11 @@ export class Motion extends Direction {
 
   _traceLine(tl, o, c, t) {
     const mark = el("path", { fill: "none", stroke: real(colorVar(c)), "stroke-width": 11, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0 }, this.fxLayer);
+    const along = o.type === "arrow" && o.g; // it goes where the arrow goes: one highlighted as it moved left its trace behind, across its own name
+    if (along) o.path.after(mark);
     tl.call(() => { // read the line where it stands now (an edge follows its nodes, an arrow may have moved)
       mark.setAttribute("d", o.path.getAttribute("d") || "");
+      if (along) return;
       const dx = gsap.getProperty(o.g, "x") || 0, dy = gsap.getProperty(o.g, "y") || 0;
       mark.setAttribute("transform", `translate(${dx},${dy})`);
     }, null, t);
