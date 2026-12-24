@@ -241,7 +241,7 @@ def available(name: str) -> bool:
 # the video's), then ENGRAM_LLM.
 STEP_GROUP = {
     # the video: long structured JSON that has to fit the engine exactly
-    "outline": "video", "storyboard": "video", "review": "video",
+    "outline": "video", "storyboard": "video", "script": "video", "review": "video",
     # small patches to a storyboard the checker flagged: many calls, each a short fix
     "repair": "repair",
     # the lesson's text, worked problems and practice
@@ -284,9 +284,12 @@ def backend_name(step: str | None = None) -> str:
         return next((n for n in names if _resting.get(n, now) <= now), names[0])
 
 
-def _model(backend: str, tier: str | None) -> str | None:
+def _model(backend: str, tier: str | None, step: str | None = None) -> str | None:
     t = tier if tier in ("bulk", "light") else "plan"
     if backend in ("api", "cli"):
+        # the video's own steps (not its repairs) can run on a stronger Claude: ENGRAM_MODEL_VIDEO
+        if settings.model_video and STEP_GROUP.get(step or "") == "video":
+            return settings.model_video
         return model_for(tier)
     table = {"codex": settings.codex_models, "agy": settings.agy_models, "openai": settings.openai_models}[backend]
     return table.get(t) or None
@@ -350,7 +353,7 @@ def _at_step(step: str | None):
 def complete(system: str, prompt: str, *, effort: str | None = None, max_tokens: int = 64000, tier: str | None = None,
              step: str | None = None) -> str:
     def call(backend: str) -> str:
-        model = _model(backend, tier)
+        model = _model(backend, tier, step)
         if backend == "api":
             return _complete_api(system, prompt, effort or settings.effort, max_tokens, model)
         if backend == "cli":
@@ -750,6 +753,9 @@ def extract_json(text: str) -> dict:
             return json.loads(_repair_json(raw))
         except json.JSONDecodeError as e:
             err = e
+        fixed = _fix_brackets(_repair_json(raw))
+        if fixed is not None:
+            return fixed
     # more than one object: a reply that broke off and started over ("Wait, corrected output:")
     # means the last one that parses
     for a, b in reversed(_top_objects(text)):
@@ -760,6 +766,45 @@ def extract_json(text: str) -> dict:
             except json.JSONDecodeError:
                 continue
     raise err
+
+
+def _fix_brackets(raw: str, tries: int = 300):  # one reply repeated the same slip ~20 times
+    """Parse JSON with misplaced closing brackets, as long storyboard replies sometimes have: an action
+    closed with } before its "at" key, then a stray ] later. At each parse error, try deleting the
+    nearest } or ] just before it, or inserting } or ] at it, and keep the edit that gets the parse
+    furthest. None when that doesn't lead to valid JSON, or when the reply simply stops: closing what a
+    cut-off reply left open would pass off half an answer as a whole one."""
+    def err_at(s: str):
+        try:
+            return json.loads(s), None
+        except json.JSONDecodeError as e:
+            return None, e.pos
+
+    data, pos = err_at(raw)
+    for _ in range(tries):
+        if pos is None:
+            return data
+        if pos >= len(raw.rstrip()):
+            return None
+        cands = []
+        back = raw[max(0, pos - 80):pos]
+        for k in range(len(back) - 1, -1, -1):
+            if back[k] in "}]":
+                i = pos - len(back) + k
+                cands.append(raw[:i] + raw[i + 1:])
+                break
+        cands += [raw[:pos] + c + raw[pos:] for c in "}]"]
+        best = None
+        for c in cands:
+            d, p = err_at(c)
+            if p is None:
+                return d
+            if p > pos and (best is None or p > best[1]):
+                best = (c, p)
+        if best is None:
+            return None
+        raw, pos = best
+    return None
 
 
 def _top_objects(text: str) -> list[tuple[int, int]]:
@@ -793,7 +838,7 @@ def complete_json_with_images(system: str, prompt: str, images: list[str], tier:
     ENGRAM_OPENAI_VISION says it sees)."""
 
     def call(backend: str) -> str:
-        model = _model(backend, tier)
+        model = _model(backend, tier, "review")
         if backend == "api":
             return _images_api(system, prompt, images, model)
         if backend == "cli":

@@ -6,11 +6,29 @@ import { buildFilm, checkOverlay } from "./film.js";
 import { choiceLook } from "./ui/pics.js";
 import { sfx, loadSfx, playSound, soundFor, cardSound, lift } from "./sfx.js";
 import { toSpeech } from "./speech.js";
-import { api } from "./util.js";
+import { api, ask, toast } from "./util.js";
 
 // the one music bed playing: a new player silences any earlier one, even one whose page re-rendered
 // without tearing it down (it would otherwise keep playing where no pause button reaches it)
 let liveBgm = null;
+
+// One volume for everything the player plays (the voice, the sound effects and the music), kept between visits.
+export function setVolume(narrator, v, save = true) {
+  narrator.volume = v;
+  sfx.volume = narrator.volume;
+  if (save) try { localStorage.setItem("engram.volume", String(narrator.volume)); } catch {}
+}
+export function savedVolume() {
+  try { const v = parseFloat(localStorage.getItem("engram.volume")); return Number.isFinite(v) ? v : 1; } catch { return 1; }
+}
+export function volumeSlider(h, narrator) {
+  const show = () => { const pct = Math.round(narrator.volume * 100); slider.setAttribute("aria-valuetext", `${pct}%`); slider.style.setProperty("--fill", `${pct}%`); };
+  const slider = h("input", { type: "range", class: "vol-slider", min: 0, max: 100, step: 5, value: Math.round(narrator.volume * 100), "aria-label": "Volume",
+    onkeydown: (e) => { if (e.key !== "Escape") e.stopPropagation(); }, // its arrow keys turn it up and down, they don't change the scene
+    oninput: (e) => { setVolume(narrator, Number(e.target.value) / 100); show(); } });
+  show();
+  return slider;
+}
 
 export function runVideo(lesson, root, d) {
   const { h, rich, shuffle, stripMd, narrator, onFinish, markDone, safeSet, VOICE_NAMES, resume, savePosition } = d;
@@ -80,7 +98,7 @@ export function runVideo(lesson, root, d) {
     const quiet = quietSince && now - quietSince >= QUIET * 1000, want = musicOn && playing ? 1 : 0;
     up = quiet ? Math.min(1, up + dt / RISE) : Math.max(0, up - dt / FALL);
     level = want > level ? Math.min(1, level + dt / 2.5) : Math.max(0, level - dt / 0.6);
-    bgm.volume = Math.min(1, (LOW + (HIGH - LOW) * swell(up)) * lift(narrator.provider) * swell(level)); // the export's curves
+    bgm.volume = Math.min(1, (LOW + (HIGH - LOW) * swell(up)) * lift(narrator.provider) * swell(level)) * narrator.volume; // the export's curves
     if (want > 0 && bgm.paused && bgm.src) bgm.play().catch(() => {});
     if (want === 0 && level === 0 && !bgm.paused) bgm.pause();
     musicRaf = requestAnimationFrame(music);
@@ -129,9 +147,12 @@ export function runVideo(lesson, root, d) {
     [...new Set([...(d.speeds?.() || [0.8, 1, 1.15, 1.3, 1.5, 1.75, 2]), narrator.rate])].sort((a, b) => a - b)
       .map((r) => h("option", { value: r, selected: r === narrator.rate }, `${r}×`)));
   const voiceBtn = flip("Voice", !narrator.muted, () => { narrator.muted = !narrator.muted; voiceBtn.show(!narrator.muted); paintCaptionMode(); });
+  const noteBtn = h("button", { class: "pm-row", type: "button", title: "Pin a note to this moment", onclick: () => { settings.open = false; openNote(); } },
+    h("span", {}, "Note a problem here"), h("kbd", {}, "N"));
   const settings = h("details", { class: "player-menu", onkeydown: (e) => { if (e.key === "Escape" && settings.open) { e.stopPropagation(); settings.open = false; settings.firstElementChild.focus(); } } },
     h("summary", { class: "ctl", title: "Captions, voice and sound", "aria-label": "Video settings" }),
-    h("div", { class: "pm-list" }, h("label", { class: "pm-row" }, h("span", {}, "Captions"), capSelect), voiceBtn, sfxBtn, musicBtn, misreadBtn));
+    h("div", { class: "pm-list" }, h("label", { class: "pm-row" }, h("span", {}, "Captions"), capSelect),
+      h("label", { class: "pm-row" }, h("span", {}, "Volume"), volumeSlider(h, narrator)), voiceBtn, sfxBtn, musicBtn, misreadBtn, noteBtn));
   const elsewhere = (e) => { if (!settings.isConnected) return document.removeEventListener("pointerdown", elsewhere); if (!settings.contains(e.target)) settings.open = false; };
   setTimeout(() => document.addEventListener("pointerdown", elsewhere));
   // parts: a ~5-6 minute stretch of scenes, with a break after it (engram/parts.py)
@@ -156,10 +177,83 @@ export function runVideo(lesson, root, d) {
   // fullscreen takes the whole player (stage, captions, controls). iPhone Safari only fullscreens
   // <video> elements, so there the player fills the window instead.
   const fsBtn = h("button", { class: "ctl", "aria-label": "Full screen", title: "Full screen (F)", onclick: () => toggleFullscreen() }, "⛶");
+  // Fix notes: pause on a problem (N, or the settings menu), say what's wrong, and it's saved with the scene,
+  // the line and the time, so whoever fixes the storyboard can find the exact spot.
+  const notesPanel = h("section", { class: "fix-notes", "aria-label": "Fix notes", hidden: true });
+  let notes = [], noteForm = null, curWord = -1;
+  const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+  // seconds into the lesson: the beats before this one at their voiced (or estimated) length, plus
+  // how far the voice is into this one. Close, not exact (scene moves and checks aren't counted).
+  function lessonTime(i) {
+    let t = 0;
+    for (let k = 0; k < i && k < flat.length; k++) t += (timings[`${flat[k].si}.${flat[k].bi}`] || estimateWords(flat[k].b.narration))?.duration || 0;
+    const a = narrator.audio;
+    return t + (a && a.src && !a.ended && i === idx ? a.currentTime || 0 : 0);
+  }
+  function openNote() {
+    if (noteForm) { noteForm.querySelector("textarea").focus(); return; }
+    if (playing) pause();
+    const cur = flat[idx];
+    if (!cur) return;
+    const at = lessonTime(idx);
+    const where = `Scene ${cur.si + 1} · line ${cur.bi + 1} · ~${clock(at)}`;
+    const box = h("textarea", { class: "input", rows: 3, placeholder: "What's wrong here? (an arrow lands in the wrong place, a label overlaps, the voice is ahead of the picture…)" });
+    const save = h("button", { class: "btn primary small", onclick: () => submit() }, "Save note");
+    const close = () => { noteForm?.remove(); noteForm = null; };
+    async function submit() {
+      const text = box.value.trim();
+      if (!text) { box.focus(); return; }
+      save.disabled = true;
+      try {
+        const n = await api(`/api/lessons/${encodeURIComponent(lesson.id)}/notes`, { method: "POST",
+          body: { text, scene: cur.si, beat: cur.bi, at, heading: video.scenes[cur.si].heading || "", narration: cur.b.narration, word: curWord } });
+        notes.push(n); paintNotes(); close(); toast("Note saved.", 1800);
+      } catch (e) { save.disabled = false; toast(e.message); }
+    }
+    box.addEventListener("keydown", (e) => {
+      e.stopPropagation(); // typing here never drives the player
+      if (e.key === "Escape") { e.preventDefault(); close(); }
+      else if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
+    });
+    noteForm = h("div", { class: "note-form", role: "dialog", "aria-label": "Note a problem" },
+      h("div", { class: "note-where" }, h("strong", {}, where), h("span", { class: "muted small" }, video.scenes[cur.si].heading || "")),
+      h("p", { class: "note-line muted small" }, `“${cur.b.narration}”`),
+      box,
+      h("div", { class: "row gap" }, save, h("button", { class: "btn ghost small", onclick: close }, "Cancel"),
+        h("span", { class: "muted small" }, "Enter saves · Shift+Enter new line · Esc cancels")));
+    player.append(noteForm);
+    setTimeout(() => box.focus({ preventScroll: true }), 30);
+  }
+  function paintNotes() {
+    const open = notes.filter((n) => !n.resolved).length;
+    notesPanel.hidden = !notes.length;
+    notesPanel.replaceChildren(
+      h("div", { class: "row gap fix-notes-head" }, h("strong", {}, "Fix notes"), h("span", { class: "muted small" }, `${open} open · ${notes.length - open} fixed`)),
+      h("ol", { class: "fix-notes-list" }, notes.map((n) => {
+        const jumpTo = flat.findIndex((x) => x.si === n.scene && x.bi === n.beat);
+        const done = h("input", { type: "checkbox", title: "Fixed", "aria-label": "Mark fixed", onchange: async (e) => {
+          try { Object.assign(n, await api(`/api/lessons/${encodeURIComponent(lesson.id)}/notes/${n.id}`, { method: "PATCH", body: { resolved: e.target.checked } })); paintNotes(); }
+          catch (err) { toast(err.message); }
+        } });
+        done.checked = !!n.resolved;
+        return h("li", { class: `fix-note${n.resolved ? " resolved" : ""}` },
+          done,
+          h("button", { class: "note-stamp", title: "Go to this moment", disabled: jumpTo < 0, onclick: () => { jump(jumpTo, false); player.scrollIntoView({ block: "nearest", behavior: "smooth" }); } },
+            `S${n.scene + 1} · L${n.beat + 1} · ~${clock(n.at)}`),
+          h("span", { class: "note-text" }, n.text),
+          h("button", { class: "btn ghost small", type: "button", "aria-label": "Delete this note", onclick: async () => {
+            if (!await ask({ title: "Delete this note?", body: n.text, yes: "Delete", no: "Keep it", danger: true })) return;
+            try { await api(`/api/lessons/${encodeURIComponent(lesson.id)}/notes/${n.id}`, { method: "DELETE" }); notes = notes.filter((x) => x.id !== n.id); paintNotes(); }
+            catch (err) { toast(err.message); }
+          } }, "Delete"));
+      })));
+  }
+  api(`/api/lessons/${encodeURIComponent(lesson.id)}/notes`).then((list) => { notes = list; paintNotes(); }).catch(() => paintNotes());
+
   const player = h("div", { class: `player${video.format === "vertical" ? " vertical" : ""}` }, stage, caption,
     misread, h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, rate, settings, fsBtn));
   paintCaptionMode();
-  root.replaceChildren(player);
+  root.replaceChildren(player, notesPanel);
   const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
   const isFull = () => fsElement() === player || player.classList.contains("filled");
   function paintFs() {
@@ -236,6 +330,7 @@ export function runVideo(lesson, root, d) {
   }
 
   function showCaption(text, upto) {
+    curWord = upto;
     if (capMode() !== "full") return; // off, or key terms (set per beat in paintCaptionMode)
     if (caption.dataset.text !== text) {
       caption.dataset.text = text;
@@ -647,7 +742,7 @@ export function runVideo(lesson, root, d) {
         setTimeout(() => commit(buttons[k].dataset.value), 380);
       }
       function keys(e) {
-        if (free || e.target === field) return;
+        if (free || e.target === field || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.("input, textarea, select")) return; // Ctrl+C, a note being typed
         const k = "1234".indexOf(e.key) >= 0 ? "1234".indexOf(e.key) : "abcd".indexOf(e.key.toLowerCase());
         if (k >= 0 && buttons[k] && e.key.length === 1) { e.preventDefault(); e.stopPropagation(); choose(k); }
         else if (e.code === "Space") e.stopPropagation();
@@ -707,6 +802,7 @@ export function runVideo(lesson, root, d) {
         cont.scrollIntoView({ block: "nearest", behavior: "smooth" });
       }
       function keys(e) {
+        if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.("input, textarea, select")) return; // Ctrl+C, a note being typed
         const k = "1234".indexOf(e.key) >= 0 ? "1234".indexOf(e.key) : "abcd".indexOf(e.key.toLowerCase());
         if (!answered && k >= 0 && buttons[k] && e.key.length === 1) { e.preventDefault(); e.stopPropagation(); pick(buttons[k].dataset.value); }
         else if (e.code === "Space") e.stopPropagation();
@@ -875,6 +971,7 @@ export function runVideo(lesson, root, d) {
       }
       function keys(e) {
         if (e.target.closest("textarea, input")) return;
+        if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.("input, textarea, select")) return; // Ctrl+C, a note being typed
         const k = "1234".indexOf(e.key) >= 0 ? "1234".indexOf(e.key) : "abcd".indexOf(e.key.toLowerCase());
         if (k >= 0 && step._pick && e.key.length === 1) { e.preventDefault(); e.stopPropagation(); step._pick(k); }
         else if (e.code === "Space") e.stopPropagation();
@@ -900,6 +997,7 @@ export function runVideo(lesson, root, d) {
     else if (e.key === "ArrowRight") userJump(idx + 1);
     else if (e.key === "ArrowLeft") userJump(idx - 1);
     else if (e.key.toLowerCase() === "f" && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); toggleFullscreen(); }
+    else if (e.key.toLowerCase() === "n" && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); openNote(); }
     else if (e.key === "Escape" && player.classList.contains("filled")) toggleFullscreen();
   };
   document.addEventListener("keydown", onKey);

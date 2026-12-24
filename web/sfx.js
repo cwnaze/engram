@@ -11,6 +11,7 @@ let lastAny = null; // the last sound of any kind, {at, name}
 function enabledSaved() { try { return localStorage.getItem("engram.sfx") !== "0"; } catch { return true; } }
 
 export const sfx = {
+  volume: 1, // the player's volume, on top of each sound's own level
   enabled: enabledSaved(),
   setEnabled(on) { this.enabled = on; try { localStorage.setItem("engram.sfx", on ? "1" : "0"); } catch {} },
 };
@@ -92,7 +93,7 @@ async function decodeAll() {
 // `glide` [from, to] bends its pitch over the sound to match the motion: rising for something going
 // up or arriving, falling for something going down or leaving (the engine works it out).
 export function playSound(name, rate = 1, talking = false, glide = null, voice = "") {
-  if (!sfx.enabled || !manifest) return;
+  if (!sfx.enabled || !sfx.volume || !manifest) return;
   // a bell shows direction with its notes (a rising or falling pair), never by sliding in pitch
   if ((manifest.bells || []).includes(name)) {
     const [a, b] = glide || [1, 1];
@@ -117,7 +118,7 @@ export function playSound(name, rate = 1, talking = false, glide = null, voice =
   }
   lastAny = { at: now, name };
   last.set(name, now);
-  const level = (manifest.gain[name] ?? 0.15) * (talking ? (manifest.duck ?? 0.65) : 1) * lift(voice);
+  const level = (manifest.gain[name] ?? 0.15) * (talking ? (manifest.duck ?? 0.65) : 1) * lift(voice) * sfx.volume;
   // a pitched sound on a note of the key stays on it: no random detune, and it doesn't follow the
   // player's speed (1.15x would pull it sharp, off the key the other sounds are in)
   const steady = (manifest.steady || []).includes(name);

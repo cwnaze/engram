@@ -549,6 +549,36 @@ def test_qwen_lists_presets_and_cloned_voices_and_keeps_the_chosen_one(tmp_path,
     assert spoken == ["clone:the-explainer", "serena", "ryan"]
 
 
+def test_qwen_voice_load_reports_its_steps_and_times_them(tmp_path, monkeypatch):
+    """Picking a new preset voice: preset model, its reference clip, then the clone model, each timed."""
+    from engram import tts
+
+    monkeypatch.setattr(tts, "available", lambda: ["qwen", "browser"])
+    monkeypatch.setattr(tts, "ANCHORS", tmp_path / "anchors")
+    monkeypatch.setattr(tts, "QWEN_LOAD_TIMES", tmp_path / "times.json")
+    monkeypatch.setattr(tts, "_qwen", {"repo": None, "model": None})
+    loaded = []
+    monkeypatch.setattr(tts, "_load_qwen", lambda repo: (loaded.append(repo), tts._qwen.update(repo=repo))[0])
+    monkeypatch.setattr(tts, "_qwen_anchor", lambda v: loaded.append(f"anchor:{v}"))
+    threads = []
+    monkeypatch.setattr(tts.threading, "Thread", lambda target, daemon: threads.append(target) or type("T", (), {"start": lambda self: None})())
+
+    tts.warm_qwen("ryan")
+    assert tts.qwen_warm_status()["state"] == "waiting"
+    threads.pop()()
+    s = tts.qwen_warm_status()
+    assert s["state"] == "ready" and s["progress"] == 1.0
+    assert loaded == [tts.QWEN_MODEL, "anchor:ryan", tts.QWEN_CLONE_MODEL]
+    assert set(json.loads((tmp_path / "times.json").read_text())) == {"preset_model", "anchor", "clone_model"}
+
+    # the clone model is loaded and ryan's clip exists: nothing to load, nothing to wait for
+    (tmp_path / "anchors").mkdir()
+    (tmp_path / "anchors" / "ryan.wav").write_bytes(b"")
+    tts.warm_qwen("ryan")
+    threads.pop()()
+    assert len(loaded) == 3 and tts.qwen_warm_status()["expected"] == 0 and tts.qwen_warm_status()["state"] == "ready"
+
+
 def test_qwen_on_cuda_speaks_presets_and_reuses_a_clips_clone_prompt(tmp_path):
     """The CUDA adapter answers the mlx-audio calls: presets by speaker, clones from one prompt per clip."""
     from engram import tts
@@ -812,6 +842,15 @@ def test_each_step_group_routes_to_its_own_backends(monkeypatch):
     llm.complete("s", "p")  # no step: ENGRAM_LLM
     assert used == ["cli", "cli", "agy", "cli"]
     assert llm.chain("latexify") == ["agy", "cli"] and llm.chain("repair") == ["cli"]  # repairs follow the video
+
+
+def test_video_steps_can_use_their_own_claude_model(monkeypatch):
+    llm = _backends(monkeypatch, "cli", model_bulk="sonnet", model_video="opus")
+    assert llm._model("cli", "bulk", "script") == "opus" and llm._model("api", "bulk", "review") == "opus"
+    assert llm._model("cli", "bulk", "repair") == "sonnet" and llm._model("cli", "bulk", "lesson") == "sonnet"
+    assert llm._model("agy", "bulk", "script") != "opus"  # Claude only
+    llm = _backends(monkeypatch, "cli", model_bulk="sonnet", model_video="")
+    assert llm._model("cli", "bulk", "script") == "sonnet"
 
 
 def test_repairs_can_have_their_own_backends(monkeypatch):

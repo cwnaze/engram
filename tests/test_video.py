@@ -1,3 +1,5 @@
+import pytest
+
 from engram.schema import Video
 from engram.video import MINOR, layout_check, static_check, verify
 
@@ -498,3 +500,24 @@ def test_a_quote_written_as_a_list_loses_its_brackets():
     v = Video(scenes=[MotionScene(heading="h", beats=[
         MotionBeat(narration='Find Aman inside ["has a man."]'), MotionBeat(narration='Read a["key"] twice.')])])
     assert [b.narration for b in v.scenes[0].beats] == ['Find Aman inside "has a man."', 'Read a["key"] twice.']
+
+
+def test_a_reply_with_misplaced_brackets_is_repaired():
+    """The real failure: an action closed with } before its "at", then a stray ], many times over."""
+    from engram.llm import extract_json
+
+    bad = ('{"heading": "A", "beats": [{"narration": "n", "actions": [{"do": "focus", "ids": ["kt"]},"at": "A times"]}, '
+           '{"narration": "m", "actions": [{"do": "unfocus"},"at": "next"]}]}')
+    good = '{"heading": "B", "beats": [{"actions": [{"do": "add", "obj": {"type": "node", "id": "n"}, "at": "x"}]}]}'
+    got = extract_json('{"scenes": [' + bad + ", " + good + "]}")["scenes"]
+    assert [s["heading"] for s in got] == ["A", "B"]
+    assert got[0]["beats"][0]["actions"] == [{"do": "focus", "ids": ["kt"], "at": "A times"}]
+    assert got[1]["beats"][0]["actions"][0]["obj"] == {"type": "node", "id": "n"}  # a legit },"at" is left alone
+
+
+@pytest.mark.parametrize("cut", ['{"practice": [{"q": "a", "a": "1"}, {"q": "b"', '{"practice": [{"q": "a", "a": "1"}, {"q": "b", "a": "2"}'])
+def test_a_reply_that_was_cut_off_is_not_passed_off_as_whole(cut):
+    from engram.llm import extract_json
+
+    with pytest.raises(ValueError):
+        extract_json(cut)

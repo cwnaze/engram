@@ -298,6 +298,7 @@ export class Motion extends Direction {
     // tilt, az(imuth), roll in degrees; h: how far above the ground it looks (px); dist: a multiplier.
     // All zero is the flat frame, looking straight down.
     this.cam = { ...this._mid(region(0)), s: 1, ...FLAT };
+    this._mats = new Map(); this._about = new Map(); // see _matrixLook
     this.stage = new Stage3D(this, host);
     if (this.stage.ok) { this.bg.style.display = "none"; this.ground.style.display = "none"; } // the 3D ground takes over
     // how far unfocused objects fade: on a dark ground 30% of a color turns to mud, so dark mode fades less
@@ -344,6 +345,8 @@ export class Motion extends Direction {
     this.focused.clear(); this.focusIds = [];
     this.events = [];
     this.floating = [];
+    this._mats = new Map(); // matrix brackets went with the layers
+    this._about = new Map();
     this.rowShift = new Map();
     this.camAimed = false;
     this.warnings = [];
@@ -400,8 +403,109 @@ export class Motion extends Direction {
     if (view && view.a > 0) placeLabels(this.labels, {
       left: view.e, top: view.f, right: view.e + W * view.a, bottom: view.f + (H > W ? 1360 : H) * view.d, // (a short: none is moved down into the captions)
     }, LABEL_GAP * view.a);
+    this._matrixLook();
     this.stage.render();
     lower?.();
+  }
+
+  // Matrices. Storyboards build a matrix as one array per row, stacked; drawn as rows of boxes it
+  // read as separate lists, with the augmented bar as a box of its own ("|" values) or missing.
+  // Rows stacked at one x, same length, evenly spaced are drawn as one matrix instead: square
+  // brackets around them, no cell boxes, and a divider line where the augmented column starts
+  // (a "|" value, a one-column stack of right-hand sides beside it, or, in a scene whose narration
+  // says "augmented", before the last column). Recomputed every frame, so it follows moves and
+  // swaps and fades with the rows. Only in a scene about matrices: two rows set close together to be
+  // compared (Shell sort's gaps) are still two rows of boxes.
+  _matrixLook() {
+    this._mats ||= new Map();
+    const seen = new Set();
+    const vis = (o) => o?.g?.isConnected ? Number(gsap.getProperty(o.g, "opacity") ?? 1) * Number(gsap.getProperty(o.inner, "opacity") ?? 1) : 0;
+    const rows = [];
+    for (const o of this.objs.values()) {
+      if (o.type !== "array" || !o.slots?.length || !this._aboutMatrices(o.scene)) continue;
+      const slots = o.slots.map((id) => this.objs.get(id));
+      if (slots.some((s) => !s?.g?.isConnected)) continue;
+      const op = Math.min(...slots.map(vis));
+      if (op < 0.05) continue;
+      const ps = slots.map((s) => this.pos(s.id));
+      const vals = o.vals.map((id) => this.objs.get(id));
+      const bar = vals.map((v) => String(v?.value ?? plainOf(v?.spec?.text) ?? "").trim() === "|");
+      rows.push({ o, slots, vals, ps, op, bar, n: slots.length, cell: o.cell || 124, h: o.h || 124,
+        x: (ps[0].x + ps[ps.length - 1].x) / 2, y: ps.reduce((a, p) => a + p.y, 0) / ps.length, scene: o.scene });
+    }
+    // stacks: same center x, same length, one row's pitch apart
+    rows.sort((a, b) => a.x - b.x || a.y - b.y);
+    const stacks = [];
+    for (const r of rows) {
+      const s = stacks.find((st) => { const last = st[st.length - 1];
+        return Math.abs(last.x - r.x) < 8 && last.n === r.n && r.y > last.y && r.y - last.y < r.h * 1.6 && r.y - last.y > r.h * 0.8; });
+      if (s) s.push(r); else stacks.push([r]);
+    }
+    const tall = stacks.filter((s) => s.length >= 2);
+    const used = new Set();
+    for (const st of tall) {
+      if (used.has(st)) continue;
+      // a one-column stack of right-hand sides just to the right, row for row: the augmented column
+      const right = st[0].ps[st[0].n - 1].x;
+      const rhs = tall.find((t) => t !== st && !used.has(t) && t.length === st.length && t[0].n === 1 &&
+        t.every((r, k) => Math.abs(r.y - st[k].y) < 8) && t[0].ps[0].x > right && t[0].ps[0].x - right < st[0].cell * 2.6);
+      if (rhs) used.add(rhs);
+      used.add(st);
+      const parts = rhs ? [st, rhs] : [st];
+      const all = parts.flatMap((p) => p.flatMap((r) => r.slots.map((s, i) => ({ s, p: r.ps[i], w: r.cell, h: r.h }))));
+      const key = st.map((r) => r.o.id).sort().join("+") + (rhs ? "|" + rhs.map((r) => r.o.id).sort().join("+") : ""); // (the same matrix after its rows trade places)
+      seen.add(key);
+      // dividers: between the coefficient and right-hand stacks, at a "|" column, or (augmented
+      // in the narration, no marker) before the last column
+      const divs = [];
+      const xs = st[0].ps.map((p) => p.x);
+      if (rhs) divs.push((xs[xs.length - 1] + st[0].cell / 2 + rhs[0].ps[0].x - rhs[0].cell / 2) / 2);
+      const barCol = st[0].bar.findIndex(Boolean);
+      if (barCol >= 0) divs.push(xs[barCol]);
+      if (!rhs && barCol < 0 && st[0].n >= 3 && this._aboutMatrices(st[0].scene) === "augmented") divs.push((xs[xs.length - 2] + xs[xs.length - 1]) / 2);
+      let m = this._mats.get(key);
+      if (!m) {
+        m = { g: el("g", { class: "m-matrix" }, this.edgesLayer), cells: new Set() };
+        const stroke = { fill: "none", stroke: colorVar("ink"), "stroke-width": 5, "stroke-linecap": "round", "stroke-linejoin": "round" };
+        m.left = el("path", stroke, m.g); m.right = el("path", stroke, m.g); m.divs = [];
+        this._mats.set(key, m);
+      }
+      // the cells lose their boxes (the brackets frame them now); a "|" cell shows nothing (the line is the bar)
+      for (const r of parts.flat()) r.slots.forEach((s, i) => {
+        if (!m.cells.has(s)) { m.cells.add(s); s.shape?.setAttribute("stroke-opacity", "0"); s.shape?.setAttribute("fill-opacity", "0"); }
+        if (r.bar[i]) { r.vals[i]?.inner && (r.vals[i].inner.style.visibility = "hidden"); }
+      });
+      const x0 = Math.min(...all.map((c) => c.p.x - c.w / 2)) - 6, x1 = Math.max(...all.map((c) => c.p.x + c.w / 2)) + 6;
+      const y0 = Math.min(...all.map((c) => c.p.y - c.h / 2)) + 4, y1 = Math.max(...all.map((c) => c.p.y + c.h / 2)) - 4;
+      const lip = 18;
+      m.left.setAttribute("d", `M${x0 + lip},${y0} L${x0},${y0} L${x0},${y1} L${x0 + lip},${y1}`);
+      m.right.setAttribute("d", `M${x1 - lip},${y0} L${x1},${y0} L${x1},${y1} L${x1 - lip},${y1}`);
+      while (m.divs.length < divs.length) m.divs.push(el("line", { stroke: colorVar("ink"), "stroke-width": 4, "stroke-linecap": "round" }, m.g));
+      m.divs.forEach((d, k) => {
+        if (k >= divs.length) { d.setAttribute("visibility", "hidden"); return; }
+        d.removeAttribute("visibility");
+        for (const [a, v] of [["x1", divs[k]], ["x2", divs[k]], ["y1", y0 + 10], ["y2", y1 - 10]]) d.setAttribute(a, v);
+      });
+      m.g.setAttribute("opacity", String(Math.min(...parts.flat().map((r) => r.op))));
+    }
+    // matrices that came apart (rows moved away, or gone): their cells get their boxes back
+    const kept = new Set([...this._mats].filter(([key]) => seen.has(key)).flatMap(([, m]) => [...m.cells]));
+    for (const [key, m] of this._mats) if (!seen.has(key)) {
+      for (const s of m.cells) if (!kept.has(s)) { s.shape?.removeAttribute("stroke-opacity"); s.shape?.removeAttribute("fill-opacity"); }
+      m.g.remove();
+      this._mats.delete(key);
+    }
+  }
+
+  // Whether a scene is about matrices, by what it says or by a "|" column in its rows: "augmented", "matrix" or "".
+  // (A graph's adjacency matrix is a table of cells: it keeps its boxes.)
+  _aboutMatrices(scene) {
+    if (!this._about.has(scene)) {
+      const sc = this.video?.scenes?.[scene], beats = sc?.beats || [], said = [sc?.heading, ...beats.map((b) => b.narration)].join(" ");
+      const bar = beats.some((b) => (b.actions || []).some((a) => (a.objs || [a.obj]).some((o) => o?.type === "array" && (o.values || []).some((v) => String(v).trim() === "|"))));
+      this._about.set(scene, /\baugment/i.test(said) ? "augmented" : bar || (/\bmatri(x|ces)\b/i.test(said) && !/\badjacency\b/i.test(said)) ? "matrix" : "");
+    }
+    return this._about.get(scene);
   }
 
   // A node's or box's tag goes on the side no line touches. Below is the default; when an edge or
@@ -2300,7 +2404,8 @@ export class Motion extends Direction {
       case "swap": {
         t = this._settle(tl, t);
         const stood = a.array == null ? [a.a, a.b].map((id) => { const o = this._resolve(id)[0]; return o && { ...(o.home || this.pos(o.id)) }; }) : [];
-        if (a.array == null) this._unhome(a);
+        const rows = a.array == null && this._group(a.a) && this._group(a.b); // (whole groups keep their recorded spots and move them)
+        if (a.array == null && !rows) this._unhome(a);
         if (a.array != null) {
           const arr = this.objs.get(a.array);
           if (!arr) { this._warn(a, "no array by that id"); return t; }
@@ -2319,6 +2424,24 @@ export class Motion extends Direction {
           // the boxes stay where they are, and the two values stand in each other's (forgetting where the row
           // had been moved to, the camera framed its old place and cut the row off)
           for (const [v, o] of [[vi, oj], [vj, oi]]) if (o.home) v.home = { ...o.home }; else delete v.home;
+          return t + DUR.big;
+        }
+        // two arrays (rows of a matrix), equations, code blocks or trees: every part travels, like a
+        // move. Swapping only their own elements moved nothing you could see: an array's group holds
+        // just its halo, so "swap R1 and R2" left both rows in place and every later step read wrong.
+        const GA = this._group(a.a), GB = this._group(a.b);
+        if (GA && GB) {
+          const ca = { ...GA.c }, cb = { ...GB.c }, dx = cb.x - ca.x, dy = cb.y - ca.y;
+          const travel = (G, sx, sy) => G.parts.forEach((m, k) => {
+            const at = m.home || this.pos(m.id);
+            if (at) m.home = { x: at.x + sx, y: at.y + sy };
+            this._arcMove(tl, m, () => gsap.getProperty(m.g, "x") + sx, () => gsap.getProperty(m.g, "y") + sy, t + Math.min(k, 6) * FR, DUR.big * 0.8, 0.35, EASE.spring);
+          });
+          travel(GA, dx, dy);
+          travel(GB, -dx, -dy);
+          const sa = this.objs.get(a.a)?.spec, sb = this.objs.get(a.b)?.spec;
+          GA.set(cb.x, cb.y, sb?.x, sb?.y);
+          GB.set(ca.x, ca.y, sa?.x, sa?.y);
           return t + DUR.big;
         }
         const A = this._resolve(a.a)[0], B = this._resolve(a.b)[0];

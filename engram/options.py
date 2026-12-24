@@ -83,6 +83,7 @@ SECTIONS = [
             help="Billed per token. With a key and the backend on auto, engram uses the API instead of your Claude Code subscription."),
          _f("ENGRAM_MODEL", "Claude API model", default="claude-opus-5-5"),
          _f("ENGRAM_CLI_MODEL", "Claude Code model", default="claude-opus-5-5"),
+         _f("ENGRAM_MODEL_VIDEO", "Video model", placeholder="Same as the bulk model", help="A stronger Claude for a video's script and its visual review."),
          _f("ENGRAM_MODEL_BULK", "Bulk model", default="claude-sonnet-5-6", help="Storyboards, repairs, practice questions."),
          _f("ENGRAM_MODEL_LIGHT", "Light model", default="claude-haiku-5-5", help="Pronunciation, read-throughs, grading."),
          _f("ENGRAM_EFFORT", "Effort", "select", "medium", options=["low", "medium", "high", "max"]),

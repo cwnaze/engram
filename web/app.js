@@ -1,6 +1,6 @@
 import { Stage } from "./stage.js";
 import { Narrator } from "./narrator.js";
-import { runVideo } from "./video.js";
+import { runVideo, volumeSlider, setVolume, savedVolume } from "./video.js";
 import { mathReady } from "./motion.js";
 import { toSpeech } from "./speech.js";
 import { api, waitJob, h, toast, ask, checkLocal, shuffle, rich, THEMES, applyTheme, themeFonts } from "./util.js";
@@ -159,6 +159,7 @@ async function boot() {
   };
   // unless a speed was picked, the player matches the exported video's (a touch faster than 1×)
   narrator.rate = Number(safeGet("rate")) || voiceSpeed();
+  setVolume(narrator, savedVolume(), false);
   renderStatus();
   setupSidebar();
   setupDrawer();
@@ -255,6 +256,7 @@ function renderStatus() {
   document.getElementById("status").replaceChildren(
     h("div", { class: "side-label" }, "Narrator"),
     h("div", { class: "foot-row" }, narratorMenu(), previewButton()),
+    h("div", { id: "voice-load", class: "voice-load", role: "status", "aria-live": "polite", hidden: true }),
     h("div", { class: "foot-row" },
       h("select", { class: "foot-select", "aria-label": "Theme", title: "Theme", onchange: (e) => { const t = e.target.value; relight(() => { setVideoTheme(t); renderStatus(); route(); }, e.target); } },
         Object.entries(THEMES).map(([k, t]) => h("option", { value: k, selected: k === videoTheme() }, `${t.name} theme`))),
@@ -265,6 +267,7 @@ function renderStatus() {
       calendarDot(s.secretary),
       footDot("#/settings", s.llm !== "none", llm, s.llm === "none" ? "Set up a model in Settings" : `${llm}${s.model ? ` · ${s.model}` : ""} · change in Settings`)),
   );
+  renderVoiceLoad();
 }
 
 // the theme's light / dark switch: shows the mode it switches to
@@ -309,9 +312,46 @@ function studioVoices() {
   return list?.length ? list : null;
 }
 
-// Qwen3-TTS loads its model on first use (a few seconds): start that as soon as it's picked.
+// Qwen3-TTS loads its model on first use (and a new preset voice first makes its reference clip):
+// start that as soon as it's picked, and show how far along it is under the voice menu.
+let voiceLoad = null, voiceLoadTimer = null;
 function warmVoice() {
-  if (narrator.provider === "qwen") api("/api/tts/qwen/warm", { method: "POST", body: { voice: narrator.voice } }).catch(() => {});
+  clearTimeout(voiceLoadTimer);
+  if (narrator.provider !== "qwen") { voiceLoad = null; renderVoiceLoad(); return; }
+  api("/api/tts/qwen/warm", { method: "POST", body: { voice: narrator.voice } }).then(trackVoiceLoad).catch(() => {});
+}
+
+function trackVoiceLoad(s) {
+  voiceLoad = s;
+  renderVoiceLoad();
+  clearTimeout(voiceLoadTimer);
+  if (s.state === "waiting" || s.state === "loading") {
+    voiceLoadTimer = setTimeout(() => api("/api/tts/qwen/warm").then(trackVoiceLoad).catch(() => {}), 600);
+  } else if (s.state === "ready" || s.state === "error") {
+    voiceLoadTimer = setTimeout(() => { voiceLoad = null; renderVoiceLoad(); }, s.state === "ready" ? 2500 : 8000);
+  }
+}
+
+function renderVoiceLoad() {
+  const el = document.getElementById("voice-load");
+  if (!el) return;
+  const s = voiceLoad;
+  // nothing to show: no load running, or the voice was already loaded (no steps to wait for)
+  if (!s || s.state === "idle" || (s.state === "ready" && !s.expected)) { el.hidden = true; el.replaceChildren(); return; }
+  el.hidden = false;
+  const name = studioVoices()?.find((v) => v.id === s.voice)?.name || "the voice";
+  const pct = s.state === "ready" ? 100 : Math.round(Math.min(0.97, s.progress || 0) * 100);
+  const left = Math.round(Math.max(0, s.expected - s.elapsed));
+  const label = s.state === "waiting" ? `Waiting for the GPU to finish a line before loading ${name}…`
+    : s.state === "loading" ? `${s.step}: ${left > 1 ? `about ${left}s left` : "almost done"}`
+    : s.state === "ready" ? `${name} is ready.`
+    : `${name} didn't load: ${s.error || "unknown error"}. The next line will try again.`;
+  el.replaceChildren(
+    h("div", { class: "voice-load-text" }, label),
+    s.state === "error" ? null : h("div", { class: `voice-load-bar${s.state === "waiting" ? " waiting" : ""}`, role: "progressbar",
+      "aria-label": `Loading ${name}`, "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(pct) },
+      h("i", { style: `width:${s.state === "waiting" ? 100 : pct}%` })),
+  );
 }
 
 // Hear the chosen voice: a sample line, made on the spot (VoiceStudio's take is slow, and cached after).
@@ -2309,7 +2349,7 @@ function runVisualize(lesson, root, onFinish) {
   stageEl.append(overlay, finish);
 
   root.replaceChildren(h("div", { class: "player" }, stageEl, caption,
-    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, rate, mute)));
+    h("div", { class: "controls" }, prevBtn, playBtn, nextBtn, scrub, h("label", { class: "vol-inline" }, h("span", {}, "Volume"), volumeSlider(h, narrator)), rate, mute)));
 
   function paintScrub() {
     const cur = beats[idx];
@@ -2440,6 +2480,8 @@ function runVisualize(lesson, root, onFinish) {
         cont.scrollIntoView({ block: "nearest", behavior: "smooth" });
       }
       function keys(e) {
+        if (e.ctrlKey || e.metaKey || e.altKey) return; // leave Ctrl+C and the other shortcuts alone
+        if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.("input, textarea, select")) return; // Ctrl+C, an answer being typed
         const k = "1234".indexOf(e.key) >= 0 ? "1234".indexOf(e.key) : "abcd".indexOf(e.key.toLowerCase());
         if (!checked.has(si) && k >= 0 && buttons[k] && e.key.length === 1) { e.preventDefault(); e.stopPropagation(); pick(buttons[k].dataset.value); }
         else if (e.code === "Space") { e.stopPropagation(); }

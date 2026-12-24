@@ -452,3 +452,21 @@ input.s-box[type="checkbox"] { position: relative; z-index: 2; flex: none; width
 .pics:not(.locked):not(:has(.correct)) .pic-words { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .pics-seen { display: flex; flex-wrap: wrap; gap: 12px; } .pics-seen figure { width: 190px; margin: 0; padding: 8px; border: 1px solid var(--rule); border-radius: 6px; } .pics-seen figcaption { font-size: 14px; text-align: center; }
 @media (max-width: 560px) { .pics.pics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } .pics :is(.choice, .exam-choice) { padding: 8px; } .pics .exam-choice .pic-box { margin-top: 26px; } }
+
+/* a Qwen voice loading, under the narrator menu: what it's doing, about how long is left, and a bar */
+.voice-load { display: grid; gap: 6px; padding: 2px 10px 6px; font-size: 13px; color: var(--ink-2); }
+.voice-load[hidden] { display: none; }
+.voice-load-bar { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.voice-load-bar i { display: block; height: 100%; background: var(--accent); transform-origin: left; transition: width .6s linear; }
+.voice-load-bar.waiting i { opacity: .35; animation: voice-wait 1.6s ease-in-out infinite; }
+@keyframes voice-wait { 50% { opacity: .1; } }
+@media (prefers-reduced-motion: reduce) { .voice-load-bar i { transition: none; } .voice-load-bar.waiting i { animation: none; } }
+
+/* the guided picture grows with what the steps put in it (4:3 is only its least size): fixed and clipped,
+   a full step (a comparison, a system, a matrix) was squeezed until its parts overprinted */
+@media (min-width: 901px) {
+  .guided .guided-right { container-type: inline-size; }
+  .guided .guided-right .stage.small { aspect-ratio: auto; min-height: 75cqw; max-height: none; overflow: visible; }
+  .guided .stage.small .stage-items { flex: 1 0 auto; }
+  .guided .stage.small .stage-item { min-height: auto; flex-shrink: 0; }
+}
