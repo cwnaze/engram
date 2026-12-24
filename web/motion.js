@@ -398,7 +398,7 @@ export class Motion extends Direction {
     const view = this.svg.getScreenCTM();
     // labels keep LABEL_GAP of clear space between them (8 px let them all but touch: the frame read as cluttered)
     if (view && view.a > 0) placeLabels(this.labels, {
-      left: view.e, top: view.f, right: view.e + W * view.a, bottom: view.f + H * view.d,
+      left: view.e, top: view.f, right: view.e + W * view.a, bottom: view.f + (H > W ? 1360 : H) * view.d, // (a short: none is moved down into the captions)
     }, LABEL_GAP * view.a);
     this.stage.render();
     lower?.();
@@ -933,7 +933,7 @@ export class Motion extends Direction {
       case "text":
       case "title": {
         const o = this._base(spec, p);
-        const size = spec.px || TEXT[spec.size] || (spec.type === "title" ? TEXT.XL : TEXT.M);
+        const size = spec.px || (TEXT[spec.size] || (spec.type === "title" ? TEXT.XL : TEXT.M)) * this._besideWords(spec);
         // words, each marked when it's inside a **key** run (a run can span several words)
         const marked = String(spec.text || "").split(KEY).filter(Boolean).flatMap((p) => {
           const key = /^\*\*[^*]+\*\*$/.test(p);
@@ -1750,6 +1750,28 @@ export class Motion extends Direction {
   // An object's storyboard footprint, as a box in world coordinates. A staged object's own position
   // may or may not include its offset yet (that depends on how far the timeline has played), so it
   // goes by the spot recorded when it was staged.
+  // How much smaller a word is set so it fits beside the ones on its line: "under 5", "5 to 7" and "over 7"
+  // under three boxes were too wide together, and the middle one was pushed onto its box. All of a line
+  // get the same answer, whichever came first.
+  _besideWords(spec) {
+    if (spec.on != null || spec.type !== "text" || !spec.text) return 1;
+    const live = new Map(), lines = [];
+    for (const a of (this.video?.scenes?.[this.scene]?.beats || []).flatMap((b) => b.actions || [])) {
+      if (a.do === "exit" || a.do === "move" || a.do === "morph") live.delete(a.id);
+      if (a.do === "add") for (const o of a.objs || [a.obj]) if (o?.type === "text" && o.on == null && o.text && !o.px) {
+        live.set(o.id, o);
+        const line = [...live.values()].filter((q) => Math.abs(q.y - o.y) < 40 && q.size === o.size);
+        if (line.length > 1) lines.push(line);
+      }
+    }
+    const px = TEXT[spec.size] || TEXT.M, wide = (o) => this._textWidth(plainOf(o.text), px), fit = (line) => {
+      const row = [...line].sort((p, q) => p.x - q.x);
+      return Math.min(1, ...row.slice(1).map((q, i) => (q.x - row[i].x - 44) / ((wide(q) + wide(row[i])) / 2)));
+    };
+    const k = Math.min(1, ...lines.filter((line) => line.some((o) => o.id === spec.id && o.text === spec.text)).map(fit));
+    return k >= 0.6 ? k : 1; // (further off than that, they weren't meant to stand side by side)
+  }
+
   _home(o) {
     if (o.type === "arrow") { // (with its name: "height h" beside a tall one was cut off by a short's edge)
       const xs = [o.a.x, o.b.x], ys = [o.a.y, o.b.y], n = o.named;
@@ -2213,6 +2235,7 @@ export class Motion extends Direction {
       }
       case "swap": {
         t = this._settle(tl, t);
+        const stood = a.array == null ? [a.a, a.b].map((id) => { const o = this._resolve(id)[0]; return o && { ...(o.home || this.pos(o.id)) }; }) : [];
         if (a.array == null) this._unhome(a);
         if (a.array != null) {
           const arr = this.objs.get(a.array);
@@ -2236,6 +2259,8 @@ export class Motion extends Direction {
         }
         const A = this._resolve(a.a)[0], B = this._resolve(a.b)[0];
         if (!A || !B) { this._warn(a, `not on screen: ${[!A && a.a, !B && a.b].filter(Boolean).join(", ")}`); return t; }
+        // each stands where the other did (unrecorded, the camera framed where they'd been lines ago, and cut one off)
+        if (!this._group(A.id) && !this._group(B.id) && Number.isFinite(stood[0]?.x) && Number.isFinite(stood[1]?.x)) { A.home = { x: stood[1].x, y: stood[1].y }; B.home = { x: stood[0].x, y: stood[0].y }; }
         let pa = null, pb = null;
         tl.call(() => { pa = this.pos(A.id); pb = this.pos(B.id); }, null, t);
         const st = { k: 0 };
