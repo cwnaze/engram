@@ -869,6 +869,37 @@ export class Motion extends Direction {
     return out;
   }
 
+  // Something plotted on axes that moves to a spot inside their ranges moves in their coordinates, said or not:
+  // (2, 3) read as pixels sent the climber's dot from its hill to the corner of the frame.
+  _sameAxes(a) {
+    const o = a.on == null && this._resolve(a.id)[0], ax = o?.spec?.on != null ? this.objs.get(o.spec.on) : null;
+    if (ax?.type !== "axes" || a.x == null || a.y == null) return a;
+    const within = (v, [lo, hi]) => Number(v) >= Number(lo) - 1 && Number(v) <= Number(hi) + 1;
+    return within(a.x, ax.spec.x_range || [-4, 4]) && within(a.y, ax.spec.y_range || [-3, 3]) ? { ...a, on: o.spec.on } : a;
+  }
+
+  // Circles moved closer together than they are wide are made small enough to stand side by side
+  // (coins lined up as "4 1 1" lay over each other).
+  _makeRoom(tl, o, t) {
+    const acts = this._beat?.src?.actions || [], after = acts.slice(acts.findIndex((x) => x.do === "move" && x.id === o.id) + 1);
+    const plain = (q) => q.type === "node" && !q.removed && !q.dot && !q.three && q.scene === this.scene && q.spec?.label != null && q.spec.on == null;
+    if (!plain(o)) return;
+    for (const q of this.objs.values()) {
+      if (q === o || !plain(q) || after.some((x) => x.do === "exit" && x.id === q.id)) continue;
+      const go = after.find((x) => x.do === "move" && x.id === q.id && x.on == null && x.x != null && x.y != null);
+      const at = go ? this.toWorld(go.x, go.y) : q.home || this.pos(q.id); if (!at) continue;
+      const d = Math.hypot(at.x - o.home.x, at.y - o.home.y), both = o.r + q.r;
+      if (d >= both || d < both * 0.6 || Math.max(o.r, q.r) > Math.min(o.r, q.r) * 1.6) continue; // (one laid right on another is meant to be)
+      const room = d - 10, or = o.r, qr = q.r;
+      for (const [m, r] of [[o, Math.min(or, Math.max(room / 2, room - qr))], [q, Math.min(qr, Math.max(room / 2, room - or))]]) {
+        if (r >= m.r) continue;
+        m.r = r; tl.to(m.shape, { attr: { r }, duration: DUR.standard, ease: EASE.move }, t);
+        const px = this._fit(m.spec.label, Math.round(r * 0.8), r * 1.72);
+        if (m.text) tl.to(m.text, { fontSize: px, attr: { dy: px * 0.33 }, duration: DUR.standard, ease: EASE.move }, t);
+      }
+    }
+  }
+
   create(spec) {
     spec = this._onAxes(spec);
     if (!spec || !spec.id || !spec.type) return [];
@@ -2191,7 +2222,7 @@ export class Motion extends Direction {
       }
       case "move": {
         t = this._settle(tl, t); // (a move records where its things end up: see below)
-        a = this._onAxes(a);
+        a = this._onAxes(this._sameAxes(a));
         const group = this._group(a.id);
         const p = this.toWorld(a.x, a.y);
         const line = this._resolve(a.id)[0];
@@ -2238,6 +2269,7 @@ export class Motion extends Direction {
         const o = this._resolve(a.id)[0];
         if (!o) { this._warn(a, "nothing by that id is on screen"); return t; }
         o.home = { x: p.x, y: p.y }; // where it stands after the move, for layout checks
+        if (o.type === "node") this._makeRoom(tl, o, t);
         return this._arcMove(tl, o, p.x, p.y, t, size, a.arc ?? 0.22);
       }
       case "swap": {

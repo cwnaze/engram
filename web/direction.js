@@ -217,7 +217,12 @@ export class Direction {
     const widest = (s) => Math.max(...[num(s.to ?? s.value, 0), ...acts.filter((x) => x.do === "count" && x.id === s.id).map((x) => num(x.to, 0))].map((v) => this._textWidth(this._format({ spec: s }, v), sized(s), 750, "var(--m-display)"))) + 20;
     // two side by side are both set small enough to stand apart (it read "100,000,000997,823")
     const beside = this._tilt() > 20 ? [] : acts.flatMap((x) => x.do === "add" ? x.objs || [x.obj] : []).filter((s) => s?.type === "counter" && s.id !== spec.id && s.on == null && spec.on == null && Math.abs(num(s.y, 0) - num(spec.y, 0)) < 80 && s.x !== spec.x);
-    const size = sized(spec) * Math.max(0.55, Math.min(1, ...beside.map((s) => (Math.abs(num(s.x, 0) - num(spec.x, 0)) - 90) / ((widest(s) + widest(spec)) / 2))));
+    // and one beside a circle is set small enough to stand clear of it ("60" covered half of A)
+    const tall = sized(spec) * 1.15 / 2, near = this._tilt() > 20 || spec.on != null ? [] : [...this.objs.values()].filter((q) => q.type === "node" && !q.removed && !q.three && q.scene === this.scene).map((q) => {
+      const h = this._home(q), dx = h ? Math.abs((h.x0 + h.x1) / 2 - p.x) : 0;
+      return !h || h.y1 < p.y - tall || h.y0 > p.y + tall ? 1 : (dx - q.r - 24) / (widest(spec) / 2);
+    }).filter((k) => k >= 0.55);
+    const size = sized(spec) * Math.max(0.55, Math.min(1, ...near, ...beside.map((s) => (Math.abs(num(s.x, 0) - num(spec.x, 0)) - 90) / ((widest(s) + widest(spec)) / 2))));
     o.count = { v: num(spec.from, 0) }; o.to = num(spec.to ?? spec.value, 0);
     o.text = this._free(this._label(o.inner, this._format(o, o.to), size, `var(--m-${this.c4Name(spec.color) || "ink"})`, 750, "var(--m-display)"));
     o.text.classList.add("m-tabular"); // (set on its style, the font wouldn't survive being copied into a still)
