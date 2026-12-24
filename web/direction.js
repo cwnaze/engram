@@ -164,7 +164,10 @@ export class Direction {
     const tall = H > W, side = (o) => { const x = num(o.spec.x, W / 2); return tall || (o.w || 0) > W * 0.36 ? 0 : x < W * 0.4 ? -1 : x > W * 0.6 ? 1 : 0; };
     for (const o of made) {
       if (!["text", "caption", "title", "counter", "math"].includes(o.type) || o.spec?.on != null || (!low && on.includes(o.id))) continue;
-      const y = H * (H > W ? 0.13 : 0.11) + (o.h || 80) / 2 + this.up.filter((x) => x.side === side(o)).reduce((s, x) => s + (x.h || 80) + 26, 0);
+      // the first gap down from the top that it fits in (counted as if they were packed, it landed on one that
+      // had stayed lower down when the word above it left)
+      let y = H * (H > W ? 0.13 : 0.11) + (o.h || 80) / 2;
+      for (const x of this.up.filter((x) => x.side === side(o) && x.home).sort((p, q) => p.home.y - q.home.y)) if (Math.abs(x.home.y - y) < ((x.h || 80) + (o.h || 80)) / 2 + 20) y = x.home.y + ((x.h || 80) + (o.h || 80)) / 2 + 26;
       o.hud = true; o.side = side(o); this.up.push(o); this.wordy ||= !o.side;
       const cx = o.side ? (o.side < 0 ? 1 : -1) * Math.max(W * 0.17, (o.w || 200) / 2 + W * 0.05) + (o.side < 0 ? 0 : W) : W / 2;
       this.overlay.append(o.g);
@@ -226,7 +229,7 @@ export class Direction {
   // How much of the top of the frame the words standing there take up: things are framed below them.
   _wordRoom() {
     const up = (this.up || []).filter((o) => !o.removed && !o.side && o.scene === this.scene), H = this.frame.h;
-    return up.length ? Math.min(H * 0.42, H * (H > this.frame.w ? 0.13 : 0.11) + up.reduce((s, o) => s + (o.h || 80) + 26, 0)) : 0;
+    return up.length ? Math.min(H * 0.42, Math.max(...up.map((o) => (o.home?.y ?? 0) + (o.h || 80) / 2 + 26))) : 0;
   }
 
   // The camera's place for a view of `b` (or the whole scene's frame).

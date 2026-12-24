@@ -1680,13 +1680,15 @@ export class Motion extends Direction {
   _underline(tl, o, c, t) {
     // a round-capped stroke drawn on like a pen (stretching a rounded bar from nothing squashed its
     // ends while it grew, and read as a jitter)
-    const bar = el("line", { stroke: real(colorVar(c)), "stroke-width": 7, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0 }, this.fxLayer);
+    const bar = el("line", { stroke: real(colorVar(c)), "stroke-width": 7, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0 }, o.hud ? this.overlay : this.fxLayer);
+    if (o.hud) (o.marks ||= []).push(bar); // (words up on the screen: drawn on the ground, it lay at a slant somewhere under them)
     tl.call(() => {
       // measured at rest: the payoff's lift is under way when this runs (and at another point of it
       // on a seek back), so the bar came out a few percent too wide, and in a new place every time
       const s = gsap.getProperty(o.inner, "scale");
       gsap.set(o.inner, { scale: 1 });
-      const box = this._drawnBox(o) || this._bbox([o.id]);
+      let box = this._drawnBox(o) || this._bbox([o.id]);
+      if (o.hud) { const x = Number(gsap.getProperty(o.g, "x")) || 0, y = Number(gsap.getProperty(o.g, "y")) || 0, w = o.w - 30, h = o.words && o.font ? o.font[0] * 0.9 : o.h; box = { x0: x - w / 2, x1: x + w / 2, y0: y - h / 2, y1: y + h / 2 }; }
       gsap.set(o.inner, { scale: s });
       if (!box) return;
       const w = Math.max(48, box.x1 - box.x0 - 12);

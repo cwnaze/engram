@@ -732,6 +732,11 @@ export class Stage3D {
         const top = el === o.name3 && !th.anchor && !th.lies?.e && o.high && (this.m.cam.tilt || 0) < 40 ? at.clone().setY((o.high / U) * (th.k.rise ?? 1)) : null;
         const vis = th.group.visible, p = vis && put(at);
         if (p && top) { const q = put(top); if (q) p.y = Math.max(p.y, q.y); } // from overhead a tall thing's top hangs over its foot: its name goes below both
+        // a sheet lying flat (or floating) at an angle to us: its name goes below its nearest corner, not on it
+        if (p && el === o.name3 && o.type === "prop" && !th.anchor && !th.lies && (o.high || 0) < o.w * 0.2) {
+          const r = -((Number(o.spec?.turn) || 0) + (th.k.turn || 0)) * RAD, cos = Math.cos(r), sin = Math.sin(r), hw = o.w / 2 / U, hd = o.h / 2 / U;
+          for (const [x, z] of [[-hw, hd], [hw, hd], [hw, -hd], [-hw, -hd]]) for (const y of [0, (th.k.lift || 0) / U]) { const q = put(new T.Vector3(x * cos + z * sin, y, z * cos - x * sin)); if (q) p.y = Math.max(p.y, q.y + 8); }
+        }
         if (!p) { el.style.visibility = "hidden"; continue; }
         el.style.visibility = ""; el.setAttribute("transform", `translate(${p.x + dx},${p.y + dy})`);
         el.style.opacity = String((Number(gsap.getProperty(o.g, "opacity")) || 0) * (th.k.name ?? 1) * clamp((th.group.scale.x - 0.5) * 2));
