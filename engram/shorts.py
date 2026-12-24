@@ -32,7 +32,7 @@ COUNT = 6
 # title and channel the bottom, and the engine's burned-in captions sit just above those
 SAFE_X = (60, 900)
 SAFE_Y = (170, 1400)
-CAPTION_Y = 1400  # the burned-in caption line (web/captions.js)
+CAPTION_Y = 1440  # the burned-in caption line (web/captions.js)
 
 ANGLES = {
     "surprise": "a counterintuitive result shown first, then why it's true",

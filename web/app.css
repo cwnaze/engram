@@ -467,10 +467,10 @@ body.player-filled { overflow: hidden; }
 
 /* ---------- a vertical short's burned-in captions (film page; see captions.js) ----------
    Sized to the frame's width (the film fills the viewport): 100px words on a 1080px frame, one line
-   centered at y 1400 of 1920. TikTok covers the bottom 380px and YouTube 440; both cover the right edge. */
+   centered at y 1440 of 1920, its letters ending at 1480. TikTok covers the bottom 380px and YouTube 440; both cover the right edge. */
 #film { position: relative; }
 .short-captions {
-  position: absolute; left: 12%; right: 12%; top: 72.9%; translate: 0 -50%;
+  position: absolute; left: 12%; right: 12%; top: 75%; translate: 0 -50%;
   display: flex; justify-content: center;
   font: 800 9.26vw/1.1 var(--m-display); color: var(--m-ink); letter-spacing: -.01em; white-space: nowrap;
 }
