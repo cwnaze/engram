@@ -328,6 +328,12 @@ export class Motion extends Direction {
     return { x: gsap.getProperty(o.g, "x"), y: gsap.getProperty(o.g, "y") };
   }
 
+  _spot(o) { return o ? { x: gsap.getProperty(o.g, "x"), y: gsap.getProperty(o.g, "y") } : null; }
+
+  // What a line or a pointer holds on to. The scene is built whole before it plays, so by then a later
+  // thing may have taken the name: a tree's lines hung off the dots of the next tree in the scene.
+  _held(id, was) { return was?.renamed ? was : this.objs.get(id); }
+
   // pos(id) for a tween that reads it when it starts, falling back to `o` itself: the timeline is
   // built for a whole scene before it plays, so a later action may have removed the id by then
   // ("Cannot read properties of null (reading 'x')")
@@ -376,8 +382,7 @@ export class Motion extends Direction {
     const lines = [...this.objs.values()].filter((l) => !l.removed && (l.type === "edge" || l.type === "arrow") && shown(l));
     for (const o of this.objs.values()) {
       if (!o.tagEl || o.removed) continue;
-      const c = this.pos(o.id);
-      if (!c) continue;
+      const c = this._spot(o);
       const reach = (o.r || Math.max(o.w || 0, o.h || 0) / 2 || 40) + 30;
       const dirs = [];
       for (const l of lines) {
@@ -417,9 +422,8 @@ export class Motion extends Direction {
   }
 
   _syncEdge(e) {
-    const a = this.pos(e.from), b = this.pos(e.to);
+    const A = this._held(e.from, e.A), B = this._held(e.to, e.B), a = this._spot(A), b = this._spot(B);
     if (!a || !b) return;
-    const A = this.objs.get(e.from), B = this.objs.get(e.to);
     const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
     // a line longer than the frame's diagonal joins objects in different scenes' regions (one end
     // was moved to another scene): drawn, it would streak across every scene in between
@@ -438,10 +442,10 @@ export class Motion extends Direction {
   // go of those cells: the check they were singled out for is over (two boxes stayed lit while i
   // slid on past them). Anything else that's lit stays lit. A ghost slot it leaves fades away.
   _movePointer(tl, p, target, t) {
-    const st = p;
+    const st = p, on = this.objs.get(target);
     const from = p.at ?? p.target; // where it points as the timeline is built (st.target changes as it plays)
     p.at = target;
-    tl.call(() => { st.prev = st.target; st.target = target; st.k = 0; }, null, t);
+    tl.call(() => { st.prev = st.target; st.P = st.T; st.target = target; st.T = on; st.k = 0; }, null, t);
     tl.to(st, { k: 1, duration: DUR.standard, ease: EASE.move }, t);
     const cell = /^(.*)\[\d+\]$/;
     const lit = (this.focusIds || []).filter((id) => cell.test(id));
@@ -499,13 +503,12 @@ export class Motion extends Direction {
   }
 
   _syncPointer(p) {
-    const a = this.pos(p.prev || p.target), b = this.pos(p.target);
+    const T = this._held(p.target, p.T), b = this._spot(T), a = p.prev ? this._spot(this._held(p.prev, p.P)) : b;
     // a pointer at something that doesn't exist would sit unplaced at the world origin (the
     // top-left corner of the first scene): keep it hidden instead
     p.g.style.visibility = a && b ? "" : "hidden";
     if (!a || !b) return;
     const k = p.k ?? 1;
-    const T = this.objs.get(p.target);
     if (T?.isLine) { // a line of code: at its left edge, level with it, sliding line to line
       this._shapePointer(p, "side");
       gsap.set(p.g, { x: a.x + (b.x - a.x) * k - T.w / 2 - 22, y: a.y + (b.y - a.y) * k });
@@ -844,6 +847,7 @@ export class Motion extends Direction {
     if (prior && !prior.removed && prior.scene !== this.scene && spec.type !== "treeref") this._retire(spec.id);
     const existing = this.objs.get(spec.id);
     if (existing && !existing.removed) return [existing];
+    if (existing) existing.renamed = true;
     if (existing) this.objs.set(`${spec.id}~${Math.random().toString(36).slice(2, 7)}`, existing); // keep syncing the ghost
     if (spec.type === "caption" && spec.y == null && H > W) spec = { ...spec, y: 1370 }; // a short's caption is low in the frame, not across the picture
     const p = this.toWorld(spec.x, spec.y);
@@ -990,7 +994,7 @@ export class Motion extends Direction {
       case "edge": {
         const g = el("g", { class: "m-edge", "data-id": spec.id }, this.edgesLayer);
         const path = el("path", { fill: "none", stroke: colorVar(c || "muted"), "stroke-width": 5, "stroke-linecap": "round", pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1, opacity: 0, "marker-end": spec.directed ? `url(#${this._marker(c || "muted")})` : null }, g);
-        const o = { id: spec.id, type: "edge", spec, g, inner: g, path, from: spec.from, to: spec.to, directed: spec.directed, bend: spec.bend || 0, scene: this.scene };
+        const o = { id: spec.id, type: "edge", spec, g, inner: g, path, from: spec.from, to: spec.to, A: this.objs.get(spec.from), B: this.objs.get(spec.to), directed: spec.directed, bend: spec.bend || 0, scene: this.scene };
         if (spec.label != null && spec.label !== "") o.label = this._free(this._label(g, spec.label, TEXT.S * 0.85, "var(--m-muted)", 700));
         if (o.label) { this._trackLabel(o.label, 2); gsap.set(o.label, { opacity: 0 }); }
         this.objs.set(spec.id, o);
@@ -1032,7 +1036,7 @@ export class Motion extends Direction {
         t.setAttribute("y", up ? -34 : 34);
         gsap.set(inner, { scale: 0, opacity: 0, transformOrigin: "50% 50%" });
         // its label is its text, so a morph can rename it ("index 0" becomes "i" when it turns into a loop variable)
-        const o = { id: spec.id, type: "pointer", spec, g, inner, arrow, text: t, target: spec.target, side: spec.side, k: 1, w: 60, h: 60, scene: this.scene, made: this.objs.size, mode: up ? "top" : "bottom" };
+        const o = { id: spec.id, type: "pointer", spec, g, inner, arrow, text: t, target: spec.target, T: this.objs.get(spec.target), side: spec.side, k: 1, w: 60, h: 60, scene: this.scene, made: this.objs.size, mode: up ? "top" : "bottom" };
         this.objs.set(spec.id, o);
         this._syncPointer(o);
         return [o];
@@ -1910,7 +1914,7 @@ export class Motion extends Direction {
     for (const [key, o] of [...this.objs]) {
       if (!parts.test(key)) continue;
       this.objs.delete(key);
-      this.objs.set(key + tag, o);
+      this.objs.set(key + tag, o); o.renamed = true;
     }
   }
 
@@ -2416,6 +2420,7 @@ export class Motion extends Direction {
           if (ex && !ex.removed) {
             const p = this.toWorld(n.x, n.y);
             this._arcMove(tl, ex, p.x, p.y, t + STAGGER * k++, DUR.big * 0.85, 0.25);
+            ex.home = { x: p.x, y: p.y }; // where it's going: a shot of the tree was framed on where its dots had been
             if (ex.text && ex.text.textContent !== plainOf(n.label)) this._squashLabel(tl, ex.text, n.label, t);
           } else this._enter(tl, this.create({ type: "node", id: n.id, x: n.x, y: n.y, label: n.label, color: n.color || spec.color }), t + DUR.small);
         }
