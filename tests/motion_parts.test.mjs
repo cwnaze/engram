@@ -15,3 +15,9 @@ test("one block named keeps the whole row", () => {
 test("a thing with a longer name is another thing", () => {
   assert.ok(!mentions(new Set(["row_2[4]", "rows"]), "row[7]") && !mentions(new Set(), "row"));
 });
+
+test("a counter's new label renames its caption, unless it's what the number becomes", () => {
+  const renames = new Function(`return ${src.match(/export (function renames[\s\S]*?\n\})/)[1]}`)();
+  assert.ok(renames("levels, 2 ways", "levels, 100 ways") && renames("cost", "objective") && renames("cents needed", "cents left"));
+  assert.ok(!renames("steps", "under 2n") && !renames("most one-way", "V(V−1)") && !renames("settings", "2 to the n"));
+});

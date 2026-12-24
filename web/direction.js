@@ -73,6 +73,24 @@ export class Direction {
     this._label(o.inner, String(spec.label || spec.model || spec.type).slice(0, 18), 34);
   }
 
+  // A short name in a circle or a box, put among solid things seen from low down, lay flat on the ground
+  // behind them and was never seen ("drop in cat"). It stands there as a block with the name on it.
+  _stands(spec) {
+    if (!["node", "box"].includes(spec.type) || !this.stage.ok || spec.on != null || !spec.label || String(spec.label).length > 5 || this._tilt() < 50) return false;
+    const here = [...this.objs.values()].filter((o) => o.scene === this.scene && !o.removed && !o.hud && o.g && o.type !== "pointer");
+    return spec.up != null || here.length > 0 && here.every((o) => o.three);
+  }
+  _standing(spec, p) {
+    let w = Math.max(120, Math.min(200, spec.w || (spec.r || 60) * 2));
+    // dropped into a basket or a box, it goes inside: at the spot it was given it stuck out through the side
+    const into = spec.up != null && [...this.objs.values()].find((o) => o.type === "prop" && o.scene === this.scene && !o.removed && /basket|bowl|bag|bucket|bin|box|crate/.test(o.spec.model || "") && Math.hypot(p.x - this.pos(o.id).x, p.y - this.pos(o.id).y) < o.w * 0.75);
+    if (into) { const c = this.pos(into.id); w = Math.min(w, into.w * 0.27); p = { x: c.x + Math.sign(p.x - c.x) * w * 0.62, y: c.y }; }
+    const b = this._base({ ...spec, type: "block", w, value: spec.label, high: null }, p);
+    this.stage.create(b);
+    if (spec.up != null) b.k3.up = b.up3 = num(spec.up, 0);
+    return [b];
+  }
+
   _createRow(spec, p) {
     const bars = spec.type === "bars3", vals = spec.values || [], n = vals.length || 1;
     const cell = num(spec.cell, bars ? 110 : 124), gap = num(spec.gap, bars ? 70 : cell < 60 ? 2 : 14), step = cell + gap, w = n * cell + (n - 1) * gap;
@@ -167,7 +185,7 @@ export class Direction {
     o.text = this._free(this._label(o.inner, this._format(o, o.to), size, `var(--m-${this.c4Name(spec.color) || "ink"})`, 750, "var(--m-display)"));
     o.text.classList.add("m-tabular"); // (set on its style, the font wouldn't survive being copied into a still)
     o.w = this._textWidth(this._format(o, o.to), size, 750, "var(--m-display)") + 20; o.h = size * 1.15;
-    if (spec.label) { const t = this._label(o.inner, spec.label, 44, "var(--m-muted)", 600); t.setAttribute("y", size * 0.44 + 40); o.h += 60; }
+    if (spec.label) { const t = this._label(o.inner, spec.label, 44, "var(--m-muted)", 600); t.setAttribute("y", size * 0.44 + 40); o.h += 60; o.sub = t; }
     o.say = () => { o.text.textContent = this._format(o, o.count.v); };
     return [o];
   }
@@ -322,11 +340,14 @@ export class Direction {
     const b = this._extent(ids, t + 0.4), to = view === "top" && !ids.length ? this._flatSeat(b) : this._seat(view, b, a);
     const from = this.aim || { tilt: 0 }, swing = Math.abs(to.tilt - from.tilt) / 57 + Math.abs(to.az - (from.az || 0)) / 90;
     const d = this.reduced ? 0.01 : num(a.duration, clamp(1.05 + swing * 0.95, 1.0, 2.6));
+    if (this._shotIn !== this._beat) this._moves = []; // this beat's camera moves
     this.aim = to; this.shotView = view; this.shotIds = ids; this._shotIn = this._beat;
     this.camAimed = view !== "top" || ids.length > 0; this.framed = view === "top" ? to : null;
     this._setAside(tl, ids, to, t + (to.tilt ? 0.1 : d * (from.tilt ? 0.6 : 0.3)));
     this._glide = view === "top" ? [1.08, 0.95] : [0.95, 1.1];
-    tl.to(this.cam, { ...to, duration: d, ease: "power3.inOut", onUpdate: () => this.applyCam() }, t);
+    // one that set off with this one and takes longer goes to the same place (it pulled the camera back to its own at the end)
+    for (const m of this._moves) if (m.startTime() >= t - 0.1 && m.startTime() + m.duration() > t + d) Object.assign(m.vars, to);
+    this._moves.push(tl.to(this.cam, { ...to, duration: d, ease: "power3.inOut", onUpdate: () => this.applyCam() }, t).recent());
     return t + d * 0.82; // it's settled enough to go on
   }
 
@@ -373,7 +394,9 @@ export class Direction {
     if (this.lower && (this.lower.beats -= 1) < 0) this._dropLower(tl, offset);
     this._flushShots(tl);
     const tall = this.frame.h > this.frame.w, shot = this._shotIn === this._beat; // (a flat thing becoming another moves no camera: a short's picture is still centered)
-    if (acts.some((a) => ["camera", "shot"].includes(a.do) || (a.do === "become" && (!tall || shot)) || (a.do === "dive" && a.out))) return;
+    // (a shot of everything, taken as one thing becomes another, was framed before what comes after it moved in: that's framed again)
+    const turned = acts.findIndex((a) => a.do === "become"), more = turned >= 0 && !this.camAimed && acts.slice(turned + 1).some((a) => a.do === "add" || a.do === "move") && !acts.some((a) => a.do === "camera" || a.do === "shot" && (a.focus || a.ids || []).length);
+    if (!more && acts.some((a) => ["camera", "shot"].includes(a.do) || (a.do === "become" && (!tall || shot)) || (a.do === "dive" && a.out))) return;
     // a shot of particular things goes with them when they move, and takes in what's added beside them
     let on = null;
     if (this.shotIds?.length && this.aim) {
@@ -395,6 +418,8 @@ export class Direction {
     const low = H > W && !tilted && H / 2 + (b.y1 - f.y) * f.s > TALL.bottom + 12; // down into a short's captions
     if (!out && !low && Math.abs(Math.log(to.s / f.s)) < 0.13 && moved < 130) return;
     this.framed = to; if (tilted) this.aim = to;
+    // the moves already on their way go there instead (a second one would play under them, and they'd end last)
+    if (more && shot && !tilted) { this.aim = to; for (const m of this._moves) Object.assign(m.vars, to); this._dove = null; return; }
     let at = Math.max(start, this._dove != null ? this._dove + 1.05 : 0), d = 1.25;
     if (H > W && this._dove == null) { // a short: nothing is behind the captions while the camera catches up
       const go = (k) => acts.map((a, i) => (k(a) && Number.isFinite(times[i]) ? times[i] : Infinity)).reduce((m, x) => Math.min(m, x), Infinity);
@@ -547,7 +572,8 @@ export class Direction {
       }
       case "morph": {
         if (!o?.three) return null;
-        if (a.label != null) { if (o.name3) { const n = o.name3.querySelector("text"); tl.to(o.k3, { name: 0, duration: 0.15 }, t); tl.call(() => { n.textContent = a.label; }, null, t + 0.16); tl.to(o.k3, { name: 1, duration: 0.25 }, t + 0.18); } else { o.name3 = this.hudLabel(a.label, o); o.k3.name = 0; tl.to(o.k3, { name: 1, duration: 0.4 }, t + 0.1); } }
+        if (a.label != null && o.type === "block") tl.call(() => { o.three.say?.(a.label); }, null, t + 0.2);
+        else if (a.label != null) { if (o.name3) { const n = o.name3.querySelector("text"); tl.to(o.k3, { name: 0, duration: 0.15 }, t); tl.call(() => { n.textContent = a.label; }, null, t + 0.16); tl.to(o.k3, { name: 1, duration: 0.25 }, t + 0.18); } else { o.name3 = this.hudLabel(a.label, o); o.k3.name = 0; tl.to(o.k3, { name: 1, duration: 0.4 }, t + 0.1); } }
         if (a.model || a.color || a.size) { // it whips round and is the new thing when it faces us again
           const spec = { ...o.spec, ...Object.fromEntries(["model", "color", "size"].filter((k) => a[k] != null).map((k) => [k, a[k]])) }; o.spec = spec;
           const old = o.three, name = o.name3;
@@ -671,7 +697,10 @@ export class Direction {
       this._glide = [0.9, 1.22];
       for (const m of made) { if (!m.k3) { tl.set(m.inner, { opacity: 1, scale: 1 }, t); continue; } tl.set(m.inner, { opacity: 1, scale: 1 }, t + 0.25); tl.fromTo(m.k3, { rise: 0.004 }, { rise: 1, duration: 1.2, ease: "power3.inOut", immediateRender: false }, t + 0.25); if (m.name3) tl.to(m.k3, { name: 1, duration: 0.4 }, t + 1.2); m.enterEnd = t + 1.45; m.enterTl = tl; }
       for (const p of parts) if (p.inner) tl.to(p.inner, { opacity: 0, duration: 0.45, ease: "power1.in" }, t + 0.45);
-      if (!a.stay) done = this._shot(tl, { do: "shot", view: a.view || "table", focus: [spec.id] }, t);
+      // several turning solid in one beat are looked at together (each took the camera to itself, and the last one kept it)
+      if (this._risen?.beat !== this._beat) this._risen = { beat: this._beat, ids: [] };
+      this._risen.ids.push(spec.id);
+      if (!a.stay) done = this._shot(tl, { do: "shot", view: a.view || "table", focus: this._risen.ids.filter((id) => this._resolve(id).some((x) => !x.removed)) }, t);
       return Math.max(done, t + 1.6);
     }
     for (const p of parts) this._exit(tl, p, t);

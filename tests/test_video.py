@@ -484,3 +484,10 @@ def test_a_count_stands_clear_of_the_marker_under_it():
     assert n["y"] < 220 and far["y"] == 260
     was = n["y"]
     assert V.clear_diagrams(v).scenes[0].beats[0].actions[2]["objs"][0]["y"] == was  # done once
+
+
+def test_a_label_shows_the_symbol_not_how_it_is_said():
+    v = Video.model_validate({"scenes": [{"heading": "h", "beats": [{"narration": "Write that O(n), for even ones.", "actions": [
+        {"do": "add", "at": "O(n),", "objs": [{"type": "text", "id": "bad", "x": 1, "y": 1, "text": "{O(n)|O-of-n}"},
+                                              {"type": "text", "id": "set", "x": 1, "y": 9, "text": "{x|x is even}"}]}]}]}]})
+    assert [o["text"] for o in v.scenes[0].beats[0].actions[0]["objs"]] == ["O(n)", "{x|x is even}"]

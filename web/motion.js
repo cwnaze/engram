@@ -853,6 +853,7 @@ export class Motion extends Direction {
     const p = this.toWorld(spec.x, spec.y);
     const c = spec.color;
     if (TYPES_3D.has(spec.type)) return this._create3d(spec, p);
+    if (this._stands(spec)) return this._standing(spec, p);
     switch (spec.type) {
       case "counter": return this._createCounter(spec, p);
       case "node": {
@@ -1446,6 +1447,7 @@ export class Motion extends Direction {
       let w = keep.get(j);
       if (w) {
         tl.to(w, { attr: { x: xs[j] }, duration: d, ease: EASE.move }, t);
+        if ((w.__said ?? w.textContent) !== m.w) { const el = w; tl.call(() => this._rich(el, m.w), null, t + FLIP.fold); } // "n" is "n)" in "O(log n)"
         if (w.getAttribute("fill") !== fill) tl.to(w, { attr: { fill }, duration: d * 0.6 }, t);
       } else {
         w = this._free(this._label(group, m.w, size, fill, weight, font));
@@ -2034,6 +2036,12 @@ export class Motion extends Direction {
   }
 
   act(tl, a, t) {
+    // "swap row[2] row[7]" is the row's spots 2 and 7 trading what they hold (taken as two boxes changing places,
+    // an array's numbers stayed where they were and only its index labels moved)
+    if (a.do === "swap" && a.array == null) {
+      const [p, q] = [a.a, a.b].map((id) => /^(.+)[[#](\d+)\]?$/.exec(String(id ?? ""))), row = p && q && p[1] === q[1] && this.objs.get(p[1]);
+      if (row && (row.type === "array" || row.type === "row3" && this.objs.get(row.slots[0])?.type !== "bar")) a = { ...a, array: p[1], i: Number(p[2]), j: Number(q[2]) };
+    }
     const size = DUR[a.size] || DUR.standard;
     const directed = this.direct(tl, a, t); // shots, light and the 3D things' own actions (direction.js)
     if (directed != null) return directed;
@@ -2118,7 +2126,7 @@ export class Motion extends Direction {
       }
       case "swap": {
         t = this._settle(tl, t);
-        this._unhome(a);
+        if (a.array == null) this._unhome(a);
         if (a.array != null) {
           const arr = this.objs.get(a.array);
           if (!arr) { this._warn(a, "no array by that id"); return t; }
@@ -2127,9 +2135,16 @@ export class Motion extends Direction {
           const si = arr.slots[i], sj = arr.slots[j];
           if (!vi || !vj || !this.pos(si) || !this.pos(sj)) { this._warn(a, `no boxes ${a.i} and ${a.j} in ${a.array}`); return t; }
           const oi = this.objs.get(si), oj = this.objs.get(sj); // held, in case the slots are gone when it plays
+          // a value still on its way from another swap on the same word lands first: moved by both at once,
+          // it came down between two boxes and left one empty
+          for (const v of [vi, vj]) if (v.swapTl === tl) t = Math.max(t, v.swapEnd);
+          for (const v of [vi, vj]) { v.swapTl = tl; v.swapEnd = t + DUR.big * 0.8 + 3 * FR; }
           this._arcMove(tl, vi, () => this._posOr(sj, oj).x, () => this._posOr(sj, oj).y, t, DUR.big * 0.8, 0.35, EASE.spring);
           this._arcMove(tl, vj, () => this._posOr(si, oi).x, () => this._posOr(si, oi).y, t + 2 * FR, DUR.big * 0.8, 0.35, EASE.spring);
           [arr.vals[i], arr.vals[j]] = [arr.vals[j], arr.vals[i]];
+          // the boxes stay where they are, and the two values stand in each other's (forgetting where the row
+          // had been moved to, the camera framed its old place and cut the row off)
+          for (const [v, o] of [[vi, oj], [vj, oi]]) if (o.home) v.home = { ...o.home }; else delete v.home;
           return t + DUR.big;
         }
         const A = this._resolve(a.a)[0], B = this._resolve(a.b)[0];
@@ -2243,7 +2258,16 @@ export class Motion extends Direction {
           o.text = this._label(o.inner, "", Math.round((o.r || o.h / 2 || 50) * 0.8));
           this._trackLabel(o.text, 0);
         }
-        if (a.label != null && o.text) this._squashLabel(tl, o.text, String(a.label), t);
+        // a caption under a number is what a new label renames, unless it's what the number itself becomes ("15" to "under 2n")
+        if (a.label != null && o.type === "counter" && o.sub && renames(o.spec.label, a.label)) { this._squashLabel(tl, o.sub, String(a.label), t); a = { ...a, label: undefined }; }
+        if (a.label != null && o.text) {
+          this._squashLabel(tl, o.text, String(a.label), t);
+          if (o.shape && !o.dot && (o.type === "box" || o.type === "node")) { // it's set to fit its shape again, as it was when made ("35 | 60" growing to four keys ran out both sides)
+            const px = o.type === "box" ? this._fit(a.label, Math.min(TEXT.M, (a.h || o.h) * 0.5), (a.w || o.w) - 26) : this._fit(a.label, Math.round((a.r || o.r) * 0.8), (a.r || o.r) * 1.72);
+            const was = o.px || parseFloat(getComputedStyle(o.text).fontSize) || px, dy = o.dy ??= (Number(o.text.getAttribute("dy")) || was * 0.33) / was; o.px = px;
+            if (px !== was) tl.set(o.text, { fontSize: px, attr: { dy: dy * px } }, t + FLIP.fold * 0.8);
+          }
+        }
         // a number standing beside the picture that becomes words ("15" to "under 2n") keeps to its side:
         // at the number's size they ran back over the picture and out to the frame's edge
         if (a.label != null && o.type === "counter" && o.hud && o.side) {
@@ -2254,6 +2278,11 @@ export class Motion extends Direction {
             tl.to(o.g, { x: cx, duration: DUR.small, ease: EASE.move }, t);
             o.w = w * k + 20; o.home = { ...o.home, x: cx };
           }
+        }
+        // and one in the middle of the frame is set no wider than words are ("3" to "height: log n" ran from edge to edge)
+        else if (a.label != null && o.type === "counter") {
+          const px = { S: 58, M: 96, L: 150, XL: 220 }[o.spec.size] || 150, w = this._textWidth(String(a.label), px, 750, "var(--m-display)"), room = this.frame.w * 0.4;
+          if (w > room) tl.set(o.text, { fontSize: Math.round((px * room) / w) }, t + FLIP.fold * 0.8);
         }
         // an icon turning into another (a lock opening, a clock becoming an hourglass) flips over
         // like a split-flap card, and brings the new picture's sound
@@ -2455,7 +2484,9 @@ export class Motion extends Direction {
         }
         // its label goes along unless it's told a new one; "root" is true of one node only, so it stays behind
         const said = p.text.__said ?? p.text.textContent, tree = [...this.objs.values()].find((o) => o.type === "treeref" && !o.removed && o.members.includes(a.target));
-        const label = a.label ?? (/^(the )?root$/i.test(said) && tree && tree.members[0] !== a.target ? "" : said);
+        // "index 0" says which slot it's at, so its number goes along
+        const slot = /\[(\d+)\]$/.exec(a.target)?.[1], was = /\[(\d+)\]$/.exec(p.at ?? p.target)?.[1], named = /^(index|slot|spot|locker) (\d+)$/i.exec(said);
+        const label = a.label ?? (named && slot != null && named[2] === was ? `${named[1]} ${slot}` : /^(the )?root$/i.test(said) && tree && tree.members[0] !== a.target ? "" : said);
         if (String(label) !== said) this._squashLabel(tl, p.text, String(label), t);
         this._movePointer(tl, p, a.target, t);
         // a pointer that follows this one ("j follows i, one to the right") moves with it, the pair
@@ -2657,6 +2688,12 @@ export function standsAlone(video, si) {
 
 // ---------------------------------------------------------------- timing helpers
 
+// Does a counter's new label rename its caption ("levels, 2 ways" to "levels, 100 ways", "cost" to
+// "objective"), rather than say what the number becomes ("15" steps to "under 2n", "30" to "V(V−1)")?
+export function renames(was, now) {
+  const words = (s) => String(s).toLowerCase().match(/\p{L}{2,}/gu) || [];
+  return words(now).some((w) => words(was).includes(w)) || !/[\d()^²×+−=≤≥<>]|(^|\s)[a-z](\s|$)/iu.test(now);
+}
 const norm = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 
 // An equation is laid out as separate terms so they can move, and a term like "+1" or "T(n)=" was

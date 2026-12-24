@@ -6,6 +6,7 @@ know, so a slightly-off field from the model degrades one animation instead of f
 
 from __future__ import annotations
 
+import re
 from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -142,6 +143,24 @@ class Part(BaseModel):
     rubric: str = ""  # what a good answer says, for the grader
 
 
+_SAID = re.compile(r"\{([^{}|\s][^{}|]*)\|([A-Za-z][A-Za-z' -]*)\}")
+
+
+def _shown_words(scenes: list[MotionScene]) -> None:
+    """"{O(n)|O-of-n}" is how a script tells the voice to say a symbol. On screen it's the symbol alone: a label
+    written that way showed its braces. (A set, "{x|x is even}", names the same letter on both sides and stays.) In place."""
+    def clean(v):
+        if isinstance(v, dict):
+            return {k: clean(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [clean(x) for x in v]
+        return _SAID.sub(lambda m: m[0] if m[1].isalpha() else m[1], v) if isinstance(v, str) and "|" in v else v
+
+    for sc in scenes:
+        for b in sc.beats:
+            b.actions = [clean(a) for a in b.actions]
+
+
 def _tree_names(scenes: list[MotionScene]) -> None:
     """The engine knows a tree's nodes by their own ids ("a"). A script that says "t.a", the way an equation's
     parts are named, pointed at nothing: the pointer walking the tree never showed, and one node's highlight lit
@@ -198,6 +217,7 @@ class Video(BaseModel):
 
     @model_validator(mode="after")
     def _node_names(self):
+        _shown_words(self.scenes)
         _tree_names(self.scenes)
         return self
 
