@@ -10,7 +10,7 @@ export function placeLabels(labels, frame, gap) {
   }
   for (const item of labels) {
     const { layer, content, key, priority } = item;
-    if (!shown(content)) continue;
+    if (item.going || !shown(content)) continue; // one on its way out stays put, and holds no place
     const visual = key.type === "math" ? content.querySelector(".m-math") : content;
     const r = (visual || content).getBoundingClientRect();
     if (!r.width || !r.height) continue;
@@ -49,7 +49,7 @@ export function placeLabels(labels, frame, gap) {
     const width = box.right - box.left, height = box.bottom - box.top;
     const fits = (x, y) => occupied.every((b) => x >= b.right + gap || x + width <= b.left - gap ||
       y >= b.bottom + gap || y + height <= b.top - gap);
-    let left = box.left, top = box.top;
+    let left = box.left, top = box.top, best = 0;
     // (a block of code stays on its dark ground, which doesn't move: other labels make way for it)
     if (box.parts[0].item.key.type !== "code" && !fits(left, top)) {
       // A nearest free rectangle touches an obstacle or the frame on at least one axis.
@@ -58,7 +58,7 @@ export function placeLabels(labels, frame, gap) {
         xs.push(b.left - gap - width, b.right + gap);
         ys.push(b.top - gap - height, b.bottom + gap);
       }
-      let best = Infinity;
+      best = Infinity;
       for (const x of xs) {
         if (x !== box.left && (x < frame.left || x + width > frame.right + 0.01)) continue;
         for (const y of ys) {
@@ -67,6 +67,13 @@ export function placeLabels(labels, frame, gap) {
           if (cost < best && fits(x, y)) { left = x; top = y; best = cost; }
         }
       }
+    }
+    // an index number that can't stay by its own box goes unshown: "0 1 2" ended up scattered around the row
+    const only = box.parts[0].item;
+    if (only.index) {
+      const hide = best > (height * 0.7) ** 2;
+      if (hide !== !!only.hidden) { only.hidden = hide; only.layer.setAttribute("opacity", hide ? "0" : "1"); }
+      if (hide) continue;
     }
     occupied.push({ left, top, right: left + width, bottom: top + height });
     for (const { item, m, shift } of box.parts) {

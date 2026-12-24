@@ -49,3 +49,22 @@ test("code stays on its ground, and a label over it makes way", () => {
   assert.ok(lines.every((l) => l.dx === 0 && l.dy === 0));
   assert.ok(name.dx || name.dy);
 });
+
+test("an index number that can't stay by its box is hidden, and comes back", () => {
+  const word = label(100, 100, 176, {}, 0), index = label(110, 100, 20, {}, 2);
+  index.index = true;
+  placeLabels([word, index], frame, 8);
+  assert.equal(index.hidden, true);
+  assert.equal(index.dy, 0);
+  word.content.style.opacity = "0";
+  placeLabels([word, index], frame, 8);
+  assert.equal(index.hidden, false);
+});
+
+test("what replaces words that are leaving takes their place", () => {
+  const old = label(100, 100, 176, {}, 1), next = label(110, 100, 105, {}, 1);
+  old.going = 1;
+  placeLabels([old, next], frame, 8);
+  assert.equal(next.dx, 0);
+  assert.equal(next.dy, 0);
+});

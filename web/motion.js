@@ -571,7 +571,7 @@ export class Motion extends Direction {
     const layer = el("g", { "data-label-layout": "" });
     content.replaceWith(layer);
     layer.append(content);
-    this.labels.push({ content, layer, priority, key, dx: 0, dy: 0 });
+    this.labels.push({ content, layer, priority, key, dx: 0, dy: 0, going: 0 });
   }
 
   // A size (px) at which words fit in a shape this wide.
@@ -612,6 +612,7 @@ export class Motion extends Direction {
     // copy (the variable is 0 inside the halo), or the glow smeared it into a blur
     o.tagEl.style.opacity = "var(--m-tag-shown, 1)";
     this._trackLabel(o.tagEl, 2);
+    this.labels.at(-1).index = /\[\d+\]$/.test(o.id); // (an array's index number: under its own box, or not shown)
   }
 
   // A value sliding from slot `from` to slot `to` of an array, the way memory shifts: the value travels
@@ -1080,6 +1081,7 @@ export class Motion extends Direction {
           if (flat ? ny < 0 : up ? (nx > 0) !== started : ny > 0) { nx = -nx; ny = -ny; }
           const off = Math.abs(nx) * half + Math.abs(ny) * TEXT.S * 0.5 + (flat ? 40 : 24);
           l.setAttribute("x", a.x + dx / 2 + nx * off); l.setAttribute("y", a.y + dy / 2 + ny * off);
+          o.named = { x: dx / 2 + nx * off, y: dy / 2 + ny * off, half }; // (from its tail: its name counts as part of it)
           };
           o.lay(b.x - a.x, b.y - a.y);
           l.setAttribute("opacity", 0); o.text = l; this._trackLabel(l, 2);
@@ -1749,7 +1751,11 @@ export class Motion extends Direction {
   // may or may not include its offset yet (that depends on how far the timeline has played), so it
   // goes by the spot recorded when it was staged.
   _home(o) {
-    if (o.type === "arrow") return { x0: Math.min(o.a.x, o.b.x), x1: Math.max(o.a.x, o.b.x), y0: Math.min(o.a.y, o.b.y), y1: Math.max(o.a.y, o.b.y) };
+    if (o.type === "arrow") { // (with its name: "height h" beside a tall one was cut off by a short's edge)
+      const xs = [o.a.x, o.b.x], ys = [o.a.y, o.b.y], n = o.named;
+      if (n) { xs.push(o.a.x + n.x - n.half, o.a.x + n.x + n.half); ys.push(o.a.y + n.y - TEXT.S * 0.6, o.a.y + n.y + TEXT.S * 0.6); }
+      return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+    }
     const p = o.home || this.pos(o.id);
     if (!p) return null;
     if (o.span) return { x0: p.x + o.span.x0, x1: p.x + o.span.x1, y0: p.y + o.span.y0, y1: p.y + o.span.y1 };
@@ -2651,6 +2657,9 @@ export class Motion extends Direction {
   _exit(tl, o, t) {
     if (o.marks?.length) tl.to(o.marks, { opacity: 0, duration: 8 * FR, ease: "power1.in" }, t); // its payoff mark goes with it
     const target = o.type === "edge" || o.type === "arrow" ? o.g : o.inner;
+    // its words stop holding their place as they go: "30 bytes", put where "10 + 20" was leaving, was pushed down into the folder
+    const said = this.labels.filter((x) => target?.contains?.(x.content));
+    if (said.length) tl.set(said, { going: 1 }, t);
     this._cutShort(tl, target, t);
     tl.to(target, { scale: 1.06, duration: 4 * FR, ease: "power1.out", transformOrigin: "50% 50%" }, t); // anticipation
     tl.to(target, { scale: 0, opacity: 0, duration: 10 * FR, ease: EASE.exit }, t + 4 * FR);

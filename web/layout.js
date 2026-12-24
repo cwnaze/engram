@@ -32,6 +32,7 @@ export function layoutFindings(motion) {
     const words = el.dataset?.tex || el.textContent; // MathJax math is paths; its source rides in data-tex
     if (!words.trim()) continue;
     const op = opacity(el);
+    if (motion.labels?.some((l) => l.going && l.content.contains(el))) continue; // on its way out as something takes its place
     if (op < 0.2 || getComputedStyle(el).visibility === "hidden") continue;
     const r = el.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) continue;
