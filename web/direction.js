@@ -480,7 +480,9 @@ export class Direction {
         return t + num(a.duration, 1.6);
       case "payoff": {
         const xs = this._threes(o); if (!xs.length) return null;
-        // the thing hops, the light closes in on it, and a ring is inked on the ground around it
+        // the thing hops, the light closes in on it, and a ring is inked on the ground around it (once it has
+        // landed: a hop begun mid-fall was measured from there, and left a block hanging in the air)
+        t = Math.max(t, ...xs.map((x) => (x.enterTl === tl ? (x.enterEnd ?? 0) - 0.1 : 0)));
         const c = this.c4Name(a.color) || "c3", p = this._home(o);
         for (const [i, x] of xs.slice(0, 12).entries()) { tl.to(x.k3, { lift: "+=46", duration: 0.2, ease: "power2.out" }, t + i * 0.04); tl.to(x.k3, { lift: "-=46", duration: 0.34, ease: "bounce.out" }, t + 0.2 + i * 0.04); }
         if (p) { const rx = Math.max(90, (p.x1 - p.x0) / 2 + 46), ry = Math.max(80, (p.y1 - p.y0) / 2 + 46);
