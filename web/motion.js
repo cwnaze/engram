@@ -929,7 +929,9 @@ export class Motion extends Direction {
         // (the camera went over to fit them in, and the rest of the picture sat off to one side)
         if (W > H && spec.on == null && total > 0 && !/#\d+$/.test(o.id)) {
           const r = region(this.scene), half = o.w / 2, mid = r.x + W / 2;
-          if (p.x - half < r.x + 40 || p.x + half > r.x + W - 40) {
+          // (a number beside a dot stays beside it, however near the edge)
+          const beside = [...this.objs.values()].some((q) => !q.removed && q.scene === this.scene && ["node", "box", "icon"].includes(q.type) && (() => { const h = this._home(q); return h && p.y > h.y0 - 40 && p.y < h.y1 + 40 && p.x + half > h.x0 - 90 && p.x - half < h.x1 + 90; })());
+          if (!beside && (p.x - half < r.x || p.x + half > r.x + W)) {
             const taken = [...this.objs.values()].some((q) => { if (q === o || q.removed || !q.g || q.scene !== this.scene || ["treeref", "caption", "edge"].includes(q.type)) return false; const h = this._home(q); return h && h.x1 > mid - half - 40 && h.x0 < mid + half + 40 && h.y1 > p.y - o.h / 2 - 30 && h.y0 < p.y + o.h / 2 + 30; });
             const x = taken ? Math.min(Math.max(p.x, r.x + 40 + half), r.x + W - 40 - half) : mid;
             if (total + 80 < W) gsap.set(o.g, { x });
