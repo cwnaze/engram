@@ -1457,6 +1457,7 @@ export class Motion extends Direction {
   }
 
   _pulse(tl, o, t, k = 1.1) {
+    if (o.enterTl === tl) t = Math.max(t, o.enterEnd ?? 0); // once it has landed: begun while it was still at no size, it left the box hanging off its row for good
     tl.to(o.inner, { scale: k, duration: 6 * FR, ease: "power2.out", transformOrigin: "50% 50%" }, t);
     tl.to(o.inner, { scale: 1, duration: 14 * FR, ease: "power2.out" }, t + 6 * FR);
   }
