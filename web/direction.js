@@ -175,11 +175,15 @@ export class Direction {
     this.up = (this.up || []).filter((o) => !o.removed && o.scene === this.scene);
     // (what's too wide for one side stands in the middle, over everything: "500,000,000,000" ran across the phone beside it)
     const tall = H > W, side = (o) => { const x = num(o.spec.x, W / 2); return tall || (o.w || 0) > W * 0.3 ? 0 : x < W * 0.4 ? -1 : x > W * 0.6 ? 1 : 0; };
+    // with nothing standing there and nothing solid still to come, they're the picture: in the middle, not up over an empty floor
+    const WORDS = ["text", "caption", "title", "counter", "math"], beats = this.video?.scenes?.[this.scene]?.beats || [], bi = beats.findIndex((b) => b.actions?.includes(a));
+    const later = bi < 0 ? [] : [...beats[bi].actions.slice(beats[bi].actions.indexOf(a)), ...beats.slice(bi + 1).flatMap((b) => b.actions || [])];
+    const bare = low && bi >= 0 && ![...this.objs.values()].some((o) => o.scene === this.scene && !o.removed && !made.includes(o) && o.g && !WORDS.includes(o.type)) && !later.some((x) => x.do === "become" || x.do === "add" && (x.objs || [x.obj]).some((o) => o && !WORDS.includes(o.type)));
     for (const o of made) {
-      if (!["text", "caption", "title", "counter", "math"].includes(o.type) || o.spec?.on != null || (!low && on.includes(o.id))) continue;
+      if (!WORDS.includes(o.type) || o.spec?.on != null || (!low && on.includes(o.id))) continue;
       // the first gap down from the top that it fits in (counted as if they were packed, it landed on one that
       // had stayed lower down when the word above it left)
-      let y = H * (H > W ? 0.13 : 0.11) + (o.h || 80) / 2;
+      let y = H * (bare ? 0.36 : H > W ? 0.13 : 0.11) + (o.h || 80) / 2;
       for (const x of this.up.filter((x) => x.side === side(o) && x.home).sort((p, q) => p.home.y - q.home.y)) if (Math.abs(x.home.y - y) < ((x.h || 80) + (o.h || 80)) / 2 + 20) y = x.home.y + ((x.h || 80) + (o.h || 80)) / 2 + 26;
       o.hud = true; o.side = side(o); this.up.push(o); this.wordy ||= !o.side;
       const cx = o.side ? (o.side < 0 ? 1 : -1) * Math.max(W * 0.17, (o.w || 200) / 2 + W * 0.05) + (o.side < 0 ? 0 : W) : W / 2;
@@ -197,13 +201,17 @@ export class Direction {
     return `${s.prefix || ""}${/^-[0.]+$/.test(n) ? n.slice(1) : n}${s.suffix || ""}`; // (on its way up from -1 it read "-0")
   }
   _createCounter(spec, p) {
-    const o = this._base(spec, p), size = { S: 58, M: 96, L: 150, XL: 220 }[spec.size] || 150;
+    const o = this._base(spec, p), sized = (s) => ({ S: 58, M: 96, L: 150, XL: 220 }[s.size] || 150);
+    // as wide as it will get: "8" placed at the side counted up to 1,073,741,824 and ran out of the frame
+    const acts = (this.video?.scenes?.[this.scene]?.beats || []).flatMap((b) => b.actions || []);
+    const widest = (s) => Math.max(...[num(s.to ?? s.value, 0), ...acts.filter((x) => x.do === "count" && x.id === s.id).map((x) => num(x.to, 0))].map((v) => this._textWidth(this._format({ spec: s }, v), sized(s), 750, "var(--m-display)"))) + 20;
+    // two side by side are both set small enough to stand apart (it read "100,000,000997,823")
+    const beside = this._tilt() > 20 ? [] : acts.flatMap((x) => x.do === "add" ? x.objs || [x.obj] : []).filter((s) => s?.type === "counter" && s.id !== spec.id && s.on == null && spec.on == null && Math.abs(num(s.y, 0) - num(spec.y, 0)) < 80 && s.x !== spec.x);
+    const size = sized(spec) * Math.max(0.55, Math.min(1, ...beside.map((s) => (Math.abs(num(s.x, 0) - num(spec.x, 0)) - 90) / ((widest(s) + widest(spec)) / 2))));
     o.count = { v: num(spec.from, 0) }; o.to = num(spec.to ?? spec.value, 0);
     o.text = this._free(this._label(o.inner, this._format(o, o.to), size, `var(--m-${this.c4Name(spec.color) || "ink"})`, 750, "var(--m-display)"));
     o.text.classList.add("m-tabular"); // (set on its style, the font wouldn't survive being copied into a still)
-    // as wide as it will get: "8" placed at the side counted up to 1,073,741,824 and ran out of the frame
-    const ahead = (this.video?.scenes?.[this.scene]?.beats || []).flatMap((b) => b.actions || []).filter((x) => x.do === "count" && x.id === spec.id).map((x) => num(x.to, 0));
-    o.w = Math.max(...[o.to, ...ahead].map((v) => this._textWidth(this._format(o, v), size, 750, "var(--m-display)"))) + 20; o.h = size * 1.15;
+    o.w = widest(spec) * size / sized(spec); o.h = size * 1.15;
     if (spec.label) { const t = this._label(o.inner, spec.label, 44, "var(--m-muted)", 600); t.setAttribute("y", size * 0.44 + 40); o.h += 60; o.sub = t; }
     o.say = () => { o.text.textContent = this._format(o, o.count.v); };
     return [o];
@@ -354,8 +362,9 @@ export class Direction {
     // a shot of things this beat is still adding is framed once they're there to be framed
     const acts = this._beat?.src?.actions || [], mine = acts.indexOf(a);
     if (!now && mine >= 0 && acts.slice(mine + 1).some((x) => x.do === "add")) { (this._shots ||= []).push([a, t]); return t + 0.3; }
-    const view = VIEWS[a.view] ? a.view : "table", ids = (a.focus || a.ids || []).filter((id) => this._resolve(id).length);
+    let view = VIEWS[a.view] ? a.view : "table"; const ids = (a.focus || a.ids || []).filter((id) => this._resolve(id).length);
     if ((a.focus || a.ids || []).length && !ids.length) this._warn(a, `not on screen: ${(a.focus || a.ids).join(", ")}`);
+    if (view === "low" && a.tilt == null && this._rowBehind(ids)) view = "table";
     const b = this._extent(ids, t + 0.4), to = view === "top" && !ids.length ? this._flatSeat(b) : this._seat(view, b, a);
     const from = this.aim || { tilt: 0 }, swing = Math.abs(to.tilt - from.tilt) / 57 + Math.abs(to.az - (from.az || 0)) / 90;
     const d = this.reduced ? 0.01 : num(a.duration, clamp(1.05 + swing * 0.95, 1.0, 2.6));
@@ -368,6 +377,13 @@ export class Direction {
     for (const m of this._moves) if (m.startTime() >= t - 0.1 && m.startTime() + m.duration() > t + d) Object.assign(m.vars, to);
     this._moves.push(tl.to(this.cam, { ...to, duration: d, ease: "power3.inOut", onUpdate: () => this.applyCam() }, t).recent());
     return t + d * 0.82; // it's settled enough to go on
+  }
+
+  // Whether one row of blocks stands so close behind another that from low down only its top edge shows
+  // (the short path's two blocks were hidden by the long path's).
+  _rowBehind(ids) {
+    const rows = (ids.length ? ids.flatMap((id) => this._resolve(id)) : [...this.objs.values()]).filter((o) => o?.type === "row3" && o.c && !o.removed && o.scene === this.scene && o.kind3 === "blocks");
+    return rows.some((p) => rows.some((q) => q.c.y > p.c.y + p.h / 2 && Math.abs(q.c.x - p.c.x) < (p.w + q.w) / 2 && (q.c.y - p.c.y - (p.h + q.h) / 2) * 0.27 < q.h * 0.5));
   }
 
   // What a shot of particular things leaves out of the picture fades out for it, and comes back with the next
@@ -415,6 +431,13 @@ export class Direction {
     const tall = this.frame.h > this.frame.w, shot = this._shotIn === this._beat; // (a flat thing becoming another moves no camera: a short's picture is still centered)
     // (a shot of everything, taken as one thing becomes another, was framed before what comes after it moved in: that's framed again)
     const turned = acts.findIndex((a) => a.do === "become"), more = turned >= 0 && !this.camAimed && acts.slice(turned + 1).some((a) => a.do === "add" || a.do === "move") && !acts.some((a) => a.do === "camera" || a.do === "shot" && (a.focus || a.ids || []).length);
+    // columns put down while the camera looks straight down show only their tops (two white squares for "29 against 40"): it leans
+    // over to see how tall they are, unless something flat is lying there with them
+    if (!this.aim?.tilt && acts.some((a) => a.do === "add" && (a.objs || [a.obj]).some((o) => o?.type === "bars3")) && !acts.some((a) => ["camera", "shot"].includes(a.do)) && [...this.objs.values()].every((o) => o.removed || o.scene !== this.scene || o.hud || !o.g || o.three || o.type === "row3")) {
+      const i = acts.findIndex((a) => a.do === "add" && (a.objs || [a.obj]).some((o) => o?.type === "bars3"));
+      this._shot(tl, { do: "shot", view: "table" }, offset + Math.max(0, Number.isFinite(times[i]) ? times[i] - 0.2 : 0), true);
+      return;
+    }
     if (!more && acts.some((a) => ["camera", "shot"].includes(a.do) || (a.do === "become" && (!tall || shot)) || (a.do === "dive" && a.out))) return;
     // a shot of particular things goes with them when they move, and takes in what's added beside them
     let on = null;

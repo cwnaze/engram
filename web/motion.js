@@ -201,9 +201,41 @@ export function slidesFrom(values, i, now, next, ever) {
   return [i - 1, i + 1].find((k) => k >= 0 && k < values.length && values[k] === now && written.has(k));
 }
 
+// A scene's last things leaving well before the next arrives left up to seven seconds of empty screen
+// under the narration: they stay until what follows comes in, and go as it does. Works on the scenes in
+// place (whoever draws them times the same actions), and a second time changes nothing.
+export function holdForNext(scenes) {
+  const said = (b) => (b.narration || "").split(/\s+/).filter(Boolean), plain = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  const place = (b, at) => { const all = said(b).map(plain), want = String(at || "").split(/\s+/).map(plain).filter(Boolean); return want.length ? Math.max(0, all.findIndex((_, i) => want.every((w, k) => all[i + k] === w))) : 0; };
+  for (const { beats = [] } of scenes || []) {
+    const live = new Set();
+    let gone = [], empty = null, n = 0;
+    for (const b of beats) {
+      for (const a of [...(b.actions || [])]) {
+        const at = n + place(b, a.at), objs = a.do === "add" ? (a.objs || [a.obj]).filter(Boolean) : a.do === "become" ? [{ id: a.obj?.id || a.id }] : [];
+        if (a.do === "exit") {
+          if (live.delete(a.id)) gone.push([b, a, at]);
+          if (!live.size && gone.length) empty ??= at;
+        } else if (objs.length) {
+          // (only what left as the screen emptied: something that went earlier went on purpose)
+          if (a.do === "add" && empty != null && at - empty >= 5) for (const [from, x, when] of gone) if (when === empty && x.id && !objs.some((o) => o.id === x.id)) {
+            from.actions.splice(from.actions.indexOf(x), 1);
+            b.actions.splice(b.actions.indexOf(a), 0, { ...x, at: a.at, ...(a.offset ? { offset: a.offset } : {}) });
+          }
+          if (a.do === "become") live.delete(a.id);
+          for (const o of objs) live.add(o.id);
+          gone = []; empty = null;
+        }
+      }
+      n += said(b).length;
+    }
+  }
+}
+
 export class Motion extends Direction {
   constructor(host, video) {
     super();
+    holdForNext(video?.scenes);
     this.video = video;
     this.host = host;
     ({ w: W, h: H } = frameOf(video));
