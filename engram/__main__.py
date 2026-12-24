@@ -90,6 +90,7 @@ def main(argv: list[str] | None = None) -> None:
     pg = plan.add_parser("generate"); pg.add_argument("plan"); pg.add_argument("--jobs", type=int, default=None)
     pa = plan.add_parser("attach"); pa.add_argument("plan"); pa.add_argument("key"); pa.add_argument("lesson")
     ps = plan.add_parser("show"); ps.add_argument("plan")
+    pf = plan.add_parser("fill", help="add videos for the lectures no video of the plan teaches"); pf.add_argument("plan"); pf.add_argument("key", nargs="?", help="just this lesson's note")
     plan.add_parser("list")
     pd = plan.add_parser("delete"); pd.add_argument("plan")
 
@@ -172,6 +173,10 @@ def main(argv: list[str] | None = None) -> None:
                     raise KeyError(args.plan)
                 result = plans.build(args.plan, jobs=args.jobs or settings.jobs, log=lambda m: print(m, file=sys.stderr, flush=True))
                 return _out(result)
+            if args.action == "fill":
+                say = lambda m: print(m, file=sys.stderr, flush=True)
+                new = plans.fill(args.plan, args.key, log=say) if args.key else plans.fill_plan(args.plan, log=say)
+                return _out([{"key": l.key, "title": l.section, "teaches": l.teaches} for l in plans.get(args.plan).lessons if l.key in new])
             if args.action == "attach":
                 plans.attach_lesson(args.plan, args.key, args.lesson)
                 return _out({"ok": True})
@@ -202,7 +207,7 @@ def main(argv: list[str] | None = None) -> None:
 
         if args.cmd == "lesson" and args.action == "video":
             from . import video as video_mod
-            from .vault import extract_section, strip_for_prompt
+            from .vault import material
 
             vault = Vault()
             out = []
@@ -212,9 +217,7 @@ def main(argv: list[str] | None = None) -> None:
                     raise KeyError(lid)
                 note = vault.read(lesson.source_note) if lesson.source_note else None
                 if note:
-                    body = strip_for_prompt(note["body"])
-                    if lesson.source_section:
-                        body = extract_section(body, lesson.source_section)
+                    body = material(note["body"], lesson.source_section, lesson.teaches)
                 else:  # no source note: teach from the lesson's own script and practice
                     body = "\n".join(b.narration for sc in lesson.visualize for b in sc.beats)
                 log = lambda m, lid=lid: print(f"{lid[:32]}  {m}", file=sys.stderr, flush=True)

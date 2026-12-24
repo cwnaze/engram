@@ -210,6 +210,9 @@ class Lesson(BaseModel):
     summary: str
     source_note: str = ""
     source_section: str = ""
+    # the lectures (## headings) of its note this video teaches, when the note holds more than one video's
+    # worth (lessons.split_note). Empty: the whole note, or nobody has checked yet (plans.fill does)
+    teaches: list[str] = []
     video: Optional[Video] = None  # when present, phase 1 plays this instead of `visualize`
     visualize: list[Scene] = []
     # a video made only to publish on YouTube: no guided problems or practice (see lessons.generate_youtube)
@@ -240,7 +243,8 @@ PhaseKind = Literal["learn", "reps", "exam", "debrief"]
 class PlanLesson(BaseModel):
     key: str = ""  # stable id inside the plan, e.g. "l3"
     note: str
-    section: str = ""
+    section: str = ""  # a heading of the note; with `teaches`, the name of this video among the note's
+    teaches: list[str] = []  # the note's lectures this video is for, when the note takes several videos
     focus: str = ""
     lesson_id: str = ""
     status: Literal["pending", "generating", "ready", "error"] = "pending"

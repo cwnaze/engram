@@ -20,7 +20,7 @@ from . import llm, pictures
 from .llm import Stopped, check_stop, stop_with  # noqa: F401 (plans, shorts and the server use them from here)
 from .config import settings
 from .schema import Card, Lesson
-from .vault import Vault, extract_section, strip_for_prompt
+from .vault import Vault, extract_section, material, strip_for_prompt
 from .writing import MATH_TEXT, WRITING
 
 VISUAL_SPEC = """\
@@ -305,9 +305,7 @@ def add_video(vault: Vault, lesson: Lesson, context: str = "", log=lambda m: Non
     note = vault.read(lesson.source_note)
     if note is None:
         raise KeyError(lesson.source_note)
-    body = strip_for_prompt(note["body"])
-    if lesson.source_section:
-        body = extract_section(body, lesson.source_section)
+    body = material(note["body"], lesson.source_section, lesson.teaches)
     tag = f"{lesson.source_note} › {lesson.source_section}" if lesson.source_section else lesson.source_note
     # remaking one: the old video's storyboards move aside (kept, not deleted), so a usage-limit pause
     # resumes from this run's storyboards, never quietly from the video being replaced
@@ -355,13 +353,97 @@ JSON object and nothing else: {"title": str, "summary": str}.
   no emoji ("Green's Theorem: Turning a Loop Integral into an Area Integral").
 - summary: one sentence starting "You will be able to", saying what the viewer can do after
   watching. It is the video's teaching goal.
+- Both take in everything the note teaches, to its last lecture, never only how it starts: what the goal
+  leaves out, the video leaves out.
 Use American English."""
 
 
-def youtube_draft(note_name: str, section: str = "", focus: str = "", context: str = "") -> Path:
+PART_WORDS = 1900  # of notes in one video: what its nine minutes hold (direct.length)
+DRILL = re.compile(r"\b(practice|problem.solving|exercises|review questions)\b", re.I)  # lectures that teach nothing new
+
+SPLIT_SYSTEM = """\
+You plan the YouTube videos that teach a student's lecture note. One video holds about nine minutes, so a
+long note becomes several, each on one topic a viewer would search for. Reply with one JSON object and
+nothing else: {"videos": [{"title": str, "teaches": [str]}]}.
+- teaches: the headings of the lectures that video teaches, copied exactly, in the note's order.
+- Every lecture goes in exactly one video. None is left out. A lecture of only practice questions goes with
+  what it practices.
+- Keep what belongs together together (a structure, how it's built and what it's used for), and as few
+  videos as fit: each at most {WORDS} words of notes, unless one lecture alone is longer.
+- title: the topic in 2 to 6 plain words, saying everything the video teaches ("Stacks and Queues").
+Use American English."""
+
+TAUGHT_SYSTEM = """\
+You check which lectures of a note a video really teaches. You get the lectures and everything the video's
+narrator says. Reply with one JSON object and nothing else:
+{"lectures": [{"lecture": str, "taught": bool, "missing": str}]}, one entry per lecture, headings copied exactly.
+- taught: the lecture's main ideas are explained, so a viewer who had never seen them could now explain
+  them. A passing mention isn't teaching. An idea explained in other words, or on another example, is.
+- Not needed: code and library names, side facts, extra examples, and practice questions.
+- missing: when not taught, the main ideas left out, in a few words; else "".
+Use American English."""
+
+
+def split_note(body: str, lectures: list[str], beside: list[str] = ()) -> list[dict]:
+    """The videos a note takes, each {"title", "teaches"}: none when one video holds it all. Every lecture is
+    in exactly one. `beside`: titles of videos the note has already, for lectures those left out."""
+    words = {t: len(extract_section(body, t).split()) for t in lectures}
+    if not lectures or (not beside and (len(lectures) < 2 or len(body.split()) <= PART_WORDS)):
+        return []
+
+    def check(data):
+        videos = [{"title": str(v.get("title") or "").strip()[:80], "teaches": [t for t in lectures if t in (v.get("teaches") or [])]}
+                  for v in (data.get("videos") or []) if isinstance(v, dict)] if isinstance(data, dict) else []
+        videos = [v for v in videos if v["title"] and v["teaches"]]
+        placed = [t for v in videos for t in v["teaches"]]
+        wrong = [f"no video teaches {t!r}" for t in lectures if t not in placed]
+        wrong += [f"{t!r} is in more than one video" for t in lectures if placed.count(t) > 1]
+        wrong += [f"{v['title']!r} has {n} words of notes; split it" for v in videos
+                  if (n := sum(words[t] for t in v["teaches"])) > PART_WORDS * 1.15 and len(v["teaches"]) > 1]
+        wrong += ["two videos have the same title"] if len({v["title"].lower() for v in videos}) < len(videos) else []
+        if wrong:
+            raise ValueError("; ".join(wrong))
+        return videos
+
+    prompt = "The lectures:\n" + "\n".join(f"- {t} ({words[t]} words)" for t in lectures)
+    if beside:
+        prompt += "\n\nThe note already has these videos, which left these lectures out: " + "; ".join(beside)
+    prompt += "\n\n<note>\n" + "\n\n".join(extract_section(body, t) for t in lectures) + "\n</note>"
+    try:
+        return _ask_json(SPLIT_SYSTEM.replace("{WORDS}", str(PART_WORDS)), prompt, effort="low", tier="light", step="youtube", check=check)
+    except llm.LimitError:
+        raise
+    except llm.LLMError:  # it couldn't be sorted by topic: in order, as many as fit each, still leaves nothing out
+        out: list[dict] = []
+        for t in lectures:
+            if not out or sum(words[x] for x in out[-1]["teaches"]) + words[t] > PART_WORDS:
+                out.append({"title": t, "teaches": []})
+            out[-1]["teaches"].append(t)
+        return out
+
+
+def untaught(video, body: str, lectures: list[str]) -> dict[str, str]:
+    """{lecture: what's missing} for the lectures a video doesn't teach, going by its narration."""
+    lectures = [t for t in lectures if not DRILL.search(t)]
+    if not lectures:
+        return {}
+
+    def check(data):
+        got = {r.get("lecture"): r for r in (data.get("lectures") or []) if isinstance(r, dict)} if isinstance(data, dict) else {}
+        if left := [t for t in lectures if not isinstance((got.get(t) or {}).get("taught"), bool)]:
+            raise ValueError(f"these lectures have no answer: {left}")
+        return {t: str(got[t].get("missing") or "all of it") for t in lectures if not got[t]["taught"]}
+
+    said = "\n".join(f"[{s.heading}] " + " ".join(b.narration for b in s.beats) for s in video.scenes)
+    notes = "\n\n".join(extract_section(body, t) for t in lectures)
+    return _ask_json(TAUGHT_SYSTEM, "The lectures:\n" + "\n".join(f"- {t}" for t in lectures) + f"\n\n<note>\n{notes}\n</note>\n\n<narration>\n{said}\n</narration>",
+                     effort="low", tier="bulk", step="audit", check=check)
+
+
+def youtube_draft(note_name: str, section: str = "", focus: str = "", context: str = "", teaches: list[str] = ()) -> Path:
     """Where a YouTube video in the making keeps its title and id. Named by what's being made, so a
     retry (or a restarted server) finds the same id, and with it the video's saved storyboards."""
-    key = hashlib.sha1("\0".join((note_name, section, focus, context)).encode()).hexdigest()[:12]
+    key = hashlib.sha1("\0".join((note_name, section, focus, context, *teaches)).encode()).hexdigest()[:12]
     return DRAFTS / f"youtube-{key}.json"
 
 
@@ -370,16 +452,17 @@ _youtube_lock = threading.Lock()
 
 
 def generate_youtube(vault: Vault, note_name: str, section: str = "", focus: str = "", context: str = "",
-                     log=lambda m: None, shorts: bool = False, shorts_failed=None) -> Lesson:
+                     log=lambda m: None, shorts: bool = False, shorts_failed=None, teaches: list[str] = ()) -> Lesson:
     """Just a video, to publish on YouTube: a title and goal, then the motion-graphics video, with
     no guided problems or practice (the most of a lesson's cost that YouTube doesn't need). The
     quick-check reveals the export narrates are written last, so the preview can play them. Then
-    its six vertical shorts, which promote it (`shorts`).
+    its six vertical shorts, which promote it (`shorts`). `teaches`: the lectures of the note it's
+    for, when the note takes several videos (split_note).
 
     A run that failed or was stopped picks up where it was: the same title and id, the storyboards
     already written, and the video itself once it's saved. The shorts are extra: when they fail the
     video is returned without them (shorts_failed(e) hears why), and its page can make them later."""
-    draft = youtube_draft(note_name, section, focus, context)
+    draft = youtube_draft(note_name, section, focus, context, teaches)
     with _youtube_lock:
         if draft in _youtube_busy:
             raise ValueError("This video is already being made.")
@@ -387,7 +470,7 @@ def generate_youtube(vault: Vault, note_name: str, section: str = "", focus: str
     try:
         while True:
             try:
-                lesson = _generate_youtube(vault, note_name, section, focus, context, log, draft)
+                lesson = _generate_youtube(vault, note_name, section, focus, context, log, draft, teaches)
                 break
             except llm.LimitError as e:  # hit while naming it or writing the reveals (add_video waits out its own)
                 wake = (e.reset + timedelta(minutes=2)) if e.reset else datetime.now().astimezone() + timedelta(minutes=30)
@@ -409,13 +492,12 @@ def generate_youtube(vault: Vault, note_name: str, section: str = "", focus: str
             _youtube_busy.discard(draft)
 
 
-def _generate_youtube(vault: Vault, note_name: str, section: str, focus: str, context: str, log, draft: Path) -> Lesson:
+def _generate_youtube(vault: Vault, note_name: str, section: str, focus: str, context: str, log, draft: Path,
+                      teaches: list[str] = ()) -> Lesson:
     note = vault.read(note_name)
     if note is None:
         raise KeyError(note_name)
-    body = strip_for_prompt(note["body"])
-    if section:
-        body = extract_section(body, section)
+    body = material(note["body"], section, teaches)
     lesson = None
     if draft.exists():
         try:
@@ -425,12 +507,12 @@ def _generate_youtube(vault: Vault, note_name: str, section: str, focus: str, co
     if lesson is None:
         log("Naming the video")
         prompt = f"Note: {note_name}\n" + (f"Section: {section}\n" if section else "") + \
-            (f"The video should focus on: {focus}\n" if focus else "") + f"\n<note>\n{body[:6000]}\n</note>"
+            (f"The video should focus on: {focus}\n" if focus else "") + f"\n<note>\n{body}\n</note>"
         with llm.usage_tag(f"{note_name} › {section}" if section else note_name):
             named = _ask_json(YOUTUBE_SYSTEM, prompt, tier="light", step="youtube")
         lesson = Lesson(title=str(named.get("title") or section or note_name)[:90],
                         summary=str(named.get("summary") or f"You will be able to explain {section or note_name}."),
-                        source_note=note_name, source_section=section, youtube=True)
+                        source_note=note_name, source_section="" if teaches else section, teaches=list(teaches), youtube=True)
         lesson.id = slug(lesson.title)
         draft.parent.mkdir(parents=True, exist_ok=True)
         draft.write_text(lesson.model_dump_json(), encoding="utf-8")
@@ -440,6 +522,12 @@ def _generate_youtube(vault: Vault, note_name: str, section: str, focus: str, co
         log("Reusing the finished video")
     else:
         lesson = add_video(vault, lesson, context, log=log)
+    if lesson.teaches:  # what it really taught, so a lecture it still left out gets a video of its own (plans.fill)
+        log("Checking that every lecture is taught")
+        left = untaught(lesson.video, body, lesson.teaches)
+        if left and len(left) < len(lesson.teaches):
+            lesson.teaches = [t for t in lesson.teaches if t not in left]
+            store.save(lesson)
     from . import export
 
     log("Writing the quick-check reveals")
@@ -455,9 +543,7 @@ def add_shorts(vault: Vault, lesson: Lesson, log=lambda m: None) -> Lesson:
     note = vault.read(lesson.source_note)
     if note is None:
         raise KeyError(lesson.source_note)
-    body = strip_for_prompt(note["body"])
-    if lesson.source_section:
-        body = extract_section(body, lesson.source_section)
+    body = material(note["body"], lesson.source_section, lesson.teaches)
     while True:
         try:
             with llm.usage_tag(f"{lesson.source_note} › shorts"):
@@ -480,9 +566,7 @@ def revise_video(vault: Vault, lesson: Lesson, notes: str, scene: int | None = N
     note = vault.read(lesson.source_note)
     if note is None:
         raise KeyError(lesson.source_note)
-    body = strip_for_prompt(note["body"])
-    if lesson.source_section:
-        body = extract_section(body, lesson.source_section)
+    body = material(note["body"], lesson.source_section, lesson.teaches)
     while True:
         try:
             with llm.usage_tag(f"{lesson.source_note} › revise"):
@@ -507,9 +591,7 @@ def redraw_video(vault: Vault, lesson: Lesson, log=lambda m: None) -> list[Lesso
     note = vault.read(lesson.source_note)
     if note is None:
         raise KeyError(lesson.source_note)
-    body = strip_for_prompt(note["body"])
-    if lesson.source_section:
-        body = extract_section(body, lesson.source_section)
+    body = material(note["body"], lesson.source_section, lesson.teaches)
     items = [lesson] if lesson.short_of else [lesson, *(s for s in (store.get(i) for i in lesson.shorts) if s and s.video)]
     done = []
     for n, item in enumerate(items, 1):
@@ -626,13 +708,13 @@ def stage_progress(stage: str) -> int:
     """Rough percent done for a lesson from the step it's on (the video loop dominates)."""
     if not stage:
         return 3
-    if stage.startswith("Naming"):
+    if stage.startswith(("Naming", "Choosing")):
         return 3
     # what comes after a finished video, before its shorts
     if stage.startswith(("Fixing pronunciation", "Writing the quick-check reveals", "Reusing the finished", "The shorts failed")) \
             or re.match(r"Made \d+ short", stage):
         return 97
-    if stage.startswith("Reading the finished script"):
+    if stage.startswith(("Reading the finished script", "Checking that every lecture")):
         return 96
     if stage.startswith(("Writing", "Reading the questions")):
         return 10

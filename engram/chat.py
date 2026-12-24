@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from . import llm
 from .schema import Lesson
-from .vault import Vault, extract_section, strip_for_prompt
+from .vault import Vault, material
 
 SYSTEM = """\
 You are the tutor built into one lesson of a study app. A student asks you about the lesson's
@@ -36,9 +36,7 @@ def _material(lesson: Lesson, vault: Vault | None) -> str:
         except Exception:
             note = None
         if note:
-            body = strip_for_prompt(note["body"])
-            if lesson.source_section:
-                body = extract_section(body, lesson.source_section)
+            body = material(note["body"], lesson.source_section, lesson.teaches)
             parts.append(f"<source_note name=\"{lesson.source_note}\">\n{body[:14000]}\n</source_note>")
     if lesson.video:
         said = "\n".join(f"[{s.heading}] " + " ".join(b.narration for b in s.beats) for s in lesson.video.scenes)

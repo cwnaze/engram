@@ -22,11 +22,11 @@ from . import export as exporter
 from . import learn, llm, narration, plans, secretary, tts, watch, youtube
 from .config import ROOT, settings
 from .lessons import Stopped, stop_with
-from .lessons import add_video, generate, generate_youtube, grade, more_practice, record_error, revise_video, slug, stage_progress, store, wake_paused
+from .lessons import add_video, generate, generate_youtube, grade, more_practice, record_error, revise_video, slug, split_note, stage_progress, store, wake_paused
 from .schema import Exam, Lesson, Plan
 from .srs import GRADES, srs
 from . import profile as vault_profile
-from .vault import Vault, hub_units
+from .vault import Vault, hub_units, strip_for_prompt
 
 # failures (lessons.record_error) go to stderr with their time, which is data/server.log for the background server
 logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -968,10 +968,19 @@ def create_youtube(req: NewYouTube):
 
     def work(job):
         stage = lambda m: job.__setitem__("stage", m)
-        lesson = generate_youtube(_vault(), req.note, req.section, req.focus, log=stage, shorts=False)
-        narration.after_generate(lesson, req.narrator)
-        make_shorts(lesson.id)  # its own job: the video can be previewed while the shorts are made
-        return {"id": lesson.id, "title": lesson.title}
+        vault, videos = _vault(), []
+        note = vault.read(req.note) if not req.section and not req.focus else None
+        if note and note["lectures"]:  # a note with more than one video's worth becomes several, so none of it is left out
+            stage("Choosing what each video teaches")
+            videos = split_note(strip_for_prompt(note["body"]), note["lectures"])
+        made = []
+        for n, v in enumerate(videos or [{"title": req.section, "teaches": []}], 1):
+            say = (lambda m, n=n: stage(f"Video {n} of {len(videos)}: {m}")) if len(videos) > 1 else stage
+            lesson = generate_youtube(vault, req.note, v["title"], req.focus, log=say, shorts=False, teaches=v["teaches"])
+            narration.after_generate(lesson, req.narrator)
+            make_shorts(lesson.id)  # its own job: the video can be previewed while the shorts are made
+            made.append(lesson)
+        return {"id": made[0].id, "title": made[0].title}
 
     job_id = _run_job(work, with_status=True, meta={"kind": "lesson", "title": f"YouTube: {req.section or req.note}", "note": req.note})
     return {"job": job_id}
@@ -1622,6 +1631,18 @@ def write_exam(plan_id: str):
 
 class Done(BaseModel):
     done: bool = True
+@app.post("/api/plans/{plan_id}/fill")
+def fill_plan(plan_id: str):
+    """Find the lectures no video of this plan teaches, and add videos for them, ready to be made."""
+    p = _plan(plan_id)
+
+    def work(job):
+        new = plans.fill_plan(plan_id, log=lambda m: job.__setitem__("stage", m))
+        return {"added": [l.section for l in plans.get(plan_id).lessons if l.key in new]}
+
+    return {"job": _run_job(work, with_status=True, meta={"kind": "fill", "title": f"Finding missing lectures: {p.title}", "plan": plan_id})}
+
+
 
 
 @app.post("/api/plans/{plan_id}/sessions/{session_id}/done")

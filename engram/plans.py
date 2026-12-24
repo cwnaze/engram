@@ -366,6 +366,7 @@ def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool 
         context = plan.context
 
     stop = STOPS.setdefault(plan_id, threading.Event())
+    grown: list[str] = []  # videos split off a long note on the way (split_entry)
 
     def one(key: str):
         plan = get(plan_id)
@@ -388,12 +389,21 @@ def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool 
                 _live_write(plan_id)
 
             lessons_mod.check_stop()  # stopped before this lesson's turn came
+            if what == "youtube":
+                while True:
+                    try:
+                        grown.extend(split_entry(vault, plan_id, key, log=stage))
+                        break
+                    except lessons_mod.llm.LimitError as e:
+                        stage("paused for the usage limit")
+                        lessons_mod.wait_until((e.reset + timedelta(minutes=2)) if e.reset else datetime.now().astimezone() + timedelta(minutes=30))
+                spec = next(l for l in get(plan_id).lessons if l.key == key)
             lesson = _already_made(spec, what, context, key in retry)
             if lesson:
                 stage("Reusing the finished lesson")
             elif what == "youtube":
                 lesson = lessons_mod.generate_youtube(vault, spec.note, spec.section, spec.focus, context, log=stage,
-                                                      shorts=True, shorts_failed=shorts_failed)
+                                                      shorts=True, shorts_failed=shorts_failed, teaches=spec.teaches)
             else:
                 lesson = lessons_mod.generate(vault, spec.note, spec.section, spec.focus, context, log=stage, video=what == "full")
             lessons_mod.store.save(lesson)
@@ -406,6 +416,11 @@ def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool 
             with editing(plan_id) as p:
                 entry = next(l for l in p.lessons if l.key == key)
                 entry.lesson_id, entry.status, entry.last_error = lesson.id, "ready", shorts_error
+            if spec.teaches and set(spec.teaches) - set(lesson.teaches):  # it still left a lecture out: that one gets a video of its own
+                try:
+                    fill(plan_id, key, vault=vault, log=stage)
+                except (Exception, lessons_mod.Stopped) as e:  # the finished video still counts
+                    lessons_mod.record_error(e, "Planning a video for what this one left out", plan=plan_id, key=key, title=lesson.title)
             log(f"ready  {key}  {lesson.title}  ({time.time() - t0:.0f}s)")
         except lessons_mod.Stopped:  # back to not made yet; its saved draft and storyboards stay for next time
             with editing(plan_id) as p:
@@ -437,8 +452,129 @@ def generate_pending(plan_id: str, jobs: int = 2, log=print, retry_errors: bool 
                     RUN.pop((plan_id, k), None)
             if not any(p == plan_id for p, _ in ACTIVE):
                 STOPS.pop(plan_id, None)
+    if grown and keys is None and not stop.is_set():  # the whole plan was asked for, so what it grew is too
+        return generate_pending(plan_id, jobs=jobs, log=log, retry_errors=False, keys=grown)
     plan = get(plan_id)
     return {"ready": sum(l.status == "ready" for l in plan.lessons), "errors": sum(l.status == "error" for l in plan.lessons), "total": len(plan.lessons)}
+
+
+def _parts_of(plan: Plan, entry: PlanLesson) -> list[PlanLesson]:
+    """The plan's videos of one note: the entry that stands for the note, and the ones split off it."""
+    return [l for l in plan.lessons if l.note == entry.note and (not l.section or l.teaches)]
+
+
+def _taught(entry: PlanLesson) -> list[str]:
+    lesson = lessons_mod.store.get(entry.lesson_id) if entry.lesson_id else None
+    return lesson.teaches if lesson else entry.teaches
+
+
+def _add_videos(plan_id: str, key: str, videos: list[dict]) -> list[str]:
+    """Put videos after an entry, each with a session of its own, to be made when they're picked."""
+    from .schema import Session
+
+    new = []
+    with editing(plan_id) as plan:
+        entry = next(l for l in plan.lessons if l.key == key)
+        mine = _parts_of(plan, entry)
+        have = {t for l in mine for t in _taught(l)}
+        at = max(plan.lessons.index(l) for l in mine) + 1
+        keys = {l.key for l in mine}
+        booked = max((i for i, s in enumerate(plan.sessions) if s.phase == "learn" and keys & set(s.lessons)), default=-1) + 1
+        for v in videos:
+            teaches = [t for t in v["teaches"] if t not in have]  # another run may have added them meanwhile
+            if not teaches:
+                continue
+            k = _next_id("l", [l.key for l in plan.lessons])
+            plan.lessons.insert(at, PlanLesson(key=k, note=entry.note, section=v["title"], teaches=teaches, make="youtube"))
+            for s in plan.sessions:
+                if s.phase != "learn" and key in s.lessons and not s.exam_id:
+                    s.lessons.insert(s.lessons.index(key) + 1 + len(new), k)
+            if booked:
+                plan.sessions.insert(booked, Session(id=_next_id("s", [s.id for s in plan.sessions]), phase="learn", title=v["title"], minutes=30, lessons=[k]))
+                booked += 1
+            at += 1
+            new.append(k)
+    return new
+
+
+def split_entry(vault: Vault, plan_id: str, key: str, log=lambda m: None) -> list[str]:
+    """Before a whole note's video is made: when the note holds more than one video's worth, this entry
+    takes the first and the plan gains the rest, made when they're picked (or with the whole plan)."""
+    plan = get(plan_id)
+    entry = next(l for l in plan.lessons if l.key == key)
+    if entry.section or entry.teaches or entry.focus or entry.lesson_id or lessons_mod.youtube_draft(entry.note, context=plan.context).exists():
+        return []
+    note = vault.read(entry.note)
+    lectures = (note or {}).get("lectures") or []
+    if len(lectures) < 2:
+        return []
+    log("Choosing what each video teaches")
+    with lessons_mod.llm.usage_tag(entry.note):
+        videos = lessons_mod.split_note(lessons_mod.strip_for_prompt(note["body"]), lectures)
+    if not videos:
+        return []
+    with editing(plan_id) as p:
+        entry = next(l for l in p.lessons if l.key == key)
+        entry.teaches = videos[0]["teaches"]
+        for s in p.sessions:
+            if s.phase == "learn" and s.lessons == [key]:
+                s.title = videos[0]["title"]
+    return _add_videos(plan_id, key, videos[1:])
+
+
+def fill(plan_id: str, key: str, vault: Vault | None = None, log=lambda m: None) -> list[str]:
+    """Find the lectures of an entry's note that none of its videos teach, and add videos for them to
+    the plan (not made yet). A video that was never checked is read first, to see what it teaches."""
+    plan = get(plan_id)
+    if plan is None:
+        raise KeyError(plan_id)
+    entry = next(l for l in plan.lessons if l.key == key)
+    vault = vault or Vault()
+    note = vault.read(entry.note)
+    if note is None:
+        raise KeyError(entry.note)
+    lectures, body = note.get("lectures") or [], lessons_mod.strip_for_prompt(note["body"])
+    if len(lectures) < 2:
+        return []
+    titles, have = [], set()
+    with lessons_mod.llm.usage_tag(entry.note):
+        for l in _parts_of(plan, entry):
+            lesson = lessons_mod.store.get(l.lesson_id) if l.lesson_id else None
+            if lesson is None and not l.teaches:  # the whole note, still to be made: making it splits it
+                return []
+            if lesson and lesson.video and not lesson.teaches:
+                log(f"Checking what {lesson.title} teaches")
+                left = lessons_mod.untaught(lesson.video, body, lectures)
+                lesson = lessons_mod.store.get(lesson.id) or lesson
+                lesson.teaches = [t for t in lectures if t not in left and not lessons_mod.DRILL.search(t)]
+                lessons_mod.store.save(lesson)
+            titles.append(lesson.title if lesson else l.section or l.note)
+            have |= set(_taught(l))
+        missing = [t for t in lectures if t not in have and not lessons_mod.DRILL.search(t)]
+        if not missing:
+            return []
+        log("Choosing what each video teaches")
+        videos = lessons_mod.split_note(body, missing, titles)
+    return _add_videos(plan_id, key, videos)
+
+
+def fill_plan(plan_id: str, log=lambda m: None) -> list[str]:
+    """`fill` for every note of the plan whose video is made. The new videos' keys."""
+    plan = get(plan_id)
+    if plan is None:
+        raise KeyError(plan_id)
+    todo = [l.key for l in plan.lessons if l.lesson_id and not l.section and not l.focus and _is_youtube(l.lesson_id)]
+    vault, done = Vault(), []
+
+    def one(key: str) -> list[str]:
+        new = fill(plan_id, key, vault=vault)
+        done.append(key)
+        log(f"Checked {len(done)} of {len(todo)} notes")
+        return new
+
+    log(f"Checking what the videos of {len(todo)} notes teach")
+    with ThreadPoolExecutor(max_workers=4) as pool:  # each note is its own few questions
+        return [k for new in pool.map(lessons_mod.llm.carry(one), todo) for k in new]
 
 
 def _already_made(entry: PlanLesson, what: str, context: str, retry: bool) -> Lesson | None:
@@ -451,7 +587,7 @@ def _already_made(entry: PlanLesson, what: str, context: str, retry: bool) -> Le
     # doesn't say what it was asked to focus on, so an entry with a focus can't be matched; and a
     # draft means the entry's own video is underway or holds the finished one, which generate_youtube
     # picks up (with its shorts).
-    if what != "youtube" or not retry or entry.focus or lessons_mod.youtube_draft(entry.note, entry.section, entry.focus, context).exists():
+    if what != "youtube" or not retry or entry.focus or entry.teaches or lessons_mod.youtube_draft(entry.note, entry.section, entry.focus, context).exists():
         return None
     taken = {l.lesson_id for p in all_plans() for l in p.lessons}
     for row in lessons_mod.store.list():  # newest first
@@ -704,7 +840,7 @@ LECTURE_CHARS = 16000  # per lecture in the unit-test prompt, so a 15-lecture un
 
 def write_unit_exam(plan_id: str) -> Exam:
     """Write the unit test from the unit's notes and attach it to the plan's exam session."""
-    from .vault import extract_section, strip_for_prompt
+    from .vault import material
 
     plan = get(plan_id)
     if plan is None:
@@ -717,8 +853,8 @@ def write_unit_exam(plan_id: str) -> Exam:
             note = vault.read(l.note)
             if note is None:
                 raise KeyError(l.note)
-            bodies[l.note] = strip_for_prompt(note["body"])
-        text = extract_section(bodies[l.note], l.section) if l.section else bodies[l.note]
+            bodies[l.note] = note["body"]
+        text = material(bodies[l.note], l.section, _taught(l))
         keys[l.key] = l.section or l.note
         parts.append(f'<lecture key="{l.key}" title="{keys[l.key]}">\n{text[:LECTURE_CHARS]}\n</lecture>')
     prompt = f"Unit: {plan.title}\n\n" + "\n\n".join(parts) + "\n\nWrite the unit test."
@@ -807,7 +943,7 @@ def _regen(plan, vault, todo, state, log) -> dict:
 
     from .lessons import wait_until
     from .video import FILM, make_video
-    from .vault import extract_section, strip_for_prompt
+    from .vault import material
 
     done = 0
     for i, entry in enumerate(todo, 1):
@@ -818,9 +954,7 @@ def _regen(plan, vault, todo, state, log) -> dict:
             state["skipped"].append(entry.key)
             log(f"Lecture {i} of {len(todo)}: skipped (lesson or note missing)")
             continue
-        body = strip_for_prompt(note["body"])
-        if entry.section:
-            body = extract_section(body, entry.section)
+        body = material(note["body"], entry.section, _taught(entry))
         # the old video's storyboards move aside (kept, not deleted) so a limit pause resumes from
         # this run's storyboards, never the old ones
         old = FILM / lesson.id

@@ -381,7 +381,7 @@ def plan(video_lesson: Lesson, body: str) -> list[dict]:
     """Six angles on the video's topic, one idea each."""
     scenes = _narrated(video_lesson)
     prompt = (f"The long video: {video_lesson.title}\nIts goal: {video_lesson.summary}\nIts scenes, with what each one says:\n{scenes}\n\n"
-              f"<note>\n{body[:6000]}\n</note>\n\nPlan the {COUNT} shorts.")
+              f"<note>\n{body}\n</note>\n\nPlan the {COUNT} shorts.")
     def usable(data):
         got = [s for s in (data.get("shorts") or []) if isinstance(s, dict) and s.get("title") and s.get("hook")] \
             if isinstance(data, dict) else []
@@ -397,7 +397,7 @@ def storyboard(spec: dict, video_lesson: Lesson, body: str) -> Video:
     sc = video_lesson.video.scenes[scene - 1] if 1 <= scene <= len(video_lesson.video.scenes) else None
     covers = f"\n\nHow the long video explains it (scene {scene}, {sc.heading}):\n" + " ".join(b.narration for b in sc.beats) if sc else ""
     prompt = (f"The short's plan:\n{json.dumps(spec, ensure_ascii=False)}\n\nThe angle: {ANGLES.get(spec.get('angle'), spec.get('angle', ''))}"
-              f"{covers}\n\n<note>\n{body[:5000]}\n</note>\n\nWrite the short.")
+              f"{covers}\n\n<note>\n{body}\n</note>\n\nWrite the short.")
     def read(text: str) -> Video:
         video = script.parse(text, "vertical")
         if len(video.scenes) != 1:
@@ -445,7 +445,7 @@ def make(video_lesson: Lesson, body: str, note_name: str, log=lambda m: None) ->
             made.append(done)
             continue
         short = Lesson(title=str(spec["title"])[:70], summary=str(spec.get("description") or spec.get("idea") or ""),
-                       source_note=video_lesson.source_note, source_section=video_lesson.source_section,
+                       source_note=video_lesson.source_note, source_section=video_lesson.source_section, teaches=video_lesson.teaches,
                        youtube=True, short_of=video_lesson.id, angle=str(spec.get("angle") or ""))
         short.id = slug(short.title)
         say = lambda m, n=n: log(f"Short {n} of {len(specs)}: {m}")

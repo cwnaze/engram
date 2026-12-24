@@ -12,6 +12,11 @@ default narrator. Exporting needs ffmpeg (`brew install ffmpeg`).
 
 On a unit page, **Export → YouTube** renders every lecture in order and offers one ZIP download with numbered MP4s, captions, and descriptions.
 
+A video holds about nine minutes, so a note with more lectures than that becomes several videos, one topic each.
+engram reads the whole note, puts every lecture in exactly one of them, checks each script for lectures it left out,
+and lists the videos not made yet under the note's first one. For videos made before it did this, **Find missing
+lectures** (the course's ⋯ menu, or `engram plan fill PLAN`) reads what they teach and lists a video for whatever they leave out.
+
 **YouTube video only** (the "What to make" menu on a note) makes just the video, skipping the guided
 problems and practice. Its page is the video, playing exactly as it will publish (each quick
 check counts down, then the answer is narrated), with **Upload** right under it. Three rows below open when you need them: **Change it** (say what should change, in plain words, for the

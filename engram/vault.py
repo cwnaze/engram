@@ -279,5 +279,13 @@ def strip_for_prompt(body: str, profile: Profile | None = None) -> str:
     return body.strip()
 
 
+def material(body: str, section: str = "", teaches: list[str] = ()) -> str:
+    """What a lesson teaches from: the lectures of its note it's for, else its section, else the whole note."""
+    body = strip_for_prompt(body)
+    if teaches:
+        return "\n\n".join(extract_section(body, t) for t in teaches if any(m.group(2) == t for m in HEADING.finditer(body))) or body
+    return extract_section(body, section) if section else body
+
+
 def _jsonable(meta: dict) -> dict:
     return {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in meta.items()}

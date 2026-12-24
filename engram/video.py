@@ -23,7 +23,7 @@ from pydantic import ValidationError
 from . import clarity, direct, icons, llm, pictures, script
 from .browser import GPU, BrowserError, launch
 from .config import settings
-from .lessons import _ask_json, _keep_bad_reply, _norm_words
+from .lessons import _ask_json, _keep_bad_reply, _norm_words, untaught
 from .schema import Lesson, MotionBeat, MotionScene, Part, SceneCheck, Video
 
 FILM = settings.data / "film"
@@ -117,6 +117,8 @@ def storyboard(note_name: str, body: str, lesson: Lesson, context: str = "", log
     prompt = f"Topic: {lesson.title}\n" + (f"Goal: {lesson.summary}\n" if lesson.summary else "")
     if lesson.source_section:
         prompt += f"Section: {lesson.source_section}\n"
+    if lesson.teaches:
+        prompt += "It teaches each of these lectures of the note, and leaves none out:\n" + "\n".join(f"- {t}" for t in lesson.teaches) + "\n"
     if context:
         prompt += f"\nConventions to follow (never mention them, or where they come from):\n{context}\n"
     prompt += f"\nWhat to teach from:\n<note>\n{body}\n</note>\n\nWrite the video: about {minutes:g} minutes. Script only."
@@ -134,6 +136,10 @@ def storyboard(note_name: str, body: str, lesson: Lesson, context: str = "", log
 
     log("Writing the video")
     video = _ask_script(direct.writer(minutes), prompt, read, step="script")
+    if left := untaught(video, body, lesson.teaches):
+        log("Writing in what the script left out")
+        gaps = "\n".join(f"- {t}: {why}" for t, why in left.items())
+        video = _ask_script(direct.writer(minutes), f"{prompt}\n\nYour last script never taught these, so teach them too, and shorten the rest to make room:\n{gaps}", read, step="script")
     from .parts import fill
 
     return fill(one_payoff(clear_diagrams(scope_ids(whole_terms(video)))))

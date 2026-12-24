@@ -2999,7 +2999,9 @@ async function viewCourse(name, note) {
   // each lecture the hub lists: its lesson in the unit's plan, or a stand-in until there is one
   const rows = units.map((u, ui) => {
     const made = new Map((plans[ui]?.lessons || []).map((l) => [`${l.note}\u0000${l.section}`, l]));
-    return u.lessons.map((l) => made.get(`${l.note}\u0000${l.section}`) || { ...l, key: "", status: "pending", done: [] });
+    // a long note's other videos follow it: they're in the plan, not on the hub
+    const split = (l) => (l.section ? [] : (plans[ui]?.lessons || []).filter((x) => x.note === l.note && x.section && x.teaches?.length));
+    return u.lessons.flatMap((l) => [made.get(`${l.note}\u0000${l.section}`) || { ...l, key: "", status: "pending", done: [] }, ...split(l)]);
   });
   const all = rows.flat(), have = plans.filter(Boolean);
   const live = have.some((p) => p.building || p.regen);
@@ -3172,7 +3174,18 @@ function planTools(plan, redraw) {
   } }, "Delete plan");
   const remakeAll = !regen && !plan.building && plan.lessons.some((l) => l.status === "ready")
     ? h("button", { type: "button", onclick: () => regenVideos(id, plan.lessons.filter((l) => l.status === "ready"), redraw) }, "Regenerate videos") : null;
-  return { share, more: moreMenu(remakeAll, del), writeTest, stopBtn };
+  // a long note takes several videos: read what its videos teach, and list one for whatever they leave out
+  const findMissing = !regen && !plan.building && plan.lessons.some((l) => l.status === "ready" && l.make === "youtube" && !l.section)
+    ? h("button", { type: "button", onclick: async () => {
+      toast("Checking which lectures your videos leave out. This takes a minute or so.", 6000);
+      try {
+        const { job } = await api(`/api/plans/${id}/fill`, { method: "POST" });
+        const { added } = await waitJob(job);
+        toast(added.length ? `Added ${added.length} video${added.length === 1 ? "" : "s"} to make: ${added.join(", ")}.` : "Every lecture is in a video.", 8000);
+        await loadPlans(); redraw();
+      } catch (e) { toast(e.message, 6000); }
+    } }, "Find missing lectures") : null;
+  return { share, more: moreMenu(findMissing, remakeAll, del), writeTest, stopBtn };
 }
 
 const picks = new Map(); // plan id, or "course:" and its hub -> the lessons ticked to make, kept while the page refreshes itself
