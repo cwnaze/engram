@@ -1580,6 +1580,32 @@ def speak(req: Speak):
     return {"provider": provider, "url": f"/api/audio/{path.name}", "timing": timing}
 
 
+class OpenAISpeech(BaseModel):
+    """OpenAI's /v1/audio/speech request (Kokoro-FastAPI answers the same), read with engram's Kokoro."""
+    input: str
+    model: str = "kokoro"
+    voice: str = ""  # a Kokoro voice, a mix like af_bella(2)+af_sky, or "engram" / blank for engram's own
+    response_format: str = "mp3"
+    speed: float = 1.0
+
+
+@app.post("/v1/audio/speech")
+def openai_speech(req: OpenAISpeech):
+    try:
+        audio, mime = tts.openai_speech(req.input, req.voice, req.speed, req.response_format)
+    except tts.TTSError as e:
+        raise HTTPException(400 if "kokoro" in tts.available() else 503, str(e))
+    return Response(audio, media_type=mime)
+
+
+@app.get("/v1/audio/voices")
+def openai_voices():
+    """The Kokoro voices, as Kokoro-FastAPI lists them, plus engram's own pick."""
+    if "kokoro" not in tts.available():
+        raise HTTPException(503, "Kokoro isn't installed in engram")
+    return {"voices": sorted(tts._load_kokoro().get_voices()), "engram": settings.voices["kokoro"]}
+
+
 class Redo(BaseModel):
     text: str  # the line as the voice was given it
     provider: str

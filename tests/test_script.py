@@ -42,6 +42,17 @@ def test_writing_a_storyboard_back_gives_the_same_one():
     assert script.parse(script.write(v)) == v
 
 
+def test_a_typed_question_keeps_its_answer_both_ways():
+    ask = lambda line: script.parse(SCRIPT.replace("ask: What's left? / Everything / *Nothing / Half", line)).scenes[1].beats[1].predict
+    p = ask("ask: How many are left? / = 4")
+    assert (p.prompt, p.choices, p.answer) == ("How many are left?", [], "4")
+    assert ask("ask: What share? / = 1 / 2").answer == "1 / 2"
+    p = ask("ask: Which is it? / = 4 / *= 5")  # an equals sign inside choices is just part of them
+    assert p.choices == ["= 4", "= 5"] and p.answer == "= 5"
+    v = script.parse(SCRIPT.replace("/ Everything / *Nothing / Half", "/ = nothing"))
+    assert "ask: What's left? / = nothing" in script.write(v) and script.parse(script.write(v)) == v
+
+
 def test_axes_are_placed_by_the_middle_of_the_picture():
     v = script.parse("== concept | set=table | G\nSee the [1]graph.\n1 add axes ax 960 540 x_range=[0,10] y_range=[0,5] unit=100")
     ax = v.scenes[0].beats[0].actions[0]["objs"][0]

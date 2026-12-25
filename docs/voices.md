@@ -64,3 +64,9 @@ that can't use it gets Multilingual v2 instead.
 ---
 
 [Back to the README](../README.md)
+
+## Reading aloud for other apps
+
+Anything on this computer that speaks OpenAI's speech API can use Engram's Kokoro: `POST /v1/audio/speech`
+(mp3, wav, opus, flac, aac or pcm) and `GET /v1/audio/voices`. The voice `engram` is Engram's own, and a mix such as
+`af_bella(2)+af_sky` blends voices by weight.

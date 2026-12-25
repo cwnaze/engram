@@ -4,9 +4,9 @@ Every lesson runs in three phases:
 
 | Phase | What happens |
 |---|---|
-| **1 · See it** | A narrated **motion-graphics video** played live on one continuous canvas: a hook, one scene per concept (setup → build → transform → payoff), and a recap. The picture is a real 3D space: a scene can open on solid things seen from the side, then the camera rises until the same ground is a flat 2D diagram. Objects persist and transform instead of being swapped out, scene changes fly the camera to the next scene's ground, equations rearrange term by term, graphs morph as parameters change, and every visual event lands on the word that names it (the voice reports word timings). Whatever is being discussed is highlighted and the rest dims. Before each concept's reveal the video stops and you **commit to a guess** (no feedback: the reveal is the answer, and afterward it shows what you guessed). Each concept ends with a **quick check**, and every answer becomes a practice card (a miss comes back in minutes); miss it and the key part replays, then a different question on the same idea is asked. Leave partway and the lesson resumes where you stopped. |
+| **1 · See it** | A narrated **motion-graphics video** played live on one continuous canvas: a hook, one scene per concept (setup → build → transform → payoff), and a recap. The picture is a real 3D space: a scene can open on solid things seen from the side, then the camera rises until the same ground is a flat 2D diagram. Objects persist and transform instead of being swapped out, scene changes fly the camera to the next scene's ground, equations rearrange term by term, graphs morph as parameters change, and every visual event lands on the word that names it (the voice reports word timings). Whatever is being discussed is highlighted and the rest dims. Before each concept's reveal the video stops and has you **work it out first**: you type a number or a few words, or pick when the choices are the point (no feedback: the reveal is the answer, and afterward it shows what you said beside it). Each concept ends with a **quick check**, and every answer becomes a practice card (a miss comes back in minutes); miss it and the key part replays, then a different question on the same idea is asked. Leave partway and the lesson resumes where you stopped. |
 | **2 · Do it with me** | Guided problems broken into the steps an expert would take. You do each step. Hints go from a nudge to nearly the answer, every step is checked, and the picture updates as you go. |
-| **3 · On your own** | Retrieval practice with no hints. Cards are graded and scheduled with spaced repetition (SM-2): misses come back in minutes, easy ones in days or weeks. **Review** mixes due cards from every lesson. |
+| **3 · On your own** | Retrieval practice with no hints. Cards are graded and scheduled with spaced repetition (SM-2): misses come back in minutes, easy ones in days or weeks. Getting one right again before it's due leaves its date alone. **Review** mixes due cards from every lesson. |
 
 ## Attention and memory
 
@@ -19,7 +19,17 @@ Each choice here follows the research collected in [issue #4](https://github.com
   rubric, then **Continue** or **Stop here** (it resumes at the next part). Everything at the break is
   optional.
 - **Misconceptions.** Every concept scene names the wrong idea a beginner holds, offers it among the
-  guesses, and shows it breaking on screen; the verifier fails a scene without one.
+  choices when there are any, and shows it breaking on screen; the verifier fails a scene without one.
+- **No way past a question.** Next, the arrow key and the timeline stop at the first question you haven't
+  answered ("I don't know yet" is an answer), since the reveal after it would give it away. Pause as it's being
+  asked and the line plays again first. Once you've watched a lesson through, you can go anywhere in it.
+- **Typed answers.** A number is marked right or wrong ("four", "4 cars" and "4" are the same). Words are shown
+  beside the answer and never marked wrong, since another wording may be right (`web/asking.js`). The new-student
+  read-through of a draft tries every question, and sends back one whose answer was already said or that can't be
+  worked out from what's on screen.
+- **Asking first.** A lesson isn't released with a concept scene that gives its answer away unasked. After
+  the usual repairs, a scene that still doesn't ask goes back on its own; if that doesn't do it, the lesson
+  stops with its script saved, and trying again goes on from there. (YouTube videos and shorts don't stop to ask.)
 - **Quiet by default.** In the player, a video's music is off unless turned on; an exported video and a
   short have it on unless turned off. It's one very quiet bed under the whole thing (about 24 dB below the
   voice), swelling a little in a quick check's thinking time. The tracks are light, curious pieces in
@@ -33,7 +43,7 @@ Each choice here follows the research collected in [issue #4](https://github.com
   the rest of the scene to its check. **Replay the key moments** (on the finish screen) plays each
   concept's question and reveal, then the recap.
 - **Video stats** (under the player) show, per scene, how many viewings reached it, pauses, rewinds,
-  first-try guesses and checks, and recall of those checks' cards a day or more later; then the same by
+  answers before the reveal, first-try checks, and recall of those checks' cards a day or more later; then the same by
   setting (music, captions, theme, speed, voice, a warmer ElevenLabs read), so those choices are made on
   what learners remember. Events are kept in `data/engram.db` (`engram/watch.py`); the debrief session
   shows the learner's self-explanations.

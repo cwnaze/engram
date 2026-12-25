@@ -61,6 +61,17 @@ def test_static_check_wants_a_prediction_before_the_payoff():
     assert any("only concept scenes" in f for f in static_check(Video.model_validate(sb)))
 
 
+def test_a_typed_answer_is_short_and_plain():
+    def fails(answer):
+        v = Video.model_validate(GOOD)
+        v.scenes[1].beats[0].predict = type(v.scenes[1].beats[0].predict)(prompt="How many?", answer=answer)
+        return static_check(v)
+    for ok in ("4", "1 1/2", "every block after"):
+        assert fails(ok) == [], ok
+    for bad in ("", "it moves every block after it", "$x^2$"):
+        assert len(fails(bad)) == 1 and "Scene 2 beat 1" in fails(bad)[0], bad
+
+
 def test_verify_finds_dead_air_and_static_frames():
     video = Video.model_validate(GOOD)
     def fails(quiet):
@@ -291,6 +302,24 @@ def test_explain_audit_turns_gaps_into_failures(monkeypatch):
                      "Scene 1 beat 1: this line sounds wrong out loud: Nobody talks like this. Shorten it."]
 
 
+def test_the_new_student_tries_the_questions_too(monkeypatch):
+    from engram import video as V
+
+    seen = {}
+    gaps = [{"scene": 1, "beat": 1, "kind": "lost", "problem": f"p{i}"} for i in range(9)] + [
+        {"scene": 2, "beat": 1, "kind": "told", "problem": "Line 1 says it.", "fix": "Cut that."},
+        {"scene": 2, "beat": 1, "kind": "unworkable", "problem": "No heap is drawn yet."}]
+    monkeypatch.setattr(V, "_ask_json", lambda system, prompt, **k: seen.update(system=system, prompt=prompt) or {"gaps": gaps})
+    fails = V.explain_audit(Video.model_validate(GOOD))
+    # it reads the question where it's asked, with its answer and what has been drawn by then, and no later
+    said = seen["prompt"].split("ask: Where does the smallest key sit? / *at the root / at a leaf")[0]
+    assert "on screen: add caption cap" in said and "tree" not in seen["prompt"]
+    assert "told" in seen["system"] and "unworkable" in seen["system"]
+    assert len(fails) == 10  # its limit on lines doesn't drop a question
+    assert fails[8] == "Scene 2 beat 1: its question (ask:) was already answered before it's asked: Line 1 says it. Cut that."
+    assert fails[9].startswith("Scene 2 beat 1: its question (ask:) can't be worked out")
+
+
 def test_the_first_draft_is_read_by_a_new_student(monkeypatch, tmp_path):
     from engram import video as V
 
@@ -311,6 +340,76 @@ def test_the_first_draft_is_read_by_a_new_student(monkeypatch, tmp_path):
     assert read == [1] and "what's a heap?" in sent[0][0]
     assert drawn == [None, {1}]  # after the fix only the scene that changed is drawn again
     assert out.scenes[1].beats[0].narration.endswith("very top?") and report["attempt"] == 2
+
+
+ASKED = "@ 2.1\nWhich number sits at the [1]top?\n1 add caption cap 960 900 text=\"where is the smallest?\"\nask: Where does the smallest key sit? / *at the root / at a leaf"
+
+
+@pytest.fixture
+def silent(monkeypatch, tmp_path):
+    """make_video on a lesson whose scene never asks before its answer: `run(replies)` answers each repair in
+    turn ("" leaves the scene as it is) and returns (video or error, prompts sent, scenes drawn, storyboards)."""
+    from engram import video as V
+
+    film = {"duration": 60.0, "frames": [], "sheets": [], "beats": [], "events": [], "layout": [], "texts": []}
+    monkeypatch.setattr(V, "FILM", tmp_path)
+    monkeypatch.setattr(V, "explain_audit", lambda v, note="": [])
+    monkeypatch.setattr(V.clarity, "proofread", lambda *a, **k: [])
+    mute = Video.model_validate(GOOD)
+    mute.scenes[1].beats[0].predict = None
+
+    def run(replies, video=mute, **lesson):
+        sent, drawn, replies = [], [], list(replies)
+        monkeypatch.setattr(V, "render", lambda v, title, out, only=None: drawn.append(only) or film)
+
+        def complete(system, prompt, **k):
+            sent.append(prompt)
+            return replies.pop(0) or "@ 2.2\nHere is a [1]heap with three at the [2]top.\n1 focus cap\n2 payoff cap"
+        monkeypatch.setattr(V.llm, "complete", complete)
+        work = _lesson().model_copy(update={"id": "l", "youtube": False, **lesson})
+        try:
+            out = V.make_video(work, "N", "b", board=lambda: video.model_copy(deep=True), resume=(tmp_path / "l").exists())[0]
+        except V.llm.LLMError as e:
+            out = e
+        return out, sent, drawn, sorted((tmp_path / "l").glob("storyboard-*.json"))
+    return run
+
+
+def test_a_scene_that_still_doesnt_ask_goes_back_on_its_own(silent):
+    video, sent, drawn, _ = silent(["", ASKED])
+    assert video.scenes[1].beats[0].predict.answer == "at the root"
+    assert len(sent) == 2 and "@ 2.1" in sent[1] and "@ 1.1" not in sent[1]
+    assert sent[1].count("\n- ") == 1 and "has no predict prompt" in sent[1] and "ask: the question" in sent[1]  # nothing else to fix
+    assert drawn[-1] == {1}  # the scene with its new question is drawn before it ships
+
+
+def test_a_lesson_that_never_asks_isnt_released_and_a_retry_goes_on_from_its_script(silent):
+    err, sent, _, saved = silent(["", ""])
+    assert isinstance(err, Exception) and "scene 2 (Insert)" in str(err) and "try again" in str(err)
+    kept = Video.model_validate_json(saved[-1].read_text())
+    assert kept.scenes[1].heading == "Insert" and kept.scenes[1].beats[0].predict is None
+    video, sent, _, _ = silent([ASKED], video=None)  # the retry reads the saved script, and only asks for the question
+    assert video.scenes[1].beats[0].predict and "has no predict prompt" in sent[0]
+
+
+def test_a_question_that_wont_draw_doesnt_ship(silent, monkeypatch):
+    from engram import video as V
+
+    real = V._make_ask
+    def then_break(*a, **k):
+        def broken(*x, **y):
+            raise RuntimeError("bad action")
+        got = real(*a, **k)
+        monkeypatch.setattr(V, "render", broken)
+        return got
+    monkeypatch.setattr(V, "_make_ask", then_break)
+    err, _, _, saved = silent(["", ASKED])
+    assert isinstance(err, Exception) and Video.model_validate_json(saved[-1].read_text()).scenes[1].beats[0].predict is None
+
+
+def test_a_youtube_video_ships_without_asking(silent):
+    video, sent, _, _ = silent([""], youtube=True)
+    assert video.scenes[1].beats[0].predict is None and len(sent) == 1
 
 
 def test_repair_sends_only_broken_scenes_and_patches_beats(monkeypatch):

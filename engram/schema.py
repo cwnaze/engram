@@ -96,12 +96,14 @@ class Card(Pictured):
 
 
 class Predict(Pictured):
-    """The learner commits to a guess before a scene's reveal: the player pauses after the beat that
+    """The learner works the answer out before a scene's reveal: the player pauses after the beat that
     carries it and asks. No feedback then; the reveal is the feedback."""
     prompt: str
-    # 2-4 options, one of them the natural wrong guess; empty means a one-line free answer
+    # 2-4 options, one of them the natural wrong idea; empty means the answer is typed
     choices: list[str] = []
-    answer: str = ""  # exact text of the right choice (empty for a free answer)
+    # the exact text of the right choice, or what a typed answer should be: a number, which is marked, or one
+    # to three words, shown beside what was typed (older lessons have typed questions with no answer)
+    answer: str = ""
 
 
 class MotionBeat(BaseModel):

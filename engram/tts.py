@@ -1782,3 +1782,75 @@ def _say(text: str, voice: str, out: Path) -> None:
         raise TTSError(f"macOS say failed: {e.stderr.decode(errors='replace')[:300]}") from e
     finally:
         aiff.unlink(missing_ok=True)
+
+
+# ---------- OpenAI-compatible speech, for other apps on this computer ----------
+# POST /v1/audio/speech (the request Kokoro-FastAPI answers), so the secretary plugin and anything
+# else that speaks that API can read aloud with engram's Kokoro, with no separate Kokoro server.
+# The voice "engram" (or none) is engram's own Kokoro voice; a mix such as "af_bella(2)+af_sky"
+# blends voicepacks by weight, as Kokoro-FastAPI does.
+
+SPEECH_FORMATS = {"mp3": "audio/mpeg", "wav": "audio/wav", "opus": "audio/ogg", "flac": "audio/flac", "aac": "audio/aac", "pcm": "audio/pcm"}
+_MIX_PART = re.compile(r"^\s*([A-Za-z0-9_]+)\s*(?:\(\s*(\d+(?:\.\d+)?)\s*\))?\s*$")
+
+
+def _kokoro_voice(kokoro, voice: str):
+    name = (voice or "").strip()
+    if not name or name.lower() in ("engram", "default"):
+        return settings.voices["kokoro"]["female"]
+    known = set(kokoro.get_voices())
+    parts = [_MIX_PART.match(p) for p in name.split("+")]
+    if not all(parts):
+        raise TTSError(f"'{voice}' isn't a Kokoro voice or a mix such as af_bella(2)+af_sky")
+    for m in parts:
+        if m.group(1) not in known:
+            raise TTSError(f"Kokoro has no voice '{m.group(1)}'")
+    if len(parts) == 1:
+        return parts[0].group(1)
+    weights = [float(m.group(2) or 1) for m in parts]
+    total = sum(weights) or 1.0
+    return sum(kokoro.get_voice_style(m.group(1)) * (w / total) for m, w in zip(parts, weights))
+
+
+def openai_speech(text: str, voice: str = "", speed: float = 1.0, fmt: str = "mp3") -> tuple[bytes, str]:
+    """Kokoro audio for `text` in `fmt`, as (bytes, MIME type). Raises TTSError when Kokoro isn't
+    installed or the request can't be read."""
+    import io
+
+    import numpy as np
+    import soundfile as sf
+
+    fmt = (fmt or "mp3").lower()
+    if fmt not in SPEECH_FORMATS:
+        raise TTSError(f"response_format must be one of {', '.join(SPEECH_FORMATS)}")
+    if "kokoro" not in available():
+        raise TTSError("Kokoro isn't installed in engram (run scripts/get-kokoro.sh)")
+    text = (text or "").strip()
+    if not text:
+        raise TTSError("input is empty")
+    kokoro = _load_kokoro()
+    style = _kokoro_voice(kokoro, voice)
+    speed = min(2.0, max(0.5, float(speed or 1.0)))
+    with _below_playback(), _kokoro_lock:
+        samples, rate = kokoro.create(text, voice=style, speed=speed, lang="en-us")
+    samples = np.asarray(samples, dtype=np.float32)
+    if fmt == "pcm":  # raw 16-bit little-endian mono, as OpenAI sends it
+        return (np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes(), SPEECH_FORMATS[fmt]
+    wav = io.BytesIO()
+    sf.write(wav, samples, rate, format="WAV")
+    if fmt == "wav":
+        return wav.getvalue(), SPEECH_FORMATS[fmt]
+    from .export import ExportError, ffmpeg
+
+    try:
+        exe = ffmpeg()
+    except ExportError as e:
+        raise TTSError(f"{fmt} needs ffmpeg (brew install ffmpeg), or ask for wav") from e
+    # no ID3 tag or Xing frame: callers join MP3 clips end to end
+    codec = {"mp3": ["-f", "mp3", "-b:a", "128k", "-id3v2_version", "0", "-write_xing", "0"], "opus": ["-f", "ogg", "-c:a", "libopus"],
+             "flac": ["-f", "flac"], "aac": ["-f", "adts", "-c:a", "aac"]}[fmt]
+    run = subprocess.run([exe, "-v", "error", "-f", "wav", "-i", "pipe:0", *codec, "pipe:1"],
+                         input=wav.getvalue(), capture_output=True, timeout=120)
+    if run.returncode != 0 or not run.stdout:
+        raise TTSError(f"ffmpeg couldn't make {fmt}: {run.stderr.decode(errors='replace')[-300:]}")
+    return run.stdout, SPEECH_FORMATS[fmt]

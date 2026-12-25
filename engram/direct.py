@@ -58,8 +58,11 @@ STORY (this is what keeps people watching, and it only works if the story IS the
 - Every scene opens a question the last one raised, and answers it with something the viewer SEES happen.
 - True things only. A real person, date or place appears only if it's in the note or you're certain, and
   only if it explains the idea. Otherwise make it plainly imagined ("say you run a parking lot").
-- Before the answer, let the viewer guess: the line asks it out loud and an ask: follows it. Offer the
-  wrong idea most beginners hold as a choice, try it on screen, and show exactly where it breaks.
+- Before the answer, have the viewer work it out: the line asks it out loud and an ask: follows it. What it
+  takes is on screen or already said; the answer itself isn't. When the answer is a number or one to three
+  words they type it (= 4), with the unit in the question; offer choices only when it can't be, the wrong idea
+  most beginners hold among them. Either way try that idea on screen and show exactly where it breaks. Say
+  "work it out", never "guess".
 - The end goes back to the opening problem and solves it with what was built, in three or four lines.
 
 SHAPE
@@ -157,7 +160,8 @@ part: title | "In a sentence or two, why ...?" | what a good answer says      (o
 == concept | set=table | part=1 | Heading of at most 6 words
 wrong: the idea a beginner holds, said so it sounds right
 ...lines and actions...
-ask: the question / one choice / *the right one / another          (after the line that asks it)
+ask: the question / = 4                                            (after the line that asks it: typed, a number or 1-3 words)
+ask: the question / one choice / *the right one / another          (or this, when it can't be typed)
 check: a question that tests the idea / *right / wrong / wrong / why: two plain sentences
 again: a different question on the same idea / wrong / *right / wrong / why: ...
 == recap | set=table | Heading
@@ -178,7 +182,7 @@ wrong: Adding one thing is one step, wherever it goes.
 2 shot low row turn=-20
 (curious) A new car wants the first spot. So how many cars have to [1]move?
 1 focus row[0]
-ask: A new car takes the first of four full spots. How many cars move? / None / Just the first one / *All four
+ask: A new car takes the first of four full spots. How many cars have to move? / = 4
 (calm) The first car can't leave until the second one does, and [1]that one's stuck too. So it starts at the [2]back.
 1 focus row[1]
 2 focus row[3]
@@ -236,7 +240,7 @@ REPLY with only the lines you change, each under its header, whole (its words an
 (calm) The new spoken [1]line.
 1 focus row[0]
 To add a line, put it under the same header after the old one. A header with nothing under it deletes the
-line. For a question: "@ 3 check" and then its check: and again: lines, each with its pics: line if it had one.
+line. A line's ask: goes under its actions and is part of it, so send it with the line. For a quick check: "@ 3 check" and then its check: and again: lines, each with its pics: line if it had one.
 Nothing else in the reply."""
 
 
@@ -251,4 +255,8 @@ wrong out loud:
 - "stiff": a line no person would say out loud
 Don't list anything explained earlier, or a question the next lines answer. Be sparing: at most 8, senseless
 ones first, then the worst, and none if it's clear.
-Reply with JSON only: {"gaps": [{"scene": int, "beat": int, "kind": "lost"|"senseless"|"stiff", "problem": "at most 20 words", "fix": "at most 25 words"}]}"""
+After some lines the video stops and asks you a question ("ask:", with its right answer marked * or after =),
+and "on screen" says what's been drawn in that scene by then. Try each one yourself, and also list every one that is:
+- "told": the answer was already said, or is written on screen, before it's asked
+- "unworkable": the lines so far and what's on screen aren't enough to work it out; you could only guess
+Reply with JSON only: {"gaps": [{"scene": int, "beat": int, "kind": "lost"|"senseless"|"stiff"|"told"|"unworkable", "problem": "at most 20 words", "fix": "at most 25 words"}]}"""

@@ -1,5 +1,8 @@
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import pytest
 
 from engram.schema import Lesson
 from engram.srs import SRS, schedule
@@ -86,6 +89,53 @@ def test_srs_roundtrip(tmp_path):
     srs.review("c1", "good")
     assert srs.due() == []
     assert srs.counts()["l1"] == {"cards": 1, "due": 0}
+
+
+@pytest.fixture
+def deck(tmp_path, monkeypatch):
+    """One new card, on a clock the test moves."""
+    from engram import srs as S
+
+    at = [datetime(2026, 12, 1, 9, tzinfo=timezone.utc)]
+    monkeypatch.setattr(S, "now", lambda: at[0])
+    db = SRS(tmp_path / "t.db")
+    db.add_cards("l1", [{"id": "c1", "type": "numeric", "prompt": "?", "answer": "1"}])
+
+    def answer(grade, **later):
+        at[0] += timedelta(**later)
+        db.review("c1", grade)
+        r = db.db.execute("SELECT * FROM cards WHERE id='c1'").fetchone()
+        return round(r["interval"], 3), datetime.fromisoformat(r["due"]) - at[0], r["reps"]
+    answer.db, answer.now = db, lambda: at[0]
+    return answer
+
+
+def test_practicing_again_before_its_due_doesnt_push_a_card_away(deck):
+    assert deck("good") == (1, timedelta(days=1), 1)
+    for n, grade in enumerate(("good", "easy", "hard"), 1):  # again, seconds later: same date, same gap
+        assert deck(grade, seconds=1) == (1, timedelta(days=1, seconds=-n), 1)
+    assert deck("good", days=1) == (3, timedelta(days=3), 2)  # on its day it counts
+    r = deck.db.review("c1", "easy")
+    assert r["interval_days"] == 3  # and the learner is told when it's really back
+
+
+def test_every_miss_counts_and_so_does_the_first_right_answer_after_one(deck):
+    deck("good"); deck("good", days=1)
+    soon = timedelta(minutes=10)
+    assert deck("again", seconds=1)[1:] == (soon, 0) and deck("again", seconds=1)[1:] == (soon, 0)
+    assert deck.db.db.execute("SELECT lapses FROM cards").fetchone()[0] == 2
+    assert deck("good", seconds=30) == (1, timedelta(days=1), 1)  # before the 10 minutes are up
+    assert deck("good", seconds=30) == (1, timedelta(days=1, seconds=-30), 1)
+    assert deck.db.db.execute("SELECT COUNT(*) FROM reviews").fetchone()[0] == 6
+
+
+def test_a_card_answered_early_still_comes_back_before_the_exam(deck):
+    for later in (0, 1, 3, 8):
+        gap = deck("good", days=later)[0]
+    assert gap > 18
+    exam = deck.now() + timedelta(days=6)
+    deck.db.attach_plan("l1", "p", None, exam)  # it joins an exam sooner than its date
+    assert deck("good", seconds=1)[0] == pytest.approx(3, abs=0.01) and datetime.fromisoformat(deck.db.review("c1", "good")["due"]) < exam
 
 
 def test_extract_json():

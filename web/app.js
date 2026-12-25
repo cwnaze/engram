@@ -2182,7 +2182,7 @@ async function viewLesson(id, phase, unit = null) {
       const player = e.target.closest?.(".stage-start") && body.querySelector(".player");
       if (player && !document.fullscreenElement && player.getBoundingClientRect().bottom > innerHeight) player.scrollIntoView({ behavior: reduced() ? "auto" : "smooth", block: "end" });
     }, true);
-    const stop = runVideo(lesson, body, { h, rich, shuffle, stripMd, narrator, speeds, onFinish: next("guided"), markDone, safeSet, VOICE_NAMES, videoTheme, setVideoTheme, onTheme: route, resume, savePosition, rate,
+    const stop = runVideo(lesson, body, { h, rich, shuffle, stripMd, narrator, speeds, onFinish: next("guided"), markDone, safeSet, VOICE_NAMES, videoTheme, setVideoTheme, onTheme: route, resume, savePosition, rate, watched: meta.done.includes("visualize"),
       warmVoice: narrator.provider === "elevenlabs" ? !!state.status?.warm_voice : undefined });
     const stats = videoStats(lesson);
     if (lesson.summary) body.append(h("p", { class: "seeing-for" }, lesson.summary));
@@ -2205,7 +2205,7 @@ function headFigure(id, meta) {
 }
 
 // How the video has been watched (engram/watch.py): who got how far, where they paused and rewound,
-// how guesses and first-try checks went, and how those checks were recalled later; then the same
+// how the answers before a reveal and first-try checks went, and how those checks were recalled later; then the same
 // split by the settings each viewing ran with, so music, captions, theme, speed and voice can be
 // compared on what learners remember rather than on how the video feels.
 const SETTING_NAMES = { music: "Music", captions: "Captions", theme: "Theme", rate: "Speed", voice: "Voice", warm_voice: "Warmer read", sfx: "Sound effects" };
@@ -2228,7 +2228,7 @@ function videoStats(lesson) {
         st.quiz != null ? ` · break reviews ${pct(st.quiz)} right` : ""),
       h("div", { class: "stats-scroll" }, h("table", { class: "stats-table" },
         h("thead", {}, h("tr", {}, h("th", {}, "Scene"), h("th", {}, "Reached"), h("th", { class: "num" }, "Pauses"), h("th", { class: "num" }, "Rewinds"),
-          h("th", { class: "num", title: "Guesses before the reveal that were right" }, "Guess"),
+          h("th", { class: "num", title: "Answers worked out before the reveal that were right" }, "Worked out"),
           h("th", { class: "num", title: "Quick checks right on the first try" }, "First try"),
           h("th", { class: "num", title: "Reviews of the check's card later, graded Good or Easy" }, "Later recall"))),
         h("tbody", {}, st.scenes.map((r, i) => h("tr", { class: i && r.part !== st.scenes[i - 1].part ? "part-row" : "" },

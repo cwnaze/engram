@@ -24,7 +24,7 @@ and run from your own computer.
 ## Why Engram
 
 Rereading notes feels like studying, but little of it stays. Engram takes the notes you already have and
-makes you do something with them: guess before the answer appears, solve the problem a step at a time,
+makes you do something with them: work it out before the answer appears, solve the problem a step at a time,
 then recall it days later with nothing to lean on.
 
 - **Made from your notes.** A lesson covers what your lecture covered. Engram reads the vault and never
@@ -38,7 +38,7 @@ then recall it days later with nothing to lean on.
 
 | | |
 |---|---|
-| **Videos** | A narrated video per lesson, with a guess before each reveal and a quick check after it. Long ones come in parts of about five or six minutes. |
+| **Videos** | A narrated video per lesson, with a question to work out before each reveal and a quick check after it. Long ones come in parts of about five or six minutes. |
 | **Guided problems** | Worked one step at a time, with hints that go from a nudge to nearly the answer, and a picture that updates as you go. |
 | **Review** | Practice cards from every lesson, scheduled with spaced repetition. A miss comes back in minutes, an easy one in days or weeks. |
 | **Learn something new** | Name a topic and Engram finds official sources, plans a course for you to approve, and adds it to your vault with every source linked. |
@@ -86,7 +86,7 @@ To make your own, open a course, pick the lectures you want, and press **Make**.
 | **Do it with me** checks every step and hints when you're stuck. | **Review** mixes the cards that are due from every lesson. |
 
 1. **See it.** A narrated video: a hook, a scene per concept, and a recap. It stops before each reveal so
-   you commit to a guess.
+   you work it out first.
 2. **Do it with me.** Problems broken into the steps an expert would take.
 3. **On your own.** Recall with no hints, on a schedule that spreads out as you improve.
 
