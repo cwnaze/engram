@@ -136,24 +136,32 @@ class SRS:
         return {r["lesson_id"]: {"cards": r["n"], "due": r["due"] or 0} for r in rows}
 
     def review(self, card_id: str, grade_name: str) -> dict:
+        """Grade a card and set when it comes back. Answered right before it's due, it keeps its due date
+        and its gap: recalling something minutes later says little about weeks later, so practicing again
+        the same day mustn't push it away. A miss always counts, and so does the first right answer after one."""
         grade = GRADES[grade_name]
         with self.lock, self.db:
             row = self.db.execute("SELECT * FROM cards WHERE id = ?", (card_id,)).fetchone()
             if row is None:
                 raise KeyError(card_id)
-            ease, interval, reps = schedule(row["ease"], row["interval"], row["reps"], grade)
-            if row["deadline"]:
-                days_left = (datetime.fromisoformat(row["deadline"]) - now()).total_seconds() / 86400
-                if days_left > 0:
-                    # see it again at least once before the exam
-                    interval = min(interval, max(10 / 1440, days_left / 2))
-            due = now() + timedelta(days=interval)
+            at, due = now(), datetime.fromisoformat(row["due"])
+            relearning = row["reps"] == 0 and row["lapses"] > 0  # its last answer was a miss
+            early = grade > 0 and at < due and not relearning
+            ease, interval, reps = (row["ease"], row["interval"], row["reps"]) if early else \
+                schedule(row["ease"], row["interval"], row["reps"], grade)
+            exam = datetime.fromisoformat(row["deadline"]) if row["deadline"] else None
+            # see it again at least once before the exam (a card can join an exam after its date was set)
+            if exam and exam > at and not (early and due < exam):
+                interval = min(interval, max(10 / 1440, (exam - at).total_seconds() / 86400 / 2))
+                early = False
+            if not early:
+                due = at + timedelta(days=interval)
             self.db.execute(
                 "UPDATE cards SET ease=?, interval=?, reps=?, lapses=lapses+?, due=? WHERE id=?",
                 (ease, interval, reps, int(grade == 0), due.isoformat(), card_id),
             )
-            self.db.execute("INSERT INTO reviews VALUES (?, ?, ?)", (card_id, grade, now().isoformat()))
-        return {"due": due.isoformat(), "interval_days": round(interval, 3)}
+            self.db.execute("INSERT INTO reviews VALUES (?, ?, ?)", (card_id, grade, at.isoformat()))
+        return {"due": due.isoformat(), "interval_days": round((due - at).total_seconds() / 86400, 3)}
 
     def mark(self, lesson_id: str, phase: str) -> None:
         with self.lock, self.db:
