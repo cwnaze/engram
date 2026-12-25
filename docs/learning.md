@@ -20,6 +20,9 @@ Each choice here follows the research collected in [issue #4](https://github.com
   optional.
 - **Misconceptions.** Every concept scene names the wrong idea a beginner holds, offers it among the
   guesses, and shows it breaking on screen; the verifier fails a scene without one.
+- **No way past a question.** Next, the arrow key and the timeline stop at the first question you haven't
+  answered ("I don't know yet" is an answer), since the reveal after it would give it away. Pause as it's being
+  asked and the line plays again first. Once you've watched a lesson through, you can go anywhere in it.
 - **Asking first.** A lesson isn't released with a concept scene that gives its answer away unasked. After
   the usual repairs, a scene that still doesn't ask goes back on its own; if that doesn't do it, the lesson
   stops with its script saved, and trying again goes on from there. (YouTube videos and shorts don't stop to ask.)

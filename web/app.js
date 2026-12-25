@@ -2182,7 +2182,7 @@ async function viewLesson(id, phase, unit = null) {
       const player = e.target.closest?.(".stage-start") && body.querySelector(".player");
       if (player && !document.fullscreenElement && player.getBoundingClientRect().bottom > innerHeight) player.scrollIntoView({ behavior: reduced() ? "auto" : "smooth", block: "end" });
     }, true);
-    const stop = runVideo(lesson, body, { h, rich, shuffle, stripMd, narrator, speeds, onFinish: next("guided"), markDone, safeSet, VOICE_NAMES, videoTheme, setVideoTheme, onTheme: route, resume, savePosition, rate,
+    const stop = runVideo(lesson, body, { h, rich, shuffle, stripMd, narrator, speeds, onFinish: next("guided"), markDone, safeSet, VOICE_NAMES, videoTheme, setVideoTheme, onTheme: route, resume, savePosition, rate, watched: meta.done.includes("visualize"),
       warmVoice: narrator.provider === "elevenlabs" ? !!state.status?.warm_voice : undefined });
     const stats = videoStats(lesson);
     if (lesson.summary) body.append(h("p", { class: "seeing-for" }, lesson.summary));

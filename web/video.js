@@ -6,6 +6,7 @@ import { buildFilm, checkOverlay } from "./film.js";
 import { choiceLook } from "./ui/pics.js";
 import { sfx, loadSfx, playSound, soundFor, cardSound, lift } from "./sfx.js";
 import { toSpeech } from "./speech.js";
+import { heldAt } from "./asking.js";
 import { api, ask, toast } from "./util.js";
 
 // the one music bed playing: a new player silences any earlier one, even one whose page re-rendered
@@ -238,7 +239,7 @@ export function runVideo(lesson, root, d) {
         done.checked = !!n.resolved;
         return h("li", { class: `fix-note${n.resolved ? " resolved" : ""}` },
           done,
-          h("button", { class: "note-stamp", title: "Go to this moment", disabled: jumpTo < 0, onclick: () => { jump(jumpTo, false); player.scrollIntoView({ block: "nearest", behavior: "smooth" }); } },
+          h("button", { class: "note-stamp", title: "Go to this moment", disabled: jumpTo < 0, onclick: () => { jump(held(jumpTo), false); player.scrollIntoView({ block: "nearest", behavior: "smooth" }); } },
             `S${n.scene + 1} · L${n.beat + 1} · ~${clock(n.at)}`),
           h("span", { class: "note-text" }, n.text),
           h("button", { class: "btn ghost small", type: "button", "aria-label": "Delete this note", onclick: async () => {
@@ -312,6 +313,7 @@ export function runVideo(lesson, root, d) {
   // scene index -> the guess made before its reveal ({pick, right}; right is null for a free answer)
   const guessed = new Map();
   const told = new Set(); // scenes whose guess has been shown back after the payoff
+  let watched = !!d.watched; // seen to the end, now or on an earlier visit: free to go anywhere
   // scene index -> a promise of the second question, for a check missed and now being replayed
   const retry = new Map();
   let savedBeat = -1;
@@ -400,19 +402,25 @@ export function runVideo(lesson, root, d) {
     if (my !== token) return;
     await done;
     speaking = false;
-    if (my !== token || !playing) { resumeAt = i + 1; return; }
-    resumeAt = i + 1;
+    if (my !== token) return;
+    resumeAt = asksAt(i) ? i : i + 1; // paused before its question came up: the line plays again, then asks
+    if (!playing) return;
     if (payoff && guessed.get(si) && !told.has(si)) { told.add(si); showGuess(guessed.get(si), predictOf(si)); }
     if (payoff && !keyMode) offerSkip(si);
     await wait(payoff ? POST_REVEAL : 0.12);
     if (my !== token || !playing) return;
-    if (b.predict && !yt && !keyMode && !guessed.has(si) && !retry.has(si)) { // a replay after a missed check doesn't ask again
+    if (asksAt(i)) {
       const outcome = await askPredict(si, b.predict);
-      if (outcome !== "continue" || !playing) return;
+      if (outcome !== "continue") return;
+      resumeAt = i + 1;
+      if (!playing) return;
     }
     if (flat[i + 1]?.si !== si && !(await afterScene(si, my))) return;
     playFrom(i + 1);
   }
+
+  // whether the video stops after beat i to ask (a replay after a missed check doesn't ask again)
+  const asksAt = (i) => !!flat[i]?.b.predict && !yt && !keyMode && !guessed.has(flat[i].si) && !retry.has(flat[i].si);
 
   // What follows a scene: its quick check, and at the end of a part, the break. False when the
   // video shouldn't go on by itself (paused, replaying the key part, stopped at a break).
@@ -477,7 +485,8 @@ export function runVideo(lesson, root, d) {
     // Safari only lets audio start inside a click: start the bed here (silent; it rises in the loop)
     if (musicOn && bgm.src && bgm.paused) { bgm.play().catch(() => {}); }
     if (closeCheck) { if (yt) narrator.resume(); return; }
-    if (speaking && tl && tl.paused()) { tl.resume(); narrator.resume(); }
+    if (asksAt(resumeAt)) jump(resumeAt, true); // the line that asks plays again from its start, then the question
+    else if (speaking && tl && tl.paused()) { tl.resume(); narrator.resume(); }
     else playFrom(resumeAt);
   }
   function pause() {
@@ -487,11 +496,33 @@ export function runVideo(lesson, root, d) {
     tl?.pause(); narrator.pause();
   }
   function toggle() { playing ? pause() : finished ? (finished = false, keyMode = false, jump(0), play()) : play(); }
-  // a jump the learner asked for (a rewind or a skip ahead), logged as a seek
+  const held = (i) => (yt || watched ? i : heldAt(flat, (si) => guessed.has(si), i, resumeBeat));
+  // a jump the learner asked for (a rewind or a skip ahead), logged as a seek. A skip ahead stops at the
+  // first question not answered yet
   function userJump(i) {
-    const to = Math.max(0, Math.min(flat.length - 1, i));
+    const want = Math.max(0, Math.min(flat.length - 1, i)), to = held(want);
+    if (to < want) {
+      if (to === idx && started) return askNow();
+      if (to > idx) toast("There's a question to answer first.", 2600);
+    }
     if (to !== idx) logEv("seek", { scene: flat[idx]?.si, beat: idx, data: { from: idx, to } });
     jump(to);
+  }
+
+  // a skip pressed while its question is what's next: the question comes up now
+  function askNow() {
+    const card = stage.querySelector(".stage-predict .check-card");
+    if (card) {
+      card.classList.remove("shake"); void card.offsetWidth; card.classList.add("shake");
+      card.querySelector("input, .choice")?.focus({ preventScroll: true });
+    } else if (!playing) play();
+    else if (speaking) { // cut the line short, its picture finished
+      const sound = motion.sfx;
+      motion.sfx = null;
+      tl?.progress(1);
+      motion.sfx = sound;
+      narrator.stop();
+    }
   }
 
   // Seek: rebuild the canvas as it stands just before beat i, without animating.
@@ -575,6 +606,7 @@ export function runVideo(lesson, root, d) {
     finish.hidden = false;
     checkScore.textContent = checked.size ? `Quick checks: ${[...checked.values()].filter(Boolean).length} of ${checked.size} right` : "";
     if (wasKey) return;
+    watched = true;
     savedBeat = 0; savePosition?.(0); // watched to the end: next time starts fresh
     markDone(lesson.id, "visualize");
   }
@@ -709,7 +741,7 @@ export function runVideo(lesson, root, d) {
       const free = !p.choices?.length;
       const done = (outcome) => { box.remove(); closeCheck = null; document.removeEventListener("keydown", keys, true); resolve(outcome); };
       const commit = (pick) => {
-        guessed.set(si, pick == null ? null : { pick, right: free ? null : pick === p.answer });
+        guessed.set(si, { pick, right: pick == null || free ? null : pick === p.answer }); // pick null: "I don't know yet"
         logEv("predict", { scene: si, data: { right: pick == null || free ? null : pick === p.answer, skipped: pick == null } });
         done("continue");
       };
@@ -731,7 +763,7 @@ export function runVideo(lesson, root, d) {
           body,
           h("div", { class: "guess-foot" },
             h("span", {}, "Commit to a guess. The answer comes next."),
-            h("button", { class: "guess-skip", type: "button", onclick: () => commit(null) }, "Skip"))));
+            h("button", { class: "guess-skip", type: "button", onclick: () => { if (!box.dataset.locked) commit(null); } }, "I don't know yet"))));
       stage.append(box);
       setTimeout(() => (field || buttons[0])?.focus({ preventScroll: true }), 60);
       // a pick shows for a moment before the video moves on, so the click registers
@@ -755,12 +787,13 @@ export function runVideo(lesson, root, d) {
   // after the payoff, the guess comes back for a few seconds (the next beat explains the tempting wrong one)
   function showGuess(g, p) {
     stage.querySelector(".guess-note")?.remove();
+    if (g.pick == null && !p?.answer) return;
     const verdict = g.right === true ? h("span", { class: "verdict good" }, "Right")
-      : g.right === false ? h("span", { class: "guess-line" }, h("span", { class: "guess-label" }, "Answer"), h("span", { class: "guess-pick" }, rich(p?.answer || ""))) : null;
+      : g.right === false || g.pick == null ? h("span", { class: "guess-line" }, h("span", { class: "guess-label" }, "Answer"), h("span", { class: "guess-pick" }, rich(p?.answer || ""))) : null;
     const note = h("div", { class: `guess-note${g.right === true ? " good" : ""}`, role: "status" },
-      h("span", { class: "guess-line" }, h("span", { class: "guess-label" }, "You guessed"), h("span", { class: "guess-pick" }, rich(g.pick)),
+      g.pick == null ? null : h("span", { class: "guess-line" }, h("span", { class: "guess-label" }, "You guessed"), h("span", { class: "guess-pick" }, rich(g.pick)),
         g.right === true ? verdict : null),
-      g.right === false ? verdict : null);
+      g.right === true ? null : verdict);
     stage.append(note);
     setTimeout(() => { note.classList.add("leaving"); setTimeout(() => note.remove(), 400); }, 5000 / narrator.rate);
   }
