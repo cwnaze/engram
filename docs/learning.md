@@ -20,6 +20,9 @@ Each choice here follows the research collected in [issue #4](https://github.com
   optional.
 - **Misconceptions.** Every concept scene names the wrong idea a beginner holds, offers it among the
   guesses, and shows it breaking on screen; the verifier fails a scene without one.
+- **Asking first.** A lesson isn't released with a concept scene that gives its answer away unasked. After
+  the usual repairs, a scene that still doesn't ask goes back on its own; if that doesn't do it, the lesson
+  stops with its script saved, and trying again goes on from there. (YouTube videos and shorts don't stop to ask.)
 - **Quiet by default.** In the player, a video's music is off unless turned on; an exported video and a
   short have it on unless turned off. It's one very quiet bed under the whole thing (about 24 dB below the
   voice), swelling a little in a quick check's thinking time. The tracks are light, curious pieces in

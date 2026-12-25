@@ -728,6 +728,8 @@ def stage_progress(stage: str) -> int:
         return 97
     if stage.startswith(("Reading the finished script", "Checking that every lecture")):
         return 96
+    if stage.startswith("Adding the question"):
+        return 95
     if stage.startswith(("Writing", "Reading the questions")):
         return 10
     if stage.startswith("Finishing the video's script"):

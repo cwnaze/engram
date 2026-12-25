@@ -236,7 +236,7 @@ REPLY with only the lines you change, each under its header, whole (its words an
 (calm) The new spoken [1]line.
 1 focus row[0]
 To add a line, put it under the same header after the old one. A header with nothing under it deletes the
-line. For a question: "@ 3 check" and then its check: and again: lines, each with its pics: line if it had one.
+line. A line's ask: goes under its actions and is part of it, so send it with the line. For a quick check: "@ 3 check" and then its check: and again: lines, each with its pics: line if it had one.
 Nothing else in the reply."""
 
 

@@ -1049,9 +1049,8 @@ def _predict_fails(si: int, sc: MotionScene) -> list[str]:
     if pay is None:
         return fails  # the payoff count is reported on its own
     if not asks:
-        fails.append(f"{where} has no predict prompt. Before its payoff, the beat that asks the key question out "
-                     f"loud gets \"predict\" (prompt, 2-4 choices with the natural wrong guess, answer), so the "
-                     f"learner commits to a guess before the reveal.")
+        fails.append(f"{where} has no predict prompt. Rewrite the line before its payoff that asks the key question out "
+                     f"loud (or add one), with this under its actions: {script.ASK_FORM}")
     elif asks[0] >= pay:
         fails.append(f"{where}: the predict prompt is on beat {asks[0] + 1}, but the payoff lands on beat {pay + 1}. "
                      f"Put it on the beat that asks the question, before the payoff.")
@@ -1062,6 +1061,27 @@ def _predict_fails(si: int, sc: MotionScene) -> list[str]:
         if p.choices and not 2 <= len(p.choices) <= 4:
             fails.append(f"Scene {si} beat {bi + 1}: a predict prompt has 2-4 choices, not {len(p.choices)}.")
     return fails
+
+
+def _unasked(video: Video) -> list[int]:
+    """The concept scenes (1-based) that give their answer away: no question comes before the payoff."""
+    out = []
+    for n, sc in enumerate(video.scenes, 1):
+        pay = next((bi for bi, b in enumerate(sc.beats) if any(a.get("do") == "payoff" for a in b.actions)), len(sc.beats))
+        if sc.kind == "concept" and not any(b.predict for b in sc.beats[:pay]):
+            out.append(n)
+    return out
+
+
+def _make_ask(video: Video, mend, log=lambda m: None) -> Video:
+    """Send each scene that still doesn't ask before its answer back on its own, with only that to fix (among
+    a scene's other failures it was easy to pass over)."""
+    for n in _unasked(video):
+        log(f"Adding the question scene {n} still doesn't ask before its answer")
+        fixed = mend(video, _predict_fails(n, video.scenes[n - 1]) or [f"Scene {n} asks nothing before its answer. Add {script.ASK_FORM}"], log=log)
+        if n not in _unasked(fixed):
+            video = fixed
+    return video
 
 
 def static_check(video: Video) -> list[str]:
@@ -1624,7 +1644,9 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
     start from the newest saved storyboard (or the lesson's current video) instead of a new one.
     `board` writes the storyboard instead of `storyboard` (a short's); `audit` runs the new-student
     read-through of the first draft. With `lock` (the video as it was), every repair keeps its words:
-    the narration and the quick checks stay exactly as recorded, so its voice is reused (redraw)."""
+    the narration and the quick checks stay exactly as recorded, so its voice is reused (redraw).
+    A lesson whose scenes still don't ask before their answers after that isn't released: it stops with an
+    LLMError, its script saved for `resume`. (YouTube videos and shorts don't stop to ask.)"""
     def mend(video, failures, *a, **k):  # with a lock, a repair keeps the words
         fixed = repair(video, failures + ([LOCKED] if lock is not None else []), *a, **k)
         return fixed if lock is None else lock_words(fixed, lock, video)
@@ -1735,6 +1757,24 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
         except (llm.LLMError, ValidationError) as e:
             log(f"repair failed: {e}")
             break
+    if lock is None and not lesson.youtube and video.format != "vertical" and _unasked(video):
+        kept = video
+        video = _make_ask(video, mend, log)
+        if changed := {i for i, (x, y) in enumerate(zip(kept.scenes, video.scenes)) if x != y}:
+            log("Adding the questions: drawing their scenes again")
+            try:
+                render(video, lesson.title, out / "film", changed)
+            except (llm.Stopped, BrowserError):
+                raise
+            except Exception as e:
+                log(f"the scenes with their questions didn't render ({str(e).splitlines()[0][:200] if str(e) else type(e).__name__}); keeping the ones before")
+                video = kept
+        last = max(int(p.stem.split("-")[1]) for p in out.glob("storyboard-*.json") if p.stem.split("-")[1].isdigit())
+        (out / f"storyboard-{last + 1}.json").write_text(video.model_dump_json(indent=1, exclude_none=True), encoding="utf-8")
+        if quiet := _unasked(video):
+            names = ", ".join(f"{n} ({video.scenes[n - 1].heading})" for n in quiet)
+            raise llm.LLMError(f"scene{'s' if len(quiet) > 1 else ''} {names} still give{'' if len(quiet) > 1 else 's'} the answer without "
+                               "asking first, so the lesson wasn't released. Its script is saved: try again to go on from there.")
     video, fixed = auto_fix(video)
     for f in fixed:
         log(f"auto-fixed: {f}")

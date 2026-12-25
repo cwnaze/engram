@@ -47,6 +47,10 @@ ENDS = {"edge": ("from", "to"), "pointer": ("target",)}  # objects placed by wha
 FREE = {"arrow": ("x1", "y1", "x2", "y2")}
 
 
+# the line that has the viewer answer before the reveal, as a repair is told to write it
+ASK_FORM = '"ask: the question / one choice / *the right one / another" (2-4 choices, one of them the natural wrong idea)'
+
+
 class ScriptError(ValueError):
     pass
 
