@@ -61,6 +61,17 @@ def test_static_check_wants_a_prediction_before_the_payoff():
     assert any("only concept scenes" in f for f in static_check(Video.model_validate(sb)))
 
 
+def test_a_typed_answer_is_short_and_plain():
+    def fails(answer):
+        v = Video.model_validate(GOOD)
+        v.scenes[1].beats[0].predict = type(v.scenes[1].beats[0].predict)(prompt="How many?", answer=answer)
+        return static_check(v)
+    for ok in ("4", "1 1/2", "every block after"):
+        assert fails(ok) == [], ok
+    for bad in ("", "it moves every block after it", "$x^2$"):
+        assert len(fails(bad)) == 1 and "Scene 2 beat 1" in fails(bad)[0], bad
+
+
 def test_verify_finds_dead_air_and_static_frames():
     video = Video.model_validate(GOOD)
     def fails(quiet):
@@ -289,6 +300,24 @@ def test_explain_audit_turns_gaps_into_failures(monkeypatch):
     assert seen["tier"] == "bulk"
     assert fails == ["Scene 1 beat 1: this line loses a new student: Never says what reflecting means. Say it flips like a mirror.",
                      "Scene 1 beat 1: this line sounds wrong out loud: Nobody talks like this. Shorten it."]
+
+
+def test_the_new_student_tries_the_questions_too(monkeypatch):
+    from engram import video as V
+
+    seen = {}
+    gaps = [{"scene": 1, "beat": 1, "kind": "lost", "problem": f"p{i}"} for i in range(9)] + [
+        {"scene": 2, "beat": 1, "kind": "told", "problem": "Line 1 says it.", "fix": "Cut that."},
+        {"scene": 2, "beat": 1, "kind": "unworkable", "problem": "No heap is drawn yet."}]
+    monkeypatch.setattr(V, "_ask_json", lambda system, prompt, **k: seen.update(system=system, prompt=prompt) or {"gaps": gaps})
+    fails = V.explain_audit(Video.model_validate(GOOD))
+    # it reads the question where it's asked, with its answer and what has been drawn by then, and no later
+    said = seen["prompt"].split("ask: Where does the smallest key sit? / *at the root / at a leaf")[0]
+    assert "on screen: add caption cap" in said and "tree" not in seen["prompt"]
+    assert "told" in seen["system"] and "unworkable" in seen["system"]
+    assert len(fails) == 10  # its limit on lines doesn't drop a question
+    assert fails[8] == "Scene 2 beat 1: its question (ask:) was already answered before it's asked: Line 1 says it. Cut that."
+    assert fails[9].startswith("Scene 2 beat 1: its question (ask:) can't be worked out")
 
 
 def test_the_first_draft_is_read_by_a_new_student(monkeypatch, tmp_path):

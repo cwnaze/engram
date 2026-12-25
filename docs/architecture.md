@@ -21,6 +21,7 @@ engram/
 web/
   motion.js    the motion engine: one canvas, camera, objects, word-anchored actions (GSAP)
   video.js     the phase 1 player (voice + timeline in sync, checks, seeking)
+  asking.js    the questions before a reveal: how far a skip may go, marking a typed answer
   thumb.js     draws a YouTube thumbnail
   film.js      builds a whole video on one timeline (filmstrip renderer, seeking)
   layout.js    text checks on a rendered frame (cut off, colliding, too small)

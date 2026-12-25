@@ -74,16 +74,23 @@ def _ask_script(system: str, prompt: str, read, *, step: str, tier: str = "bulk"
 
 
 def explain_audit(video: Video, note_name: str = "") -> list[str]:
-    """A new student reads the narration (words only, so it's cheap): where they'd be lost, and lines
-    nobody would say out loud, become failures the fix has to clear."""
+    """A new student reads the narration (words only, so it's cheap) and tries the questions it stops to ask:
+    where they'd be lost, lines nobody would say out loud, and questions with nothing to work out become
+    failures the fix has to clear."""
     lines = []
     for si, sc in enumerate(video.scenes, 1):
         lines.append(f"Scene {si} ({sc.heading}):")
-        lines += [f"  {bi}: {b.narration}" for bi, b in enumerate(sc.beats, 1)]
+        for bi, b in enumerate(sc.beats, 1):
+            lines.append(f"  {bi}: {b.narration}")
+            if b.predict:
+                lines += [f"     on screen: {script.drawn(sc.beats[:bi])[-1500:]}", f"     {script.write_ask(b.predict)}"]
     data = _ask_json(direct.STUDENT, "\n".join(lines), effort="medium", tier="bulk", step="audit")
-    out = []
-    for g in (data.get("gaps") or [])[:8]:
-        if isinstance(g, dict) and g.get("problem"):
+    out, asks = [], {"told": "was already answered before it's asked", "unworkable": "can't be worked out from what's been said and shown"}
+    gaps = [g for g in data.get("gaps") or [] if isinstance(g, dict) and g.get("problem")]
+    for g in [g for g in gaps if g.get("kind") not in asks][:8] + [g for g in gaps if g.get("kind") in asks]:
+        if what := asks.get(g.get("kind")):
+            out.append(f"Scene {g.get('scene')} beat {g.get('beat')}: its question (ask:) {what}: {g['problem']} {g.get('fix', '')}".strip())
+        else:
             what = {"stiff": "sounds wrong out loud", "senseless": "doesn't make sense"}.get(g.get("kind"), "loses a new student")
             out.append(f"Scene {g.get('scene')} beat {g.get('beat')}: this line {what}: {g['problem']} {g.get('fix', '')}".strip())
     return out
@@ -245,7 +252,7 @@ def clear_diagrams(video: Video) -> Video:
 
 
 def one_payoff(video: Video) -> Video:
-    """A concept scene lands its answer once, after the viewer has guessed. An extra payoff, or one before
+    """A concept scene lands its answer once, after the viewer has answered. An extra payoff, or one before
     the question, becomes a plain focus; if that leaves none, the first line after the question lands it.
     (Cheaper and surer than sending the scene back to be fixed.) In place."""
     for sc in video.scenes:
@@ -1035,7 +1042,7 @@ def check_variant(lesson: Lesson, si: int) -> SceneCheck:
 
 
 def _predict_fails(si: int, sc: MotionScene) -> list[str]:
-    """A concept scene asks the learner to commit to a guess before its payoff (see schema.Predict)."""
+    """A concept scene asks the learner to work its answer out before its payoff (see schema.Predict)."""
     where = f"Scene {si} ({sc.heading})"
     asks = [bi for bi, b in enumerate(sc.beats) if b.predict]
     pay = next((bi for bi, b in enumerate(sc.beats) if any(a.get("do") == "payoff" for a in b.actions)), None)
@@ -1058,6 +1065,11 @@ def _predict_fails(si: int, sc: MotionScene) -> list[str]:
         p = sc.beats[bi].predict
         if p.choices and p.answer not in p.choices:
             fails.append(f"Scene {si} beat {bi + 1}: the predict answer isn't one of its choices.")
+        if not p.choices and not p.answer:
+            fails.append(f"Scene {si} beat {bi + 1}: the predict prompt has no right answer. Write {script.ASK_FORM}")
+        elif not p.choices and (len(p.answer.split()) > 3 or re.search(r"[$\\]", p.answer)):
+            fails.append(f"Scene {si} beat {bi + 1}: the learner has to type \"{p.answer}\"; a typed answer is a plain number or "
+                         f"one to three plain words. Ask for something shorter, or offer choices.")
         if p.choices and not 2 <= len(p.choices) <= 4:
             fails.append(f"Scene {si} beat {bi + 1}: a predict prompt has 2-4 choices, not {len(p.choices)}.")
     return fails
@@ -1113,8 +1125,8 @@ def static_check(video: Video) -> list[str]:
             fails.append(f"Scene {si} ({sc.heading}) needs a check question.")
         if sc.kind == "concept" and not sc.misconception.strip():
             fails.append(f"Scene {si} ({sc.heading}) has no \"misconception\": give it the wrong idea a beginner "
-                         f"holds about it (a wrong: line), offer it among the ask: choices, and show it tried on "
-                         f"screen and breaking.")
+                         f"holds about it (a wrong: line), offer it among the ask: choices if it has them, and show it "
+                         f"tried on screen and breaking.")
         if sc.check and sc.check.answer not in sc.check.choices:
             fails.append(f"Scene {si} check: the answer isn't one of the choices.")
         if sc.check and sc.check.variant and sc.check.variant.answer not in sc.check.variant.choices:
@@ -1670,6 +1682,7 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
         log("Finishing the video's script")
         video = board() if board else storyboard(note_name, body, lesson, context, log=log)
         first = 1
+    asks = lock is None and not lesson.youtube and video.format != "vertical"  # it stops before each answer, for the learner's
     report: dict = {}
     before = None  # (video, failures, beats) the last repair started from
     for attempt in range(rounds + 1):
@@ -1684,7 +1697,10 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
             from concurrent.futures import ThreadPoolExecutor
 
             pool = ThreadPoolExecutor(max_workers=1)
-            reading = pool.submit(_tagged(explain_audit), video, note_name)
+            read = video.model_copy(deep=True)
+            for b in [b for sc in read.scenes for b in sc.beats if not asks]:
+                b.predict = None  # never asked, so not worth reading
+            reading = pool.submit(_tagged(explain_audit), read, note_name)
             pool.shutdown(wait=False)
         log(f"Rendering and checking the video (round {attempt + 1})")
         try:
@@ -1757,7 +1773,7 @@ def make_video(lesson: Lesson, note_name: str, body: str, context: str = "", rou
         except (llm.LLMError, ValidationError) as e:
             log(f"repair failed: {e}")
             break
-    if lock is None and not lesson.youtube and video.format != "vertical" and _unasked(video):
+    if asks and _unasked(video):
         kept = video
         video = _make_ask(video, mend, log)
         if changed := {i for i, (x, y) in enumerate(zip(kept.scenes, video.scenes)) if x != y}:

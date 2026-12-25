@@ -166,6 +166,35 @@ def test_not_knowing_is_an_answer_and_the_answer_is_shown(player):
     assert "Line 1 answers." in p.said and "that" in note and "null" not in note
 
 
+def answered(p, ask, given):
+    """What the learner is shown after typing `given`."""
+    p.open(lesson(ask))
+    p.start()
+    p.asked(1)
+    p.card.locator("input").fill(given)
+    p.page.keyboard.press("Enter")
+    return " ".join(p.page.wait_for_selector(".guess-note", timeout=10000).inner_text().split())
+
+
+def test_a_typed_answer_is_marked_only_when_its_a_number(player):
+    ask = lambda a: {"prompt": "What is 1? Or What is 2?", "choices": [], "answer": a}
+    for want, given, shown in [("4", "four", "You said four Right"), ("4", "5", "You said 5 Not quite Answer 4"),
+                               ("every block", "all of them", "You said all of them Answer every block"),
+                               ("", "all of them", "You said all of them")]:  # the last: a lesson from before typed answers had one
+        assert answered(player, ask(want), given) == shown
+
+
+def test_the_card_says_to_work_it_out(player):
+    p = player
+    for ask in (None, {"prompt": "What is 1?", "choices": [], "answer": "4"}):
+        p.open(lesson(ask))
+        p.start()
+        p.asked(1)
+        assert "Work it out first" in p.card.inner_text()
+        assert "guess" not in p.card.evaluate("(e) => e.innerText + [...e.querySelectorAll('*'), e].map((x) => x.ariaLabel + x.placeholder + x.title).join()").lower()
+    p.page.click("text=I don't know yet")
+
+
 @pytest.mark.parametrize("after", [False, True], ids=["during the line", "in the breath after it"])
 def test_after_a_pause_the_line_that_asks_plays_again_then_asks(player, after):
     p, page = player, player.page

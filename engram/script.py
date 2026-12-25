@@ -6,7 +6,8 @@
     1 shot table
     1 add blocks row 960 540 values=[2,5,6] cell=150 color=c3
     2 focus row
-    ask: What has to move? / Nothing / *Every block after it / Only the first
+    ask: How many blocks have to move? / = 3
+    ask: What has to move? / Nothing / *Every block after it / Only the first      (one or the other)
     check: ... / a / *b / c / why: ...
     again: ... / a / *b / c / why: ...
     pics: tree a(b,c) | graph a>b b>a      (the choices above it, drawn: see pictures.py)
@@ -48,7 +49,8 @@ FREE = {"arrow": ("x1", "y1", "x2", "y2")}
 
 
 # the line that has the viewer answer before the reveal, as a repair is told to write it
-ASK_FORM = '"ask: the question / one choice / *the right one / another" (2-4 choices, one of them the natural wrong idea)'
+ASK_FORM = ('"ask: the question / = 4" when the answer is a number or one to three words that can be worked out from what\'s '
+            'on screen, else "ask: the question / one choice / *the right one / another" (2-4 choices, one of them the natural wrong idea)')
 
 
 class ScriptError(ValueError):
@@ -352,6 +354,8 @@ def _beats(lines: list[tuple[int, str]], dropped: list[str] | None = None) -> tu
                     if not beats:
                         raise ScriptError("ask: comes after the line that asks it")
                     q, choices, answer, _ = _choices(text)
+                    if choices and choices[0].startswith("=") and not answer:  # typed: "/ = 4" (or "/ = 1 / 2")
+                        choices, answer = [], " / ".join(choices)[1:].strip()
                     beats[-1].predict = Predict(prompt=q, choices=choices, answer=answer or (choices[0] if len(choices) == 1 else ""))
                 elif key == "pics":
                     drawn = [p.strip() for p in text.split("|")]
@@ -576,9 +580,20 @@ def write_beat(b: MotionBeat) -> str:
         off = f"{a['offset']:+g}" if isinstance(a.get("offset"), (int, float)) and a["offset"] else ""
         out += [f"{spot[i]}{off} {x}" for x in _action_lines(a)]
     if b.predict:
-        out.append("ask: " + " / ".join([b.predict.prompt, *(("*" if c == b.predict.answer else "") + c for c in b.predict.choices)]))
+        out.append(write_ask(b.predict))
         out += _pics_line(b.predict)
     return "\n".join(out)
+
+
+def write_ask(p: Predict) -> str:
+    typed = [f"= {p.answer}"] if p.answer and not p.choices else []
+    return "ask: " + " / ".join([p.prompt, *(("*" if c == p.answer else "") + c for c in p.choices), *typed])
+
+
+def drawn(beats: list[MotionBeat]) -> str:
+    """What these lines put on screen and did to it, as actions (the camera and the light left out)."""
+    skip = {"shot", "camera", "light", "focus", "unfocus", "spin", "payoff"}
+    return "; ".join(x for b in beats for a in b.actions if a.get("do") not in skip for x in _action_lines(a))
 
 
 def _check_line(key: str, c) -> str:

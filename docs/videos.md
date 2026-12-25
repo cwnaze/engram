@@ -8,7 +8,7 @@ A video is one reply. Claude writes the whole thing as a **screenplay** (`engram
 narration with cue marks at the words where something happens, and under it the few actions they fire.
 That takes about half the tokens the same storyboard took as JSON, and the voice, the picture and the
 questions are written together. `engram/direct.py` holds the brief: one example carried from start to
-finish, a real thing first and the symbols after it, plain spoken sentences, a guess before each answer,
+finish, a real thing first and the symbols after it, plain spoken sentences, a question to work out before each answer,
 and nothing on screen that isn't being explained.
 
 The engine (`web/motion.js`, GSAP) draws on a canvas that is the ground of a 3D space
